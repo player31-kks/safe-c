@@ -5,6 +5,8 @@
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 CXX=${CXX:-$root/build.noindex/bin/clang++}
+# Ports compile from their own directory, so a relative CXX must not break them.
+case $CXX in /*) ;; */*) CXX=$PWD/$CXX ;; esac
 # -w must not weaken Safe C++.
 # safe-cxx-std is a system header set, as safec++ passes it.
 flags=(-std=c++23 -fsafe-cxx -w -isystem "$here/include" -isystem "$root/safe-cxx-std")
