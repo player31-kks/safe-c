@@ -1460,17 +1460,42 @@ static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
 // A parameter through which a callee can change its argument: a writable
 // reference, or a view taken by value that can write (std::span<T>, a view
 // class with a writable borrow), since a copy of a view writes what it views.
-static bool isWritableParamType(QualType T) {
+// A const reference to a writable view still writes through the view
+// (const std::span<T>& writes T). A deduced parameter (auto, const auto&,
+// auto...) is judged by Elem, the element type the library passes it, when
+// known; otherwise only a writable auto& counts.
+static bool isWritableParamType(QualType T, QualType Elem = QualType()) {
   // auto&... xs: judge the pattern each element of the pack gets.
   if (const auto *PE = T->getAs<PackExpansionType>())
     T = PE->getPattern();
-  if (T->isReferenceType())
-    return !T.getNonReferenceType().isConstQualified();
-  return !T->isDependentType() && lifetimes::isPointerLikeType(T) &&
-         !viewPointsAtConst(T);
+  if (T->isReferenceType()) {
+    if (!T.getNonReferenceType().isConstQualified())
+      return true;
+    T = T.getNonReferenceType().getUnqualifiedType();
+  }
+  if (T->isDependentType()) {
+    if (Elem.isNull())
+      return false;
+    T = Elem.getNonReferenceType().getUnqualifiedType();
+  }
+  return lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T);
 }
 static bool isWritableRefParam(const ParmVarDecl *P) {
   return isWritableParamType(P->getType());
+}
+// The element type a library function hands its callable: the value_type of
+// the first iterator or range argument.
+static QualType libraryElementType(ArrayRef<const Expr *> Args) {
+  for (const Expr *A : Args) {
+    const auto *RD = A->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    if (!RD || !RD->hasDefinition())
+      continue;
+    for (const NamedDecl *ND :
+         RD->lookup(&RD->getASTContext().Idents.get("value_type")))
+      if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
+        return TD->getUnderlyingType().getCanonicalType();
+  }
+  return QualType();
 }
 
 // The call operators a callable object offers: a lambda's, generic or not,
@@ -5120,6 +5145,7 @@ public:
     // (nth_element compares an element with itself) or project one element
     // twice: a comparator, predicate or operation of two parameters, or a
     // projection, cannot take them by writable reference.
+    QualType Elem = isInStd(FD) ? libraryElementType(Args) : QualType();
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         bool Proj = RoleOf(I).Role == LibraryParamRole::Projection;
@@ -5133,7 +5159,7 @@ public:
                          : T->getAs<FunctionProtoType>()) {
           bool Bad = false;
           for (QualType PT : FPT->param_types())
-            Bad |= isWritableParamType(PT);
+            Bad |= isWritableParamType(PT, Elem);
           if (Bad && (Proj || FPT->getNumParams() >= 2 || FPT->isVariadic()))
             ban(S, Args[I]->getBeginLoc(),
                 "a function taking writable references handed to a library "
@@ -5149,7 +5175,9 @@ public:
                             [](const ParmVarDecl *P) {
                               return P->isParameterPack();
                             })) &&
-              llvm::any_of(Op->parameters(), isWritableRefParam)) {
+              llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
+                return isWritableParamType(P->getType(), Elem);
+              })) {
             ban(S, Args[I]->getBeginLoc(),
                 Proj ? "a projection taking a writable reference"
                      : "a callable of two or more writable reference "
@@ -8375,6 +8403,28 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
       !T.isVolatileQualified() &&
       (T->isArithmeticType() || T->isEnumeralType()))
     return;
+  // A std::atomic of a number, bool or enum (or an atomic_flag) cannot race,
+  // and nothing it holds can be freed: a store replaces the value, and its
+  // destructor is trivial, so exit() on another thread destroys nothing in
+  // use. A synchronized<T> stays refused: a call the caller cannot see could
+  // lock it again while the caller holds its guard. Atomics of pointers stay
+  // refused (they hold a borrow), as does an extern declaration.
+  if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly &&
+      !T.isVolatileQualified() && T->getAsCXXRecordDecl() &&
+      isInStd(T->getAsCXXRecordDecl())) {
+    StringRef N = stdRecordName(T.getCanonicalType());
+    if (N == "atomic_flag")
+      return;
+    if (N == "atomic")
+      if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(
+              T->getAsCXXRecordDecl());
+          CTSD && CTSD->getTemplateArgs().size() == 1 &&
+          CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+        QualType A = CTSD->getTemplateArgs()[0].getAsType();
+        if (A->isArithmeticType() || A->isEnumeralType())
+          return;
+      }
+  }
   // Any function could modify it while a caller holds a borrow into it.
   ban(S, VD->getLocation(), "a mutable global or static variable",
       "pass it as a parameter, or make it const");
