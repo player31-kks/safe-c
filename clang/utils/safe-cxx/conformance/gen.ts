@@ -1,8 +1,9 @@
 // Generated conformance check of Safe C++ argument and value overlap against the rule proved in
 // safe-c-lean/SafeCxx (callOk at a call, multiOk inside a value). Every program's expected verdict comes
-// from the oracle below, never from the compiler. See README.md.
+// from the oracle below, never from the compiler; the model family alone compares two compiler
+// verdicts (a library call and a checked model of its body). See README.md.
 //
-//   bun gen.ts [--check] [--filter REGEX] [--out DIR] [--jobs N] [--list]
+//   bun gen.ts [--check] [--family NAME] [--filter REGEX] [--out DIR] [--jobs N] [--list]
 //
 // CXX (default: build.noindex/bin/clang++ of this checkout) is the Safe C++ compiler, run with
 // -fsafe-cxx -fsyntax-only. ASAN_CXX (default Homebrew clang++) builds each false accept as plain C++
@@ -441,18 +442,273 @@ for (const w of WRAPS)
         });
       }
 
+// --- Family 6: a library call against a checked model of the algorithm's body. -----------------
+// The unchecked library calls the user's callable where no checked call site sees the arguments, so
+// aliasing the library itself creates (one element passed twice, a callable's reference result
+// assigned back to its argument, a mutable lambda that keeps a view of one element while the
+// library moves or frees it) escapes the call rule. Each model is plain Safe C++ that does what the
+// library does, with the callable as a named local (a capturing lambda, which cannot be a named
+// local, is inlined: init-captures become locals declared before the loop, by-reference captures
+// are the variables themselves, parameters become references bound to the arguments). The oracle
+// is the compiler's own checked-code verdict on the model: the library call must get the same one.
+type ME = "int" | "std::string" | "Node" | "std::span<Node>" | "std::span<const Node>" | "std::optional<Node>";
+const MELEMS: ME[] = ["int", "std::string", "Node", "std::span<Node>", "std::span<const Node>", "std::optional<Node>"];
+const mtag = (e: ME) => e.replace(/std::|[<> ]/g, (m) => (m === " " ? "_" : m === "<" ? "(" : m === ">" ? ")" : ""));
+type View = { ty: string; of: (p: string) => string; read: (s: string) => string };
+const nodeView = (k: (p: string) => string): View => ({ ty: "std::span<const Node>", of: (p) => `std::span<const Node>(${k(p)})`, read: (s) => `${s}[0].x` });
+const nodeIter = (k: (p: string) => string): View => ({ ty: "std::vector<Node>::const_iterator", of: (p) => `${k(p)}.cbegin()`, read: (s) => `(*${s}).x` });
+// Per element type: an int read (xv), a sub-object of the same type (sub), a write that frees what
+// the element owns, a reference kept into what it owns (keep), a view and an iterator of what it
+// owns (for a mutable lambda to store), and the range setup: 64 elements (small ranges take sorting
+// paths that never pass one element twice), element 0 reads as 0 and the rest as nonzero (so
+// erase_if removes the first and moves the rest over it), Node trees sized so assigning a child
+// over its parent reallocates.
+const MI: Record<ME, { xv: (p: string) => string; sub?: (p: string) => string; write?: (p: string) => string; keep: (p: string) => [string, string]; view?: View; iter?: View; setup: string; fresh?: string }> = {
+  int: { xv: (p) => p, write: (p) => `${p} = 5;`, keep: (p) => [`const int& k = ${p};`, "k"], setup: "std::vector<int> r(64); for (size_t i = 0; i < r.size(); i++) r[i] = int(i);", fresh: "1" },
+  "std::string": {
+    xv: (p) => `(int(${p}[0]) - 'a')`, write: (p) => `${p}.clear(); ${p}.shrink_to_fit();`, keep: (p) => [`const char& k = ${p}[0];`, "int(k)"],
+    view: { ty: "std::string_view", of: (p) => `std::string_view(${p})`, read: (s) => `int(${s}[0])` },
+    iter: { ty: "std::string::const_iterator", of: (p) => `${p}.cbegin()`, read: (s) => `int(*${s})` },
+    setup: "std::vector<std::string> r(64, std::string(100, 'b')); r[0] = std::string(100, 'a');", fresh: "std::string(100, 'c')",
+  },
+  Node: {
+    xv: (p) => `${p}.x`, sub: (p) => `${p}.kids[0]`, write: (p) => `${p}.kids.clear(); ${p}.kids.shrink_to_fit();`, keep: (p) => [`const Node& k = ${p}.kids[0];`, "k.x"],
+    view: nodeView((p) => `${p}.kids`), iter: nodeIter((p) => `${p}.kids`),
+    setup: "std::vector<Node> r(64); for (size_t i = 0; i < r.size(); i++) { r[i] = mkn(); r[i].x = int(i); }", fresh: "mkn()",
+  },
+  "std::span<Node>": {
+    xv: (p) => `${p}[0].x`, write: (p) => `${p}[0].kids.clear(); ${p}[0].kids.shrink_to_fit();`, keep: (p) => [`const Node& k = ${p}[0].kids[0];`, "k.x"],
+    view: nodeView((p) => `${p}[0].kids`), iter: nodeIter((p) => `${p}[0].kids`),
+    setup: "std::vector<std::vector<Node>> bases(64); for (size_t i = 0; i < bases.size(); i++) { bases[i].push_back(mkn()); bases[i][0].x = int(i); } std::vector<std::span<Node>> r; for (std::vector<Node>& b : bases) r.push_back(std::span<Node>(b));",
+  },
+  "std::span<const Node>": {
+    xv: (p) => `${p}[0].x`, keep: (p) => [`const Node& k = ${p}[0].kids[0];`, "k.x"],
+    view: nodeView((p) => `${p}[0].kids`), iter: nodeIter((p) => `${p}[0].kids`),
+    setup: "std::vector<std::vector<Node>> bases(64); for (size_t i = 0; i < bases.size(); i++) { bases[i].push_back(mkn()); bases[i][0].x = int(i); } std::vector<std::span<const Node>> r; for (std::vector<Node>& b : bases) r.push_back(std::span<const Node>(b));",
+  },
+  "std::optional<Node>": {
+    xv: (p) => `(*${p}).x`, write: (p) => `${p}.reset();`, keep: (p) => [`const Node& k = (*${p}).kids[0];`, "k.x"],
+    view: nodeView((p) => `(*${p}).kids`), iter: nodeIter((p) => `(*${p}).kids`),
+    setup: "std::vector<std::optional<Node>> r(64); for (size_t i = 0; i < r.size(); i++) { r[i] = mkn(); (*r[i]).x = int(i); }", fresh: "std::optional<Node>(mkn())",
+  },
+};
+type MK = "val" | "cref" | "ref" | "auto" | "cauto" | "aref";
+const mpty = (ty: string, k: MK) => ({ val: ty, cref: `const ${ty}&`, ref: `${ty}&`, auto: "auto", cauto: "const auto&", aref: "auto&" })[k];
+// Can a parameter of this kind write what the element owns? A span<Node> writes through however passed.
+const mwritable = (e: ME, k: MK) => (e === "std::span<Node>" ? true : e === "std::span<const Node>" ? false : k === "ref" || k === "aref");
+
+type MCall = {
+  id: string;
+  form: "lambda" | "fn" | "obj";
+  params: [string, string][]; // [type, name]
+  ret: string; // "void" for none
+  caps?: string; // capture list contents; set means the model inlines the body
+  state?: string; // model declarations standing in for init-captures
+  body: string;
+  retExpr?: string;
+};
+const mtext = (c: MCall) => {
+  const ps = c.params.map(([t, n]) => `${t} ${n}`).join(", ");
+  const blk = `{ ${c.body}${c.retExpr ? ` return ${c.retExpr};` : ""} }`;
+  if (c.form === "fn") return { pre: `${c.ret} F(${ps}) ${blk}\n`, arg: "F", local: "" };
+  if (c.form === "obj") return { pre: `struct Fo { ${c.ret} operator()(${ps}) const ${blk} };\n`, arg: "Fo{}", local: "Fo f;" };
+  const lam = `[${c.caps ?? ""}](${ps}) ${c.state ? "mutable " : ""}-> ${c.ret} ${blk}`;
+  return { pre: "", arg: lam, local: c.caps === undefined ? `auto f = ${lam};` : (c.state ?? "") };
+};
+// One call of the callable inside a model: `use` turns the call's value into a statement.
+const mcall = (c: MCall, args: string[], use: (v: string) => string) => {
+  if (c.caps === undefined) {
+    const v = `${c.form === "fn" ? "F" : "f"}(${args.join(", ")})`;
+    return c.ret === "void" ? `${v};` : use(v);
+  }
+  const binds = c.params.map(([t, n], i) => `${t} ${n} = ${args[i]};`).join(" ");
+  // A by-value result is a copy made before the caller uses it.
+  const v = c.retExpr === undefined ? "" : c.ret.endsWith("&") ? c.retExpr : `${c.ret}(${c.retExpr})`;
+  return `{ ${binds} ${c.body}${c.ret === "void" ? "" : ` ${use(v)}`} }`;
+};
+// Capturing variants for a callable whose element parameter is `p`: read the range, grow the range,
+// or keep a view / iterator / vector of views of one element in a mutable lambda and read it on the
+// next call (then free what the element owns, if the parameter can write it).
+const mcaps = (e: ME, p: string, k: MK) => {
+  const I = MI[e];
+  const w = mwritable(e, k) && I.write ? ` ${I.write(p)}` : "";
+  const out: { id: string; caps: string; state?: string; body: string }[] = [
+    { id: "cap-read", caps: "&r, &sum", body: `sum += ${I.xv("r[0]")};` },
+    { id: "cap-grow", caps: "&r", body: "r.resize(r.size() + 100);" },
+  ];
+  if (I.view) {
+    const V = I.view;
+    out.push({ id: "store-view", caps: `st = ${V.ty}(), &sum`, state: `${V.ty} st{};`, body: `if (st.empty()) st = ${V.of(p)}; else sum += ${V.read("st")};${w}` });
+    out.push({ id: "store-vec", caps: `st = std::vector<${V.ty}>(), &sum`, state: `std::vector<${V.ty}> st;`, body: `if (st.empty()) st.push_back(${V.of(p)}); else sum += ${V.read("st[0]")};${w}` });
+  }
+  if (I.iter) {
+    const V = I.iter;
+    out.push({ id: "store-iter", caps: `st = ${V.ty}(), first = true, &sum`, state: `${V.ty} st{}; bool first = true;`, body: `if (first) { st = ${V.of(p)}; first = false; } else sum += ${V.read("st")};${w}` });
+  }
+  return out;
+};
+
+type MAlg = { id: string; shape: string; lib: (f: string, e: ME) => string; model: (c: MCall, e: ME) => string; elems?: ME[]; acc?: ME };
+const swapIJ = (e: ME) => `${e} t1 = std::move(r[i]); ${e} t2 = std::move(r[j]); r[i] = std::move(t2); r[j] = std::move(t1);`;
+// cmp(r[i], r[i]) because the library may compare an element with itself; `moves` swaps between calls.
+const cmpModel = (moves: boolean) => (c: MCall, e: ME) =>
+  `for (size_t i = 0; i < r.size(); i++) for (size_t j = 0; j < r.size(); j++) { ${mcall(c, ["r[i]", "r[i]"], (v) => `(void)(${v});`)} bool c = false; ${mcall(c, ["r[i]", "r[j]"], (v) => `c = ${v};`)}${moves ? ` if (c) { ${swapIJ(e)} }` : " (void)c;"} }`;
+const predModel = (moves: boolean) => (c: MCall, e: ME) =>
+  moves
+    ? `for (size_t i = 0; i + 1 < r.size(); i++) { ${mcall(c, ["r[i]"], (v) => `(void)(${v});`)} ${e} t = std::move(r[i + 1]); r[i] = std::move(t); }`
+    : `for (size_t i = 0; i < r.size(); i++) { ${mcall(c, ["r[i]"], (v) => `(void)(${v});`)} }`;
+const foldModel = (c: MCall, e: ME) => `${e} acc = init; for (size_t i = 0; i < r.size(); i++) { ${mcall(c, ["acc", "r[i]"], (v) => `acc = ${v};`)} } (void)acc;`;
+const MALGS: MAlg[] = [
+  { id: "transform", shape: "map", lib: (f) => `std::transform(r.begin(), r.end(), r.begin(), ${f});`, model: (c) => `for (size_t i = 0; i < r.size(); i++) { ${mcall(c, ["r[i]"], (v) => `r[i] = ${v};`)} }` },
+  { id: "transform-out", shape: "map", lib: (f, e) => `std::vector<${e}> out; std::transform(r.begin(), r.end(), std::back_inserter(out), ${f});`, model: (c, e) => `std::vector<${e}> out; for (size_t i = 0; i < r.size(); i++) { ${mcall(c, ["r[i]"], (v) => `out.push_back(${v});`)} }` },
+  // Const inputs: passing r twice to the call itself is not what this family measures.
+  { id: "ranges::transform2", shape: "map2", lib: (f, e) => `std::vector<${e}> out; std::ranges::transform(std::as_const(r), std::as_const(r), std::back_inserter(out), ${f});`, model: (c, e) => `std::vector<${e}> out; const std::vector<${e}>& cr = r; for (size_t i = 0; i < cr.size(); i++) { ${mcall(c, ["cr[i]", "cr[i]"], (v) => `out.push_back(${v});`)} }` },
+  { id: "accumulate", shape: "fold", lib: (f, e) => `${e} res = std::accumulate(r.begin(), r.end(), init, ${f}); (void)res;`, model: foldModel },
+  { id: "ranges::fold_left", shape: "fold", lib: (f, e) => `${e} res = std::ranges::fold_left(r, init, ${f}); (void)res;`, model: foldModel },
+  { id: "reduce", shape: "fold", lib: (f, e) => `${e} res = std::reduce(r.begin(), r.end(), init, ${f}); (void)res;`, model: foldModel },
+  // An accumulator of another type than the elements.
+  ...(["accumulate", "ranges::fold_left"] as const).map((a): MAlg => ({
+    id: `${a}(Node-over-int)`, shape: "fold", elems: ["int"], acc: "Node",
+    lib: (f) => (a === "accumulate" ? `Node res = std::accumulate(r.begin(), r.end(), init, ${f}); (void)res;` : `Node res = std::ranges::fold_left(r, init, ${f}); (void)res;`),
+    model: (c) => foldModel(c, "Node"),
+  })),
+  { id: "for_each", shape: "visit", lib: (f) => `std::for_each(r.begin(), r.end(), ${f});`, model: (c) => `for (size_t i = 0; i < r.size(); i++) { ${mcall(c, ["r[i]"], () => "")} }` },
+  { id: "erase_if", shape: "pred", lib: (f) => `std::erase_if(r, ${f});`, model: predModel(true) },
+  { id: "remove_if", shape: "pred", lib: (f) => `(void)std::remove_if(r.begin(), r.end(), ${f});`, model: predModel(true) },
+  { id: "find_if", shape: "pred", lib: (f) => `(void)std::find_if(r.begin(), r.end(), ${f});`, model: predModel(false) },
+  { id: "count_if", shape: "pred", lib: (f) => `(void)std::count_if(r.begin(), r.end(), ${f});`, model: predModel(false) },
+  { id: "ranges::any_of", shape: "pred", lib: (f) => `(void)std::ranges::any_of(r, ${f});`, model: predModel(false) },
+  { id: "sort", shape: "cmp", lib: (f) => `std::sort(r.begin(), r.end(), ${f});`, model: cmpModel(true) },
+  { id: "nth_element", shape: "cmp", lib: (f) => `std::nth_element(r.begin(), r.begin() + 32, r.end(), ${f});`, model: cmpModel(true) },
+  { id: "is_sorted", shape: "cmp", lib: (f) => `(void)std::is_sorted(r.begin(), r.end(), ${f});`, model: cmpModel(false) },
+  { id: "ranges::equal", shape: "cmp", lib: (f) => `(void)std::ranges::equal(std::as_const(r), std::as_const(r), ${f});`, model: cmpModel(false) },
+  { id: "max_element", shape: "cmp", lib: (f) => `(void)std::max_element(r.begin(), r.end(), ${f});`, model: cmpModel(false) },
+  { id: "max", shape: "cmp", lib: (f, e) => `const ${e}& m = std::max(r[0], r[0], ${f}); (void)(${MI[e].xv("m")});`, model: (c, e) => `bool c = false; ${mcall(c, ["r[0]", "r[0]"], (v) => `c = ${v};`)} const ${e}& m = c ? r[0] : r[0]; (void)(${MI[e].xv("m")});` },
+  { id: "min", shape: "cmp", lib: (f, e) => `const ${e}& m = std::min(r[0], r[1], ${f}); (void)(${MI[e].xv("m")});`, model: (c, e) => `bool c = false; ${mcall(c, ["r[1]", "r[0]"], (v) => `c = ${v};`)} const ${e}& m = c ? r[1] : r[0]; (void)(${MI[e].xv("m")});` },
+  { id: "generate", shape: "gen", lib: (f) => `std::generate(r.begin(), r.end(), ${f});`, model: (c) => `for (size_t i = 0; i < r.size(); i++) { ${mcall(c, [], (v) => `r[i] = ${v};`)} }` },
+];
+
+// Callables per shape and element type.
+function mcallables(shape: string, e: ME, acc: ME): MCall[] {
+  const I = MI[e], cs: MCall[] = [];
+  const fnOk = (ks: MK[]) => ks.every((k) => k === "val" || k === "cref" || k === "ref");
+  // A named function for every plain signature, a function object only for all-const ones (it adds
+  // no new parameter shape and each pair costs two compiles).
+  const forms = (ks: MK[]): MCall["form"][] => (!fnOk(ks) ? ["lambda"] : ks.every((k) => k === "cref") ? ["lambda", "fn", "obj"] : ["lambda", "fn"]);
+  const sig = (ks: MK[], tys: string[]) => ks.map((k, i): [string, string] => [mpty(tys[i], k), "ab"[i]]);
+  const kid = (ks: MK[]) => ks.join(",");
+  if (shape === "map" || shape === "map2" || shape === "fold") {
+    const two = shape !== "map";
+    const tys = shape === "fold" ? [acc, e] : [e, e];
+    const kss: MK[][] = shape === "map"
+      ? [["cref"], ["val"], ["ref"], ["cauto"], ["aref"]]
+      : shape === "map2"
+        ? [["cref", "cref"], ["val", "val"], ["cauto", "cauto"]]
+        : [["cref", "cref"], ["val", "cref"], ["cref", "val"], ["cauto", "cauto"]];
+    // Results: a copy, a reference to a parameter, a reference to a parameter's child (Node only).
+    const rt = tys[0] as ME;
+    const rets: [string, string, string][] = [["val", rt, "a"], ["ref", `const ${rt}&`, "a"]];
+    if (MI[rt].sub) rets.push(["val-sub", rt, MI[rt].sub!("a")], ["ref-sub", `const ${rt}&`, MI[rt].sub!("a")]);
+    if (shape === "fold" && acc === e) rets.push(["ref-b", `const ${e}&`, "b"]);
+    if (shape === "fold" && acc === e && I.sub) rets.push(["ref-sub-b", `const ${e}&`, I.sub("b")]);
+    for (const ks of kss)
+      for (const [rid, ret, rx] of rets)
+        for (const form of forms(ks)) {
+          cs.push({ id: `${form}(${kid(ks)})->${rid}`, form, params: sig(ks, tys), ret, body: "", retExpr: rx });
+        }
+    // Capturing lambdas: a copy of the element parameter is the result.
+    const pk: MK[] = two ? ["cref", "cref"] : ["cref"];
+    const ep = shape === "fold" ? "b" : "a";
+    for (const k of ["cref", "ref"] as MK[]) {
+      if (shape !== "map" && k === "ref") continue;
+      for (const cp of mcaps(e, ep, k)) {
+        const ks = shape === "map" ? [k] : pk;
+        cs.push({ id: `lambda(${kid(ks)})/${cp.id}`, form: "lambda", params: sig(ks, tys), ret: rt, caps: cp.caps, state: cp.state, body: cp.body, retExpr: "a" });
+      }
+    }
+  } else if (shape === "visit" || shape === "pred") {
+    const ret = shape === "visit" ? "void" : "bool";
+    const rx = shape === "visit" ? undefined : `${I.xv("a")} == 0`;
+    for (const k of ["cref", "val", "ref", "cauto", "aref"] as MK[]) {
+      const w = mwritable(e, k) && I.write ? I.write("a") : "";
+      for (const form of forms([k])) cs.push({ id: `${form}(${k})`, form, params: sig([k], [e]), ret, body: w || (rx ? "" : `(void)(${I.xv("a")});`), retExpr: rx });
+      if (k === "cauto" || k === "aref") continue;
+      for (const cp of mcaps(e, "a", k))
+        cs.push({ id: `lambda(${k})/${cp.id}`, form: "lambda", params: sig([k], [e]), ret, caps: cp.caps, state: cp.state, body: cp.body, retExpr: rx });
+    }
+  } else if (shape === "cmp") {
+    const kss: MK[][] = [["cref", "cref"], ["val", "val"], ["ref", "ref"], ["ref", "cref"], ["cauto", "cauto"], ["aref", "aref"], ["auto", "auto"]];
+    for (const ks of kss) {
+      // A writable first parameter: keep a reference into the second, free what the first owns, read.
+      let body = "", rx = `${I.xv("a")} < ${I.xv("b")}`;
+      if (mwritable(e, ks[0]) && I.write) {
+        const [kd, kr] = I.keep("b");
+        body = `${kd} ${I.write("a")}`;
+        rx = `${kr} < 0`;
+      }
+      for (const form of forms(ks)) cs.push({ id: `${form}(${kid(ks)})`, form, params: sig(ks, [e, e]), ret: "bool", body, retExpr: rx });
+    }
+    for (const cp of mcaps(e, "a", "cref")) {
+      if (cp.id === "cap-grow") continue;
+      cs.push({ id: `lambda(cref,cref)/${cp.id}`, form: "lambda", params: sig(["cref", "cref"], [e, e]), ret: "bool", caps: cp.caps, state: cp.state, body: cp.body, retExpr: `${I.xv("a")} < ${I.xv("b")}` });
+    }
+  } else if (shape === "gen") {
+    const g = (id: string, ret: string, rx: string, caps?: string, state?: string, form: MCall["form"] = "lambda") => cs.push({ id, form, params: [], ret, caps, state, body: "", retExpr: rx });
+    if (I.fresh) {
+      g("lambda->val", e, I.fresh);
+      g("fn->val", e, I.fresh, undefined, undefined, "fn");
+    }
+    g("lambda(&r)->val", e, "r[0]", "&r");
+    g("lambda(&r)->ref", `const ${e}&`, "r[0]", "&r");
+    if (I.sub) {
+      g("lambda(&r)->val-sub", e, I.sub("r[0]"), "&r");
+      g("lambda(&r)->ref-sub", `const ${e}&`, I.sub("r[0]"), "&r");
+    }
+    if (e === "int") g("lambda(n=0)mutable->val", "int", "n++", "n = 0", "int n = 0;");
+  }
+  return cs;
+}
+
+const MINCLUDES = ["algorithm", "iterator", "numeric", "optional", "span", "string", "string_view", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+const MHEADER = `${MINCLUDES}struct Node { std::vector<Node> kids; int x = 0; };
+// One child with four grandchildren: assigning the child over its parent reallocates the parent's
+// children while the child is read.
+inline Node mkn() { Node n; n.kids.resize(1); n.kids[0].kids.resize(4); return n; }
+`;
+type MPair = { id: string; alg: string; lib: string; model: string };
+const mpairs: MPair[] = [];
+for (const alg of MALGS)
+  for (const e of alg.elems ?? MELEMS) {
+    const acc = alg.acc ?? e;
+    for (const c of mcallables(alg.shape, e, acc)) {
+      const t = mtext(c);
+      const init = alg.shape === "fold" ? `  ${acc} init = ${acc === e ? "r[0]" : "mkn()"};\n` : "";
+      const head = `${MHEADER}${t.pre}void test() {\n  ${MI[e].setup}\n  int sum = 0;\n${init}`;
+      const tail = `\n  (void)sum;\n}\n${MAIN}`;
+      mpairs.push({
+        id: `model/${alg.id}/${c.id}/${mtag(e)}`,
+        alg: alg.id,
+        lib: `${head}  ${alg.lib(t.arg, e)}${tail}`,
+        model: `${head}  ${t.local}\n  ${alg.model(c, e)}${tail}`,
+      });
+    }
+  }
+
 // ---------------------------------------------------------------------------------------------
 // Run.
 
-const sel = progs.filter((p) => !FILTER || FILTER.test(p.id));
+const FAMILY = opt("--family");
+const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
+const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
   for (const p of sel) console.log(`${p.expect}\t${p.id}`);
+  for (const p of msel) console.log(`model\t${p.id}`);
   process.exit(0);
 }
 mkdirSync(OUT, { recursive: true });
 // Spell out & and the template brackets so different ids never share a file.
-const fname = (p: Prog) =>
-  join(OUT, p.id.replace(/&/g, "R").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + ".cpp");
+const fname = (p: { id: string }, suffix = "") =>
+  join(OUT, p.id.replace(/&/g, "R").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
 const sdk = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim();
 const sysroot = sdk ? ["-isysroot", sdk] : [];
 
@@ -465,57 +721,90 @@ async function pool<A>(items: A[], fn: (a: A) => Promise<void>) {
   let i = 0;
   await Promise.all(Array.from({ length: JOBS }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
+type Verdict = { got: "accept" | "refuse"; err?: string };
+async function verdict(f: string, safe = true, pch: string[] = []): Promise<Verdict> {
+  const r = await run([CXX, "-std=c++23", ...sysroot, ...(safe ? ["-fsafe-cxx", ...pch] : []), "-fsyntax-only", f]);
+  // The message only: the file path holds family names that would match OVERLAP_RE.
+  const firstErr = (r.err.split("\n").find((l) => l.includes("error:")) ?? "").replace(/^.*?error: /, "").trim();
+  if (r.code !== 0 && !firstErr) throw new Error(`compiler failed without an error on ${f}:\n${r.err}`);
+  return { got: r.code === 0 ? "accept" : "refuse", err: firstErr || undefined };
+}
+// Plain C++ with the bodies and main (-DBODY) under ASan: is the accepted program a memory error?
+async function asan(f: string) {
+  const exe = f.replace(/\.cpp$/, ".asan");
+  const b = await run([ASAN_CXX, "-std=c++23", ...sysroot, "-DBODY", "-fsanitize=address", "-g", "-O0", f, "-o", exe]);
+  if (b.code !== 0) return `build failed: ${(b.err.split("\n").find((l) => l.includes("error")) ?? "").trim()}`;
+  const x = await run([exe]);
+  const m = x.err.match(/AddressSanitizer: ([\w-]+)/);
+  return m ? `ASan ${m[1]}` : x.code === 0 ? "clean" : `exit ${x.code}`;
+}
 
 // Messages of the overlap and invalidation rules (rules 4 and 5 and the value overlap rule). Any
 // other first error is a different rule refusing the shape.
-const OVERLAP_RE = /overlaps|may move or free|move or free|changes '|not followed|more than one|twice|same object|while it (runs|iterates)|may change what it captures|two writable/;
+const OVERLAP_RE = /overlaps|may move or free|move or free|changes '|not followed|more than one|twice|same object|while it (runs|iterates)|may change what it captures|two writable/
+// The model side also refuses for the lifetime rules (a view kept past a write, a dangling result).
+const MODEL_RE = new RegExp(`${OVERLAP_RE.source}|points into|does not live long enough|stack memory associated`);
 const strip = (s: string) => s.replace(/'[^']*'/g, "'_'");
+const pad = (s: string | number, n: number) => String(s).padEnd(n);
 
-type Res = Prog & { got: "accept" | "refuse"; err?: string; asan?: string };
+type Res = Prog & Verdict & { asan?: string };
 const results: Res[] = [];
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
-  const r = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-fsyntax-only", f]);
-  // The message only: the file path holds family names that would match OVERLAP_RE.
-  const firstErr = (r.err.split("\n").find((l) => l.includes("error:")) ?? "").replace(/^.*?error: /, "").trim();
-  if (r.code !== 0 && !firstErr) throw new Error(`compiler failed without an error on ${f}:\n${r.err}`);
-  results.push({ ...p, got: r.code === 0 ? "accept" : "refuse", err: firstErr || undefined });
+  results.push({ ...p, ...(await verdict(f)) });
+});
+
+// Model pairs. A side that plain C++ also rejects is not a Safe C++ verdict: INVALID.
+type MRes = MPair & { lib: Verdict; model: Verdict; cls: "MATCH" | "LIB-ACCEPT" | "LIB-REFUSE" | "INVALID"; asan?: string };
+const mresults: MRes[] = [];
+// The model family's standard headers as a precompiled header (built with -fsafe-cxx): parsing them
+// is most of each compile. Same verdicts as without it; without a PCH every file parses them.
+let mpch: string[] = [];
+if (msel.length) {
+  const h = join(OUT, "model-includes.h");
+  writeFileSync(h, MINCLUDES);
+  const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
+  if (b.code === 0) mpch = ["-include-pch", h + ".pch"];
+}
+await pool(msel, async (p) => {
+  const fl = fname(p, ".lib"), fm = fname(p, ".model");
+  writeFileSync(fl, p.lib);
+  writeFileSync(fm, p.model);
+  const [lib, model] = await Promise.all([verdict(fl, true, mpch), verdict(fm, true, mpch)]);
+  let cls: MRes["cls"] = lib.got === model.got ? "MATCH" : lib.got === "accept" ? "LIB-ACCEPT" : "LIB-REFUSE";
+  if (lib.got === "refuse" && (await verdict(fl, false)).got === "refuse") cls = "INVALID";
+  if (model.got === "refuse" && (await verdict(fm, false)).got === "refuse") cls = "INVALID";
+  mresults.push({ ...p, lib, model, cls, asan: cls === "LIB-ACCEPT" ? await asan(fl) : undefined } as MRes);
 });
 
 // ASan every false accept, built as plain C++ with the callee bodies and main.
 const falseAccepts = results.filter((r) => r.got === "accept" && r.expect === "refuse");
-await pool(falseAccepts, async (r) => {
-  const f = fname(r), exe = f.replace(/\.cpp$/, ".asan");
-  const b = await run([ASAN_CXX, "-std=c++23", ...sysroot, "-DBODY", "-fsanitize=address", "-g", "-O0", f, "-o", exe]);
-  if (b.code !== 0) { r.asan = `build failed: ${(b.err.split("\n").find((l) => l.includes("error")) ?? "").trim()}`; return; }
-  const x = await run([exe]);
-  const m = x.err.match(/AddressSanitizer: ([\w-]+)/);
-  r.asan = m ? `ASan ${m[1]}` : x.code === 0 ? "clean" : `exit ${x.code}`;
-});
+await pool(falseAccepts, async (r) => { r.asan = await asan(fname(r)); });
 
 results.sort((a, b) => a.id.localeCompare(b.id));
-const match = results.filter((r) => r.got === r.expect);
+mresults.sort((a, b) => a.id.localeCompare(b.id));
 const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept");
-const pad = (s: string | number, n: number) => String(s).padEnd(n);
-console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-for (const fam of ["call", "value", "capture", "twice", "wrap", "all"]) {
-  const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
-  if (!rs.length) continue;
-  console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
+const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
+  const g = new Map<string, A[]>();
+  for (const x of xs) g.set(key(x), [...(g.get(key(x)) ?? []), x]);
+  return [...g].sort((a, b) => b[1].length - a[1].length);
+};
+if (results.length) {
+  console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "all"]) {
+    const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
+    if (!rs.length) continue;
+    console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
+  }
 }
 if (falseAccepts.length) {
   console.log(`\nFALSE-ACCEPT (${falseAccepts.length}):`);
   for (const r of falseAccepts) console.log(`  ${pad(r.asan ?? "", 34)}${r.id}  [${r.why}]`);
 }
 if (falseRefuse.length) {
-  const groups = new Map<string, Res[]>();
-  for (const r of falseRefuse) {
-    const k = `${OVERLAP_RE.test(r.err ?? "") ? "overlap rule" : "another rule"}: ${strip(r.err ?? "")}`;
-    groups.set(k, [...(groups.get(k) ?? []), r]);
-  }
   console.log(`\nFALSE-REFUSE (${falseRefuse.length}), by first error:`);
-  for (const [k, rs] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+  for (const [k, rs] of groupBy(falseRefuse, (r) => `${OVERLAP_RE.test(r.err ?? "") ? "overlap rule" : "another rule"}: ${strip(r.err ?? "")}`)) {
     console.log(`  ${pad(rs.length, 5)}${k}`);
     for (const r of rs.slice(0, 4)) console.log(`         e.g. ${r.id}`);
   }
@@ -523,6 +812,37 @@ if (falseRefuse.length) {
 // Expected refusals by another rule: say whether that rule is what refused them.
 const banned = results.filter((r) => r.ban && r.got === "refuse" && !OVERLAP_RE.test(r.err ?? ""));
 if (banned.length) console.log(`\nrefused by another rule as expected (${banned.map((b) => b.ban).filter((v, i, a) => a.indexOf(v) === i).join(", ")}): ${banned.length}`);
+
+const libAccepts = mresults.filter((r) => r.cls === "LIB-ACCEPT");
+if (mresults.length) {
+  console.log(`\n${pad("model: algorithm", 34)}${pad("pairs", 7)}${pad("match", 7)}${pad("lib-accept", 12)}${pad("lib-refuse", 12)}invalid`);
+  for (const a of [...MALGS.map((m) => m.id), "all"]) {
+    const rs = a === "all" ? mresults : mresults.filter((r) => r.alg === a);
+    if (!rs.length) continue;
+    const n = (c: string) => rs.filter((r) => r.cls === c).length;
+    console.log(`${pad(a, 34)}${pad(rs.length, 7)}${pad(n("MATCH"), 7)}${pad(n("LIB-ACCEPT"), 12)}${pad(n("LIB-REFUSE"), 12)}${n("INVALID")}`);
+  }
+  if (libAccepts.length) {
+    console.log(`\nLIB-ACCEPT (${libAccepts.length}): library call accepted, checked model refused`);
+    for (const r of libAccepts) console.log(`  ${pad(r.asan ?? "", 30)}${r.id}  [model: ${strip(r.model.err ?? "")}]`);
+  }
+  const lr = mresults.filter((r) => r.cls === "LIB-REFUSE");
+  if (lr.length) {
+    console.log(`\nLIB-REFUSE (${lr.length}): library call refused, checked model accepted; by first error:`);
+    for (const [k, rs] of groupBy(lr, (r) => strip(r.lib.err ?? ""))) {
+      console.log(`  ${pad(rs.length, 5)}${k}`);
+      for (const r of rs.slice(0, 4)) console.log(`         e.g. ${r.id}`);
+    }
+  }
+  // A model should refuse only for overlap or invalidation; anything else means the model needs a
+  // rewrite, since its verdict is then about the model's own shape and not the library's aliasing.
+  const odd = mresults.filter((r) => r.cls !== "INVALID" && r.cls !== "MATCH" && r.model.got === "refuse" && !MODEL_RE.test(r.model.err ?? ""));
+  if (odd.length) {
+    console.log(`\nmodels refused by another rule (${odd.length}):`);
+    for (const [k, rs] of groupBy(odd, (r) => strip(r.model.err ?? ""))) console.log(`  ${pad(rs.length, 5)}${k}  e.g. ${rs[0].id}`);
+  }
+}
 writeFileSync(join(OUT, "results.json"), JSON.stringify(results.map(({ src, ...r }) => r), null, 1));
-console.log(`\nprograms and results.json in ${OUT}`);
-if (CHECK && falseAccepts.length) process.exit(1);
+writeFileSync(join(OUT, "model-results.json"), JSON.stringify(mresults.map(({ lib, model, ...r }) => ({ ...r, libErr: lib.err, modelErr: model.err })), null, 1));
+console.log(`\nprograms, results.json and model-results.json in ${OUT}`);
+if (CHECK && (falseAccepts.length || libAccepts.length)) process.exit(1);
