@@ -175,6 +175,28 @@ def callOk : List Arg → Bool
   | [] => true
   | a :: as => as.all (compat a) && callOk as
 
+/-! ### Iterator ranges
+
+A user function's iterator parameters are grouped by container type into ranges (`first`, `last`):
+the compiler exempts two arguments of one range from rule 5, since `f(v.begin(), v.end())` overlaps on
+purpose. In exchange the callee's body gives each iterator parameter the loans of every other parameter of
+its range, so a change through one ends borrows taken through the others. Arguments of different ranges
+are compared as usual. -/
+
+/-- An argument and its range, if it is one of a user function's iterator parameters. -/
+abbrev RArg := Arg × Option Nat
+
+def sameRange (a b : RArg) : Bool := a.2.isSome && a.2 == b.2
+def compatR (a b : RArg) : Bool := sameRange a b || compat a.1 b.1
+
+def callOkR : List RArg → Bool
+  | [] => true
+  | a :: as => as.all (compatR a) && callOkR as
+
+/-- The loans the callee's body gives parameter `a`: its own, or for an iterator, those of its whole range. -/
+def calleeLoans (as : List RArg) (a : RArg) : List Loan :=
+  if a.2.isSome then (as.filter (sameRange a)).flatMap (·.1.loans) else a.1.loans
+
 /-! ## The abstract heap
 
 The library assumption, made explicit here: each element of a library container or view sits in the

@@ -29,7 +29,9 @@ the proofs assume about the library.
 - **Invalidation (rule 4):** walk the common prefix while the elements are equal and are not `**`; `Q` is
   invalidated if it may overlap `P` and has a `*` or `**` at or after the point where the walk stops, or is
   at the depth cap.
-- **Call exclusivity (rule 5)** and **scope (rule 6)**.
+- **Call exclusivity (rule 5)** and **scope (rule 6)**. Rule 5 includes the exemption the compiler makes for a
+  user function's iterator parameters: arguments of one range (grouped by container type) are not compared,
+  and the callee gives each of them the loans of the whole range.
 - **The heap.** A place is a base and a list of concrete steps: a field (the sub-object is inline) or
   `elem k`, element `k` of a container. A modifying operation at place `p` may change anything at or inside
   `p`, but moves (frees) only what is below an element step under `p`.
@@ -63,6 +65,7 @@ The proofs assume, and the heap encodes, that:
 | `hit_app_any` | A `P` at the cap (standing for `P ++ [**]`) is flagged against at least as much as the longer path. |
 | `excl_frame` | (b) If two loans do not may-overlap, a write at or inside a place of the first changes no address or content at or inside a place of the second. |
 | `callOk_sound` | (b) For a call rule 5 accepts, every pair of arguments has that property in the direction of each mutable one. |
+| `callOkR_sound`, `calleeLoans_range` | (b) With iterator ranges: every pair is exclusive unless both are of one range, and inside the callee each iterator holds the loans of its whole range. |
 | `ops_sound` | Rule 2: the loan built for an expression covers every place the expression may evaluate to (with the cap). |
 | `conc_sibling` | Changing which element the last step goes to stays inside the same path: why access through a view can add nothing. |
 | `check_sound` | (d) and the whole checker: no run of an accepted program uses a borrow out of scope or after its memory was freed. |
@@ -73,7 +76,9 @@ The proofs assume, and the heap encodes, that:
 then `vv[0].push_back` (rejected); `s.get()` (`s.**`) then a change to `s.b` (rejected); an iterator from a
 view of `v` then `v.push_back` (rejected); `auto& a = vv[1]; vv[0].push_back(x); a` and range-for over rows
 (accepted); a path past the cap; and use after a scope end or a throw. `vecFirst_bad` and `overDeep_bad`
-build actual bad runs, so `check_sound` does not hold vacuously.
+build actual bad runs, so `check_sound` does not hold vacuously. Iterator ranges: two writable iterators into
+`v` of different ranges are rejected, of one range accepted; exempting every pair of iterators accepts a
+call whose arguments are not exclusive (`allIters_accepts`).
 
 ## Where the rules had to be read one way
 
