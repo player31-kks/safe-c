@@ -108,14 +108,29 @@ structure Ex where
   ops : List Op
   deriving DecidableEq, Repr
 
+/-- One element of a value holding several borrows (a container of views): whether a write can go through
+it (a non-const view), and whether what its loans point to may own memory, so that a write there may move
+or free something below it (an element that is not trivially destructible). -/
+structure ElemKind where
+  mutable : Bool
+  owns : Bool
+  deriving DecidableEq, Repr
+
+/-- A write through the element may move memory. -/
+def ElemKind.moves (k : ElemKind) : Bool := k.mutable && k.owns
+
 /-- `bor r e`: borrow `r` now holds the loans of `e`. `modify e`: a modifying operation on the object
 `e` names (a non-const call, a non-const reference argument, a write through a view). `endScope b`: the
-scope of `b` ends; an exception into a handler is the `endScope` of each variable it leaves. -/
+scope of `b` ends; an exception into a handler is the `endScope` of each variable it leaves. `multi r es`:
+`r` is a value holding several borrows, one element per `(r', k)` in `es`, a copy of borrow `r'` of kind
+`k` (`std::vector<std::span<Node>> views{a, b}`). It holds the loans of all its elements, and access
+through it (`views[i][j]`, as `⟨.held r, os⟩`) gives a borrow with all of them, as the compiler does. -/
 inductive Ins
   | bor (r : Nat) (e : Ex)
   | modify (e : Ex)
   | endScope (b : Base)
   | use (r : Nat)
+  | multi (r : Nat) (es : List (Nat × ElemKind))
   deriving Repr
 
 def Ins.ex? : Ins → Option Ex
@@ -150,6 +165,8 @@ def stepA (cap : Nat) (fl : Loan → Loan → Bool) (st : St) : Ins → Option S
   | .modify e => (evalA cap st e).map fun ls => kill st fun Q => ls.any fun P => fl Q P
   | .endScope b => some { kill st (·.base == b) with dead := updB st.dead b true }
   | .use r => if (st.bor r).all (·.2) then some st else none
+  | .multi r es => if es.all (fun e => (st.bor e.1).all (·.2)) then
+      some { st with bor := upd st.bor r (es.flatMap fun e => st.bor e.1) } else none
 
 def runA (cap : Nat) (fl : Loan → Loan → Bool) : St → List Ins → Bool
   | _, [] => true
@@ -157,7 +174,20 @@ def runA (cap : Nat) (fl : Loan → Loan → Bool) : St → List Ins → Bool
     | some st' => runA cap fl st' is
     | none => false
 
-def check (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) St.init is
+/-- The overlap rule: a value holding several borrows is rejected if a write through one of its elements
+may move memory. Two elements may point to overlapping places (one at or inside the other), and a
+function given the value cannot see that, so it would treat them as distinct elements of one container.
+With at most one element, or no element that can move memory, nothing can be freed under another element.
+It reads only the kinds of the elements, as the compiler's rule reads only the element type. -/
+def multiOk (ks : List ElemKind) : Bool := decide (ks.length ≤ 1) || ks.all fun k => !k.moves
+
+def Ins.ruleOk : Ins → Bool
+  | .multi _ es => multiOk (es.map (·.2))
+  | _ => true
+
+/-- The checker without the overlap rule: rules 2 to 6 on the straight-line run. -/
+def checkFlow (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) St.init is
+def check (cap : Nat) (is : List Ins) : Bool := checkFlow cap is && is.all Ins.ruleOk
 def checkStated (cap : Nat) (is : List Ins) : Bool := runA cap (flagStated cap) St.init is
 
 /-! ## Call exclusivity (rule 5) -/
@@ -263,17 +293,91 @@ inductive EvC (s : CSt) : Ex → List (Base × List CEl) → Prop
   | place {b os c} : OpsC os [] c → EvC s ⟨.place b, os⟩ [(b, c)]
   | held {r os cs} : All2 (fun x y => x.1 = y.1 ∧ OpsC os x.2.1 y.2) (s.bor r) cs → EvC s ⟨.held r, os⟩ cs
 
-inductive StepC : CSt → Ins → CSt → Prop
+/-- One step, with the heap changes a `modify` may make as a parameter `W` (`Write` for one function's own
+places; `RealW` below for a function given a value holding several borrows). A `modify` writes at one of
+the places `e` evaluates to: through a value holding several borrows, at the place of one element. -/
+inductive StepW (W : Base → List CEl → Heap → Heap → Prop) : CSt → Ins → CSt → Prop
   | bor {s r e cs} : EvC s e cs →
-      StepC s (.bor r e) { s with bor := upd s.bor r (cs.map fun c => (c.1, c.2, s.h.addr c.1 c.2)) }
-  | modify {s e cs b p h'} : EvC s e cs → (b, p) ∈ cs → Write b p s.h h' → StepC s (.modify e) { s with h := h' }
-  | endScope {s b} : StepC s (.endScope b) { s with alive := updB s.alive b false }
-  | use {s r} : StepC s (.use r) s
+      StepW W s (.bor r e) { s with bor := upd s.bor r (cs.map fun c => (c.1, c.2, s.h.addr c.1 c.2)) }
+  | modify {s e cs b p h'} : EvC s e cs → (b, p) ∈ cs → W b p s.h h' → StepW W s (.modify e) { s with h := h' }
+  | endScope {s b} : StepW W s (.endScope b) { s with alive := updB s.alive b false }
+  | use {s r} : StepW W s (.use r) s
+  | multi {s r es} : StepW W s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
 
 /-- Some run reaches a use of a dangling borrow: `use r`, or going through `r` in an expression. -/
-inductive Bad : CSt → List Ins → Prop
-  | use {s r x is} : x ∈ s.bor r → Dangles s x → Bad s (.use r :: is)
-  | deref {s i r os x is} : i.ex? = some ⟨.held r, os⟩ → x ∈ s.bor r → Dangles s x → Bad s (i :: is)
-  | step {s s' i is} : StepC s i s' → Bad s' is → Bad s (i :: is)
+inductive BadW (W : Base → List CEl → Heap → Heap → Prop) : CSt → List Ins → Prop
+  | use {s r x is} : x ∈ s.bor r → Dangles s x → BadW W s (.use r :: is)
+  | deref {s i r os x is} : i.ex? = some ⟨.held r, os⟩ → x ∈ s.bor r → Dangles s x → BadW W s (i :: is)
+  | step {s s' i is} : StepW W s i s' → BadW W s' is → BadW W s (i :: is)
+
+abbrev StepC := StepW Write
+abbrev Bad := BadW Write
+
+/-! ## A function given a value holding several borrows
+
+`void visit(std::vector<std::span<Node>> views)` is checked on its own. Its parameter is a base `pb`, and
+`views[i][j]` is `pb.*`: rule 4 treats the places reached through it as elements of one container,
+distinct places none of which is inside another. At run time element `k` of `pb` is the place the value's
+`k`-th borrow points to (one place per element: the fragment modeled). `σ b c` is the place at run time of
+the place `(b, c)` the function names.
+
+The function's run is judged on the real heap, seen through `σ`: `Heap.view` keeps the addresses only
+(a dangling borrow is decided by addresses; values written through one element may show through another,
+which the overlap rule allows for elements that own nothing). -/
+
+def Heap.view (σ : Base → List CEl → Base × List CEl) (h : Heap) : Heap :=
+  ⟨fun b c => h.addr (σ b c).1 (σ b c).2, fun _ _ => 0⟩
+
+/-- A write moves nothing. -/
+def NoMove (h h' : Heap) : Prop := ∀ b q, h'.addr b q = h.addr b q
+
+/-- A `modify` the function makes at its place `(b, p)`, at run time: a write at `σ b p`. Through element
+`k` of the value (`pb.elem k ...`) it happens only if that element can write (the compiler's const check),
+and moves nothing if what the element points to owns nothing (writing a trivially destructible object
+frees nothing). -/
+def RealWrite (σ : Base → List CEl → Base × List CEl) (pb : Base) (ks : List ElemKind) (b : Base)
+    (p : List CEl) (h h' : Heap) : Prop :=
+  Write (σ b p).1 (σ b p).2 h h' ∧
+  ∀ k r e, b = pb → p = .elem k :: r → ks[k]? = some e → e.mutable = true ∧ (e.owns = false → NoMove h h')
+
+/-- The run as seen through `σ`: the heaps are views of real heaps, a `modify` is a real write `R`. -/
+def RealW (σ : Base → List CEl → Base × List CEl) (R : Base → List CEl → Heap → Heap → Prop)
+    (b : Base) (p : List CEl) (H H' : Heap) : Prop :=
+  ∃ h h', H = h.view σ ∧ H' = h'.view σ ∧ R b p h h'
+
+/-- Every real write, seen through `σ`, is a `Write` at the place the function named: the function's
+picture of its places is right. -/
+def Faithful (σ : Base → List CEl → Base × List CEl) (R : Base → List CEl → Heap → Heap → Prop) : Prop :=
+  ∀ b p h h', R b p h h' → Write b p (h.view σ) (h'.view σ)
+
+/-- `(b, p)` is reached through one of the `n` elements of the value at `pb`. -/
+def ThruElem (pb : Base) (n : Nat) (b : Base) (p : List CEl) : Prop :=
+  b = pb ∧ ∃ k r, k < n ∧ p = .elem k :: r
+
+/-- Element `k` is one place at run time, and the function's steps below it are steps below that place. -/
+def ElemsAt (σ : Base → List CEl → Base × List CEl) (pb : Base) (n : Nat) : Prop :=
+  ∀ k, k < n → ∃ B T, ∀ r, σ pb (.elem k :: r) = (B, T ++ r)
+
+/-- A real write at `σ b p` moves the place of `(b', q)` only where a write at `(b, p)` may move `(b', q)`. -/
+def Reflects (σ : Base → List CEl → Base × List CEl) (b : Base) (p : List CEl) (b' : Base) (q : List CEl) : Prop :=
+  (σ b' q).1 = (σ b p).1 → UnderBuf (σ b p).2 (σ b' q).2 → b' = b ∧ UnderBuf p q
+
+/-- The standing assumption, for every pair of places not both reached through the value's elements: the
+function's own places, and the places reached through its parameters, are as apart at run time as the
+function takes them to be (what "different bases never share storage" says inside one function). -/
+def Standing (σ : Base → List CEl → Base × List CEl) (pb : Base) (n : Nat) : Prop :=
+  ∀ b p b' q, ¬ (ThruElem pb n b p ∧ ThruElem pb n b' q) → Reflects σ b p b' q
+
+/-- A concrete `σ` for a value whose elements point to the places `ts`. The real heap keeps the
+function's own storage (under a `fld 0` step) apart from the storage reached through the value (under
+`fld 1`), so `Standing` holds and only the elements can overlap each other. -/
+def atElems (pb : Base) (ts : List (Base × List CEl)) (b : Base) : List CEl → Base × List CEl
+  | .elem k :: r =>
+    if b = pb then
+      match ts[k]? with
+      | some t => (t.1, .fld 1 :: (t.2 ++ r))
+      | none => (b, .fld 0 :: .elem k :: r)
+    else (b, .fld 0 :: .elem k :: r)
+  | c => (b, .fld 0 :: c)
 
 end SafeCxx
