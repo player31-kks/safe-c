@@ -1335,6 +1335,15 @@ static bool isWritableParamType(QualType T, QualType Elem = QualType()) {
   }
   return lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T);
 }
+// The function an argument names: f or &f.
+static const FunctionDecl *calledFunction(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (const auto *UO = dyn_cast<UnaryOperator>(E);
+      UO && UO->getOpcode() == UO_AddrOf)
+    E = UO->getSubExpr()->IgnoreParenImpCasts();
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  return DRE ? dyn_cast<FunctionDecl>(DRE->getDecl()) : nullptr;
+}
 static bool isWritableRefParam(const ParmVarDecl *P) {
   return isWritableParamType(P->getType());
 }
@@ -5003,35 +5012,71 @@ public:
     //   by value dies with the call, and an element the callable or the
     //   algorithm writes may reallocate what it owns.
     StringRef AlgName = isInStd(FD) ? calledName(FD) : StringRef();
-    static const llvm::StringSet<> AssignsResult = {
-        "accumulate",     "reduce",
-        "fold_left",      "fold_left_first",
-        "fold_right",     "fold_right_last",
-        "inner_product",  "transform_reduce",
-        "partial_sum",    "inclusive_scan",
-        "exclusive_scan", "transform_inclusive_scan",
-        "transform_exclusive_scan", "adjacent_difference"};
+    static const llvm::StringSet<> AssignsResult = {"accumulate",
+                                                    "reduce",
+                                                    "fold_left",
+                                                    "fold_left_first",
+                                                    "fold_right",
+                                                    "fold_right_last",
+                                                    "inner_product",
+                                                    "transform_reduce",
+                                                    "partial_sum",
+                                                    "inclusive_scan",
+                                                    "exclusive_scan",
+                                                    "transform_inclusive_scan",
+                                                    "transform_exclusive_scan",
+                                                    "adjacent_difference"};
+    bool AccOnly = AlgName == "accumulate" || AlgName == "fold_left" ||
+                   AlgName == "fold_left_first" || AlgName == "inner_product";
     bool ResultOverArg =
         AssignsResult.contains(AlgName) ||
         (AlgName == "transform" &&
          lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)));
     // Algorithms that change no element and no argument between calls.
-    static const llvm::StringSet<> KeepsElements = {
-        "for_each",      "for_each_n",     "find_if",
-        "find_if_not",   "count_if",       "any_of",
-        "all_of",        "none_of",        "is_sorted",
-        "is_sorted_until", "max_element",  "min_element",
-        "minmax_element", "adjacent_find", "equal",
-        "mismatch",      "max",            "min",
-        "minmax",        "clamp",          "lower_bound",
-        "upper_bound",   "binary_search",  "equal_range",
-        "is_partitioned", "partition_point", "includes",
-        "lexicographical_compare", "find_end", "find_first_of",
-        "search",        "search_n",       "is_heap",
-        "is_heap_until", "is_permutation", "copy_if",
-        "remove_copy_if", "replace_copy_if", "unique_copy",
-        "merge",         "set_union",      "set_intersection",
-        "set_difference", "set_symmetric_difference"};
+    static const llvm::StringSet<> KeepsElements = {"for_each",
+                                                    "for_each_n",
+                                                    "find_if",
+                                                    "find_if_not",
+                                                    "count_if",
+                                                    "any_of",
+                                                    "all_of",
+                                                    "none_of",
+                                                    "is_sorted",
+                                                    "is_sorted_until",
+                                                    "max_element",
+                                                    "min_element",
+                                                    "minmax_element",
+                                                    "adjacent_find",
+                                                    "equal",
+                                                    "mismatch",
+                                                    "max",
+                                                    "min",
+                                                    "minmax",
+                                                    "clamp",
+                                                    "lower_bound",
+                                                    "upper_bound",
+                                                    "binary_search",
+                                                    "equal_range",
+                                                    "is_partitioned",
+                                                    "partition_point",
+                                                    "includes",
+                                                    "lexicographical_compare",
+                                                    "find_end",
+                                                    "find_first_of",
+                                                    "search",
+                                                    "search_n",
+                                                    "is_heap",
+                                                    "is_heap_until",
+                                                    "is_permutation",
+                                                    "copy_if",
+                                                    "remove_copy_if",
+                                                    "replace_copy_if",
+                                                    "unique_copy",
+                                                    "merge",
+                                                    "set_union",
+                                                    "set_intersection",
+                                                    "set_difference",
+                                                    "set_symmetric_difference"};
     bool ChangesElements =
         !KeepsElements.contains(AlgName) &&
         !(AlgName == "transform" &&
@@ -5050,7 +5095,8 @@ public:
     };
     auto CheckContract = [&](unsigned I, const CXXRecordDecl *RD,
                              ArrayRef<const FunctionDecl *> Ops,
-                             const FunctionProtoType *FPT) {
+                             const FunctionProtoType *FPT,
+                             const FunctionDecl *Fn) {
       auto BorrowingResult = [](QualType R) {
         if (R->isReferenceType()) {
           QualType P = R.getNonReferenceType();
@@ -5059,9 +5105,28 @@ public:
         return !R->isDependentType() && !R->isUndeducedType() &&
                containsBorrow(R);
       };
-      bool Borrows = FPT && BorrowingResult(FPT->getReturnType());
+      // accumulate and fold_left assign op(acc, x) to acc only: a result that
+      // cannot borrow acc (taken by value, or not among the parameters the
+      // result borrows, [[clang::lifetimebound]] written or inferred) is
+      // copied from x, a different object.
+      auto MayBorrowAcc = [&](const FunctionDecl *Op) {
+        if (!Op || !AccOnly || Op->getNumParams() == 0)
+          return true;
+        const ParmVarDecl *Acc = Op->getParamDecl(0);
+        if (!Acc->getType()->isReferenceType() &&
+            !lifetimes::isPointerLikeType(Acc->getType()) &&
+            !Acc->getType()->isDependentType())
+          return false;
+        Op = Op->getMostRecentDecl();
+        bool Any = llvm::any_of(Op->parameters(), [](const ParmVarDecl *P) {
+          return P->hasAttr<LifetimeBoundAttr>();
+        });
+        return !Any || Op->getParamDecl(0)->hasAttr<LifetimeBoundAttr>();
+      };
+      bool Borrows =
+          FPT && BorrowingResult(FPT->getReturnType()) && MayBorrowAcc(Fn);
       for (const FunctionDecl *Op : Ops)
-        Borrows |= BorrowingResult(Op->getReturnType());
+        Borrows |= BorrowingResult(Op->getReturnType()) && MayBorrowAcc(Op);
       if (Borrows && ResultOverArg &&
           RoleOf(I).Role != LibraryParamRole::Projection)
         ban(S, Args[I]->getBeginLoc(),
@@ -5075,21 +5140,21 @@ public:
         return MD && MD->isInstance() && !MD->isConst();
       });
       if (!RD || !Changes || !RD->getDefinition() ||
-          llvm::none_of(RD->getDefinition()->fields(),
-                        [](const FieldDecl *F) {
-                          return !F->getType()->isReferenceType() &&
-                                 containsBorrow(F->getType());
-                        }))
+          llvm::none_of(RD->getDefinition()->fields(), [](const FieldDecl *F) {
+            return !F->getType()->isReferenceType() &&
+                   containsBorrow(F->getType());
+          }))
         return;
       bool Dangles = llvm::any_of(Ops, [&](const FunctionDecl *Op) {
         return llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
           QualType T = P->getType();
           if (const auto *PE = T->getAs<PackExpansionType>())
             T = PE->getPattern();
-          if (!Owns(T))
-            return false;
-          return !T->isReferenceType() || ChangesElements ||
-                 isWritableParamType(T, Elem);
+          // A callable that writes its argument may free what it stored a
+          // view of, even through a view taken by value.
+          if (isWritableParamType(T, Elem))
+            return true;
+          return Owns(T) && (!T->isReferenceType() || ChangesElements);
         });
       });
       if (Dangles)
@@ -5106,12 +5171,12 @@ public:
         llvm::SmallVector<const FunctionDecl *, 2> Ops;
         if (const auto *RD = T->getAsCXXRecordDecl(); RD && !isInStd(RD)) {
           callOperators(RD, Ops);
-          CheckContract(I, RD, Ops, nullptr);
+          CheckContract(I, RD, Ops, nullptr, nullptr);
         } else if (const auto *FPT =
                        T->isFunctionPointerType()
                            ? T->getPointeeType()->getAs<FunctionProtoType>()
                            : T->getAs<FunctionProtoType>()) {
-          CheckContract(I, nullptr, {}, FPT);
+          CheckContract(I, nullptr, {}, FPT, calledFunction(Args[I]));
           bool Bad = false;
           for (QualType PT : FPT->param_types())
             Bad |= isWritableParamType(PT, Elem);
@@ -5153,8 +5218,8 @@ public:
          cast<CXXMethodDecl>(FD)->getOverloadedOperator() == OO_Call &&
          isInStd(cast<CXXMethodDecl>(FD)->getParent()))) {
       StringRef N = calledName(FD);
-      if (N == "remove" || N == "remove_if" || N == "unique" ||
-          N == "erase" || N == "erase_if")
+      if (N == "remove" || N == "remove_if" || N == "unique" || N == "erase" ||
+          N == "erase_if")
         for (unsigned I = Shift; I < Args.size(); ++I) {
           QualType V = lifetimes::getSafeCXXViewSource(
               Args[I]->getType().getNonReferenceType());
