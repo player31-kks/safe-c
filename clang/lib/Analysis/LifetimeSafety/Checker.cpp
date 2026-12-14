@@ -659,7 +659,8 @@ public:
         if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output &&
             !OtherRange)
           continue;
-        if (borrowsConflict(F, Args[I], Args[J])) {
+        if (!aliasAllowed(F, Args[I], Args[J]) &&
+            borrowsConflict(F, Args[I], Args[J])) {
           SemaHelper->reportSafeCXXCall(Args[J].E, 0);
           return;
         }
@@ -702,6 +703,34 @@ public:
       if (!OK)
         SemaHelper->reportSafeCXXCall(Args[I].E, 2);
     }
+  }
+
+  // The one way a library call may get two overlapping arguments
+  // (FactsGenerator's markLibraryAliases). Exchange: every overlapping pair
+  // of loans names one place at one depth (equal paths, no '**', not
+  // saturated), never one place inside the other.
+  bool aliasAllowed(const Fact *F, const SafeCXXCallFact::Arg &X,
+                    const SafeCXXCallFact::Arg &Y) {
+    using LA = SafeCXXCallFact::LibraryAlias;
+    if (X.Alias != LA::Exchange || Y.Alias != LA::Exchange)
+      return false;
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    for (LoanID A : LoanPropagation.getLoans(X.OID, F))
+      for (LoanID B : LoanPropagation.getLoans(Y.OID, F)) {
+        const AccessPath &PA = LM.getLoan(A)->getAccessPath();
+        const AccessPath &PB = LM.getLoan(B)->getAccessPath();
+        SafeCXXPath SA = safeCXXPath(PA), SB = safeCXXPath(PB);
+        if (!safeCXXMayOverlap(SA, SB))
+          continue;
+        if (LoanManager::isSaturated(PA) || LoanManager::isSaturated(PB) ||
+            SA.Elems.size() != SB.Elems.size())
+          return false;
+        for (unsigned K = 0; K < SA.Elems.size(); ++K)
+          if (SA.Elems[K].isAnyDepth() || SB.Elems[K].isAnyDepth() ||
+              SA.Elems[K].isField() != SB.Elems[K].isField())
+            return false;
+      }
+    return true;
   }
 
   // Call-site rule 5 (Rust's rule for &mut) on two borrows: they conflict if

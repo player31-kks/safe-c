@@ -448,6 +448,11 @@ public:
     Fill,     // may land in several elements (vector(n, v), fill, a
               // generator): refused
   };
+  enum class LibraryAlias : uint8_t {
+    None,
+    Exchange,    // one of the two values std::swap or a member swap exchanges
+    CopiedValue, // the value push_back/emplace_back/insert copies in
+  };
   struct Arg {
     OriginID OID;
     const Expr *E;
@@ -465,6 +470,9 @@ public:
     int Range = -1;
     // In a view-entry fact: how the argument enters the container.
     ViewEntry Entry = ViewEntry::None;
+    // Library calls the standard defines for arguments that alias in one
+    // way (see FactsGenerator::markLibraryAliases).
+    LibraryAlias Alias = LibraryAlias::None;
   };
 
 private:

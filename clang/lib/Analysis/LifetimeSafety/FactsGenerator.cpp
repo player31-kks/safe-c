@@ -1030,6 +1030,56 @@ static bool isInPlaceTransformCall(const FunctionDecl *FD,
   return isInPlaceTransform(FD, ParamArgs);
 }
 
+// A value with no borrow anywhere inside: a scalar, or a class whose parts
+// own their memory (see elementOwnsItsMemory).
+static bool isOwnedValueType(QualType T) {
+  T = T.getNonReferenceType();
+  if (isPointerLikeType(T) || isLibraryIteratorType(T))
+    return false;
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return elementOwnsItsMemory(T, Seen);
+}
+
+// Library calls whose arguments the standard lets alias in one known way;
+// the checker then allows exactly that way (LifetimeChecker::aliasAllowed).
+static void markLibraryAliases(const FunctionDecl *FD,
+                               ArrayRef<const Expr *> Args,
+                               MutableArrayRef<SafeCXXCallFact::Arg> Out) {
+  using LA = SafeCXXCallFact::LibraryAlias;
+  if (!isInStlNamespace(FD) || !FD->getIdentifier())
+    return;
+  auto EntryOf = [&](const Expr *E) -> SafeCXXCallFact::Arg * {
+    SafeCXXCallFact::Arg *Found = nullptr;
+    for (SafeCXXCallFact::Arg &A : Out)
+      if (A.E == E) {
+        if (Found)
+          return nullptr;
+        Found = &A;
+      }
+    return Found;
+  };
+  StringRef N = FD->getName();
+  // std::swap(a, b) and a.swap(b) exchange two values of one type; they are
+  // defined when a and b are the same object ([utility.swap] requires only
+  // move construction and assignment; [swappable.requirements] lets t and u
+  // name one object), and exchanging two elements moves nothing their
+  // container owns. Two arguments that are equal places or apart are fine;
+  // one inside the other (swap(v, v[0].children)) is not, and the checker
+  // refuses that shape.
+  if (N == "swap" && Args.size() == 2 && Args[0]->isGLValue() &&
+      Args[1]->isGLValue()) {
+    QualType A = Args[0]->getType().getCanonicalType().getUnqualifiedType();
+    QualType B = Args[1]->getType().getCanonicalType().getUnqualifiedType();
+    if (A == B && isOwnedValueType(A)) {
+      SafeCXXCallFact::Arg *X = EntryOf(Args[0]), *Y = EntryOf(Args[1]);
+      if (X && Y) {
+        X->Alias = LA::Exchange;
+        Y->Alias = LA::Exchange;
+      }
+    }
+  }
+}
+
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                                            const FunctionDecl *FD,
                                            ArrayRef<const Expr *> Args) {
@@ -1261,6 +1311,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                 Roles[I].Role == LibraryParamRole::RangeEnd))
         Out[I].InPlace = true;
     }
+  markLibraryAliases(FD, Args, Out);
   if (Out.size() < 2 && Object < 0)
     return;
   CurrentBlockFacts.push_back(FactMgr.createFact<SafeCXXCallFact>(
