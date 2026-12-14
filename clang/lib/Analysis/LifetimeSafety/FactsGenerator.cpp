@@ -993,6 +993,33 @@ static bool isSafeCXXReadOnlyFormatArg(const FunctionDecl &FD,
           RD->getName() == "basic_string_view");
 }
 
+// span<const T>(v): std::span's range constructor takes R&&, so a non-const
+// container binds to a non-const reference, but [span.cons] says it only
+// initializes data_ with ranges::data(r) and size_ with ranges::size(r): it
+// never moves or frees what the range holds. With a const element type the
+// span reads the elements, so the container is a shared borrow. Only for the
+// library's own containers, whose data() and size() are the library's.
+static bool readsForConstSpan(const FunctionDecl *FD,
+                              ArrayRef<const Expr *> Args, unsigned I) {
+  const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+  const auto *Span =
+      Ctor ? dyn_cast<ClassTemplateSpecializationDecl>(Ctor->getParent())
+           : nullptr;
+  if (!Span || !isInStlNamespace(Span) || !Span->getIdentifier() ||
+      Span->getName() != "span" || Span->getTemplateArgs().size() == 0 ||
+      Span->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
+      !Span->getTemplateArgs()[0].getAsType().isConstQualified())
+    return false;
+  const auto *RD = Args[I]
+                       ->getType()
+                       .getNonReferenceType()
+                       .getCanonicalType()
+                       ->getAsCXXRecordDecl();
+  return RD && isInStlNamespace(RD) && RD->getIdentifier() &&
+         llvm::is_contained({"vector", "array", "basic_string", "span"},
+                            RD->getName());
+}
+
 // isInPlaceTransform with the call's arguments lined up with FD's parameters.
 static bool isInPlaceTransformCall(const FunctionDecl *FD,
                                    ArrayRef<const Expr *> Args) {
@@ -1137,7 +1164,8 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
           Kind = K::Other;
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
-                       isSafeCXXReadOnlyFormatArg(*FD, *P)
+                       isSafeCXXReadOnlyFormatArg(*FD, *P) ||
+                       readsForConstSpan(FD, Args, I)
                    ? K::Shared
                    : K::Mutable;
       } else if (isLibraryIteratorType(T)) {
@@ -2680,7 +2708,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       } else if ((T->isReferenceType() || T->isPointerType()) &&
                  !T->getPointeeType().isConstQualified() &&
                  !isSafeCXXReadOnlyFormatArg(*FD, *PVD) &&
-                 !buildsStdViewElement(Call, FD, Args, I))
+                 !buildsStdViewElement(Call, FD, Args, I) &&
+                 !readsForConstSpan(FD, Args, I))
         Invalidate(Args[I]);
     }
     return;
