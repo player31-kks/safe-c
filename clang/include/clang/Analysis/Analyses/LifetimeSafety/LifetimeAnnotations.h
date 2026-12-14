@@ -322,6 +322,31 @@ bool isSafeCXXOwnerClass(const CXXRecordDecl *RD);
 // like the standard library; checked code that uses it is not.
 bool isSafeCXXSystemOwnerClass(const CXXRecordDecl *RD);
 
+// Safe C++: a private base of a system [[gsl::Owner]] class, or a protected
+// one of a final one. Like the owner's own fields, it is the class's
+// representation, so it does not make the owner hold a borrow.
+bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
+                               const CXXBaseSpecifier &B);
+
+// Safe C++: whether a value of type T can hold a borrow: a reference,
+// pointer, view or iterator, or a class that contains one (tuple<int&>,
+// optional<string_view>, vector<string_view>, a proxy like
+// vector<bool>::reference). Standard library internals are trusted to own
+// what they point to, so a std type counts only through its template
+// arguments or by being a known borrower.
+bool containsSafeCXXBorrow(QualType T);
+
+// Safe C++: whether a view or iterator of type T only reads what it points
+// at, judged by what it is, not by how it is spelled: const T*, string_view,
+// span<const T>, an iterator whose reference is const, a std container of
+// such views, or a class whose borrows all only read. A const view still
+// writes what it views, so optional<const span<T>> and span<const span<T>>
+// write T. This is the single definition, used by Sema and the borrow
+// checker. It fails closed: anything it does not know (an __unsafe class, an
+// incomplete class, another std template, a nesting past its depth limit)
+// counts as writing.
+bool isSafeCXXReadOnlyView(QualType T);
+
 // Returns true if the function destroys its first argument
 // (e.g., destructors via implicit 'this', std::destroy_at).
 bool destructsFirstArg(const FunctionDecl &FD);

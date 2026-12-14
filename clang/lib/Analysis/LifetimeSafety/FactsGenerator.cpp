@@ -546,41 +546,6 @@ static const VarDecl *rangeBaseVar(const Expr *E) {
   return nullptr;
 }
 
-static bool viewIsConst(QualType T) {
-  T = T.getNonReferenceType();
-  if (T->isPointerType())
-    return T->getPointeeType().isConstQualified();
-  const auto *RD = T->getAsCXXRecordDecl();
-  if (!RD || isSafeCXXTrustedClass(RD))
-    return false;
-  // A view class of our own only reads if every borrow it holds only reads.
-  if (isSafeCXXViewClass(RD)) {
-    for (const FieldDecl *F : RD->fields()) {
-      QualType FT = F->getType();
-      if (FT->isReferenceType() || FT->isPointerType()) {
-        if (!FT->getPointeeType().isConstQualified())
-          return false;
-      } else if (isPointerLikeType(FT) && !viewIsConst(FT)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  if (RD->getIdentifier() && RD->getName() == "basic_string_view")
-    return true;
-  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-  if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
-      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
-    return false;
-  QualType A = CTSD->getTemplateArgs()[0].getAsType();
-  // An initializer_list's elements are always const.
-  if (RD->getIdentifier() && RD->getName() == "initializer_list" &&
-      isInStlNamespace(RD) && !A->isPointerType())
-    return true;
-  return A->isPointerType() ? A->getPointeeType().isConstQualified()
-                            : A.isConstQualified();
-}
-
 // Safe C++: whether destroying, copying, moving or assigning a value of T
 // may run an __unsafe class's own destructor, copy, move or assignment,
 // which may change what the object borrows (a flusher, a logging copy). It
@@ -971,7 +936,7 @@ static bool isSafeCXXBorrowingClosure(const CXXRecordDecl *RD) {
          llvm::any_of(RD->fields(), [](const FieldDecl *F) {
            QualType T = F->getType();
            return T->isReferenceType() || T->isPointerType() ||
-                  (isPointerLikeType(T) && !viewIsConst(T));
+                  (isPointerLikeType(T) && !isSafeCXXReadOnlyView(T));
          });
 }
 
@@ -1294,7 +1259,8 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
           Roles.push_back(LibraryParam());
         }
         // const span<T>& still writes through: judge by what it points at.
-        Kind = viewIsConst(T.getNonReferenceType()) || !mayWriteThroughViews(FD)
+        Kind = isSafeCXXReadOnlyView(T.getNonReferenceType()) ||
+                       !mayWriteThroughViews(FD)
                    ? K::Shared
                    : K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
@@ -1312,6 +1278,25 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         Kind = K::Mutable;
         if (T->isReferenceType() && Args[I]->isGLValue() &&
             L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
+      } else if (QualType CV = T.getNonReferenceType();
+                 !getSafeCXXContainedView(CV).isNull()) {
+        // Any other std container or optional of views: what its elements
+        // borrow is compared with every other argument, in both directions
+        // (the parent or a child of another argument's borrow). It writes
+        // through them unless every element view only reads. Taken by
+        // reference, the container itself is compared too.
+        if (T->isReferenceType() && Args[I]->isGLValue() &&
+            L->peelOuterOrigin()) {
+          Out.push_back({L->getOuterOriginID(), Args[I],
+                         CV.isConstQualified() ? K::Shared : K::Mutable, -1,
+                         false, false, false});
+          Roles.push_back(LibraryParam());
+        }
+        Kind = isSafeCXXReadOnlyView(CV) || !mayWriteThroughViews(FD)
+                   ? K::Shared
+                   : K::Mutable;
+        if (Args[I]->isGLValue() && L->peelOuterOrigin())
           L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
@@ -1331,8 +1316,9 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       } else if (isPointerLikeType(T)) {
         // A view or iterator by value can write through itself unless what it
         // points at is const (span<const T>, string_view, const_iterator).
-        Kind = viewIsConst(T) || !mayWriteThroughViews(FD) ? K::Shared
-                                                           : K::Mutable;
+        Kind = isSafeCXXReadOnlyView(T) || !mayWriteThroughViews(FD)
+                   ? K::Shared
+                   : K::Mutable;
       } else {
         continue;
       }
@@ -1351,7 +1337,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                             : LibraryParam();
     bool Output = Role.Role == LibraryParamRole::Output;
     bool Writes = (Kind == K::Other || Kind == K::Position) &&
-                  !viewIsConst(Args[I]->getType()) &&
+                  !isSafeCXXReadOnlyView(Args[I]->getType()) &&
                   (Alg.empty() || Output || algorithmWritesInputs(FD, Args));
     Out.push_back(
         {L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes, Output});
@@ -2769,7 +2755,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     // in, as it is for (*o).grow().
     QualType ObjT = Args.empty() ? QualType() : Args[0]->getType();
     bool ObjPtr = !ObjT.isNull() && ObjT->isPointerType();
-    if ((ViewObject && !viewIsConst(ObjPtr ? ObjT->getPointeeType() : ObjT)) ||
+    if ((ViewObject &&
+         !isSafeCXXReadOnlyView(ObjPtr ? ObjT->getPointeeType() : ObjT)) ||
         Closure || TrustedWrite) {
       if (ObjPtr && !Args[0]->isGLValue()) {
         if (OriginList *L = getOriginsList(*Args[0]))
@@ -2836,7 +2823,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       // what it borrows (a const one too: a view's constness is shallow). The
       // elements' borrows are the innermost origin, as for v[i] = t.
       if (QualType E = getSafeCXXViewSource(Target);
-          !E.isNull() && !viewIsConst(E) && mayWriteThroughViews(FD))
+          !E.isNull() && !isSafeCXXReadOnlyView(E) && mayWriteThroughViews(FD))
         if (OriginList *L = getOriginsList(*Args[I])) {
           while (OriginList *In = L->peelOuterOrigin())
             L = In;
@@ -2860,7 +2847,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
           }
         }
       } else if ((isPointerLikeType(Target) || isLibraryIteratorType(Target)) &&
-                 !viewIsConst(Target)) {
+                 !isSafeCXXReadOnlyView(Target)) {
         StringRef Alg = libraryAlgorithmName(FD);
         bool Reads =
             !Alg.empty() &&
@@ -2875,7 +2862,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
             isSafeCXXTrustedClass(Target->getAsCXXRecordDecl()))
           Invalidate(Args[I]);
       } else if (T->isPointerType() && isPointerLikeType(T->getPointeeType()) &&
-                 !viewIsConst(T->getPointeeType())) {
+                 !isSafeCXXReadOnlyView(T->getPointeeType())) {
         // f(this) in a view class's method, even to a const pointer: the
         // view is one level in, as for o->grow().
         if (OriginList *L = getOriginsList(*Args[I]))
