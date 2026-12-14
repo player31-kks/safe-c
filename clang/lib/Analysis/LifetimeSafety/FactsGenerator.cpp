@@ -1525,6 +1525,13 @@ void FactsGenerator::handleAssignment(const Expr *TargetExpr,
       OriginList *Elems = getOriginsList(*Obj);
       while (Elems && Elems->getLength() > RHSList->getLength())
         Elems = Elems->peelOuterOrigin();
+      // The old element's borrows stay in the origin, so a view replacing
+      // itself (v[0] = v[0].subspan(1)) is refused too.
+      if (Elems && Elems->getLength() == RHSList->getLength() &&
+          holdsSeveralWritableOwningViews(Obj->getType()))
+        checkMultiBorrowEntry(TargetExpr, Elems,
+                              {{RHSList->getOuterOriginID(), RHSExpr,
+                                SafeCXXCallFact::ViewEntry::Compare}});
       if (Elems && Elems->getLength() == RHSList->getLength())
         flow(Elems, RHSList, /*Kill=*/false);
       invalidateViewContainer(Obj, TargetExpr);
@@ -1743,6 +1750,11 @@ void FactsGenerator::VisitInitListExpr(const InitListExpr *ILE) {
   if (AC.getASTContext().getLangOpts().SafeCXX &&
       isSafeCXXViewContainer(ILE->getType())) {
     OriginList *Dst = getOriginsList(*ILE);
+    // Each element of an array of views that can write elements owning
+    // memory is compared with every other (view-entry fact) before any flows.
+    bool Several = holdsSeveralWritableOwningViews(ILE->getType());
+    llvm::SmallVector<MultiBorrowSource, 4> Entries;
+    llvm::SmallVector<std::pair<OriginList *, OriginList *>, 4> Flows;
     llvm::SmallVector<const Expr *, 8> Work(ILE->inits());
     while (!Work.empty()) {
       const Expr *Init = Work.pop_back_val();
@@ -1753,9 +1765,19 @@ void FactsGenerator::VisitInitListExpr(const InitListExpr *ILE) {
       OriginList *Src = getOriginsList(*Init);
       while (Src && Dst && Src->getLength() > Dst->getLength())
         Src = Src->peelOuterOrigin();
-      if (Src && Dst && Src->getLength() == Dst->getLength())
-        flow(Dst, Src, /*Kill=*/false);
+      if (!Src || !Dst || Src->getLength() != Dst->getLength())
+        continue;
+      Flows.push_back({Dst, Src});
+      if (Several)
+        Entries.push_back({Src->getOuterOriginID(), Init,
+                           SafeCXXCallFact::ViewEntry::Pairwise});
     }
+    // Work runs back to front; report at the later element.
+    std::reverse(Entries.begin(), Entries.end());
+    if (Entries.size() >= 2)
+      checkMultiBorrowEntry(ILE, nullptr, Entries);
+    for (auto [D, S] : Flows)
+      flow(D, S, /*Kill=*/false);
     return;
   }
   // For list initialization with a single element, like `View{...}`, the
@@ -2795,6 +2817,51 @@ static OriginList *viewLevels(OriginList *L, unsigned Len) {
   return L && L->getLength() == Len ? L : nullptr;
 }
 
+// Multi-borrow values (Safe C++). A value of a type that
+// holdsSeveralWritableOwningViews (vector<span<Node>>, array<NodeView, 2>, a
+// span of them) is tracked as ONE origin holding the loans of all its
+// elements, so the checker never compares two elements with each other.
+// Invariant: the elements of every such value are pairwise disjoint under
+// safeCXXMayOverlap, the test the mutable-argument rule uses, so a function
+// given the value may write through one element while it reads another.
+// Established: checkMultiBorrowEntry runs at every point a borrow is added
+// (the library's one-element insertions and element-building constructors,
+// a braced list, v[i] = view), before the flow, comparing the new borrows
+// with those the origin already holds and with each other.
+// Preserved: a copy or move of the whole value (same elements), permuting
+// (sort, swap of two elements), removing (erase, clear), reading.
+// Dropped, so refused: anything that may put one view in several elements
+// (vector(n, v), assign/resize/insert with a count, fill, a callable that
+// writes elements, a range the checker cannot see into); these are Fill.
+// A view class with several borrow fields gets the same property from the
+// mutable-argument rule on its constructor (its fields cannot be reassigned).
+// A value returned by a call the checker cannot follow (a declaration only)
+// keeps Sema's type ban; statics may not hold views at all.
+void FactsGenerator::checkMultiBorrowEntry(
+    const Expr *At, OriginList *Target, ArrayRef<MultiBorrowSource> Sources) {
+  using VE = SafeCXXCallFact::ViewEntry;
+  llvm::SmallVector<SafeCXXCallFact::Arg, 4> Out;
+  // Every element of a multi-borrow value can move memory (the type says
+  // so), so each is a mutable borrow to borrowsConflict.
+  auto Add = [&](OriginID O, const Expr *X, VE K) {
+    SafeCXXCallFact::Arg A{
+        O, X, SafeCXXCallFact::ArgKind::Mutable, -1, false, false, false};
+    A.Entry = K;
+    Out.push_back(A);
+  };
+  if (Target)
+    Add(Target->getOuterOriginID(), At, VE::Target);
+  bool Any = false;
+  for (const MultiBorrowSource &S : Sources)
+    if (S.K != VE::None && S.K != VE::Target) {
+      Add(S.OID, S.E, S.K);
+      Any = true;
+    }
+  if (Any)
+    CurrentBlockFacts.push_back(FactMgr.createFact<SafeCXXCallFact>(
+        At, FactMgr.copyArray<SafeCXXCallFact::Arg>(Out), -1));
+}
+
 void FactsGenerator::invalidateViewContainer(const Expr *Container,
                                              const Expr *Change) {
   if (OriginList *L = getOriginsList(*Container))
@@ -2976,6 +3043,105 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
           Dst->getOuterOriginID(), L->getOuterOriginID(), /*KillDest=*/false,
           /*Interior=*/true, nullptr, /*AnyDepth=*/true));
   };
+  // How argument J enters a container of several views that can write
+  // elements owning memory (holdsSeveralWritableOwningViews). OneElement: the
+  // call adds one element built from its arguments. Lends: J is a callable
+  // whose calls may put views into the elements.
+  using VE = SafeCXXCallFact::ViewEntry;
+  // A member of container X that adds one element: X grows (std::array, of
+  // fixed size, has none: its fill writes every element), and the call takes
+  // no count (assign(n, v), resize(n, v), insert(pos, n, v) copy v n times).
+  auto AddsOneElement = [&](const Expr *X) {
+    if (!MD || !ObjectArg)
+      return false;
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        X->getType().getNonReferenceType()->getAsCXXRecordDecl());
+    if (!CTSD || llvm::any_of(CTSD->getTemplateArgs().asArray(),
+                              [](const TemplateArgument &A) {
+                                return A.getKind() ==
+                                       TemplateArgument::Integral;
+                              }))
+      return false;
+    return llvm::none_of(FD->parameters(), [](const ParmVarDecl *P) {
+      return P->getType()->isIntegralOrEnumerationType();
+    });
+  };
+  auto EntryOf = [&](unsigned J, bool OneElement, bool Lends) {
+    // The object of an algorithm object's operator() (std::ranges::sort) is
+    // the function being called, not something it adds.
+    QualType T = Args[J]->getType().getNonReferenceType();
+    if (MD && MD->getOverloadedOperator() == OO_Call &&
+        T->getAsCXXRecordDecl() &&
+        T->getAsCXXRecordDecl()->getCanonicalDecl() ==
+            MD->getParent()->getCanonicalDecl())
+      return VE::None;
+    if (CarriesE(Args[J]->getType())) {
+      // One view lands in one element only where the call adds one.
+      if (T.getCanonicalType().getUnqualifiedType() == E)
+        return OneElement ? VE::Compare : VE::Fill;
+      // A position into the container adds nothing; another container's
+      // elements, or a range of them, are compared with the ones here.
+      return isSafeCXXPositionArg(FD, J) ? VE::None : VE::Compare;
+    }
+    // FlowFrom adds nothing else outside a template.
+    const ParmVarDecl *P = getParamForArg(*FD, J);
+    if (!P || !FD->getPrimaryTemplate())
+      return VE::None;
+    // The library's own stateless function objects (std::identity,
+    // std::ranges::less) take their arguments by forwarding reference but
+    // store nothing in them.
+    const auto *CRD = T->getAsCXXRecordDecl();
+    bool LibraryFunctor =
+        CRD && isInStlNamespace(CRD) && CRD->hasDefinition() && CRD->isEmpty();
+    if (Lends && !LibraryFunctor)
+      return VE::Fill;
+    // What emplace_back forwards builds the one element it adds.
+    if (OneElement && isForwardingParam(*FD, P))
+      return VE::Compare;
+    // A count, or a callable that cannot put views into the elements.
+    if (T->isScalarType() && !T->isPointerType())
+      return VE::None;
+    const auto *RD = T->getAsCXXRecordDecl();
+    if (RD &&
+        (RD->isLambda() || isStdCallableWrapperType(RD) ||
+         !RD->lookup(
+                AC.getASTContext().DeclarationNames.getCXXOperatorName(OO_Call))
+              .empty()))
+      return VE::None;
+    // A tag (std::in_place, std::from_range) or the library's allocator.
+    if (RD && isInStlNamespace(RD) && RD->hasDefinition() && RD->isEmpty())
+      return VE::None;
+    // Anything else (std::views::repeat(v, 2)) may make several elements of
+    // one view.
+    return VE::Fill;
+  };
+  // The view-entry check for the views the call adds to Target (null for a
+  // container the call builds).
+  auto CheckEntry = [&](OriginList *Target,
+                        llvm::function_ref<VE(unsigned)> KindOf) {
+    llvm::SmallVector<MultiBorrowSource, 4> Out;
+    for (unsigned J = 0; J < Args.size(); ++J) {
+      VE K = KindOf(J);
+      OriginList *L = getOriginsList(*Args[J]);
+      // A callable with no state of its own can still copy one element over
+      // another.
+      if (K == VE::Fill && !L && Target) {
+        Out.push_back({Target->getOuterOriginID(), Args[J], K});
+        continue;
+      }
+      // With no origins the argument holds no borrow to put anywhere.
+      if (K == VE::None || !L)
+        continue;
+      if (CarriesE(Args[J]->getType())) {
+        if (OriginList *Src = viewLevels(L, ELen))
+          Out.push_back({Src->getOuterOriginID(), Args[J], K});
+        continue;
+      }
+      for (; L; L = L->peelOuterOrigin())
+        Out.push_back({L->getOuterOriginID(), Args[J], K});
+    }
+    checkMultiBorrowEntry(Call, Target, Out);
+  };
   if (Step == ViewContainerStep::Replace) {
     // operator= replaces every element and clear() and reset() leave none,
     // without reading the old ones: the container's borrows start over
@@ -3026,7 +3192,7 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
           FactMgr.createFact<KillOriginFact>(Dst->getOuterOriginID()));
     return;
   }
-  if (Step == ViewContainerStep::Add) {
+  if (Step == ViewContainerStep::Add || Step == ViewContainerStep::Check) {
     // A callable the algorithm takes by value is copied into its parameter,
     // which dies when the call returns. Its own state (a by-value capture, a
     // functor's member, what a std::function holds) can be lent to the
@@ -3083,6 +3249,15 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
         Dst = Dst ? viewLevels(Dst, ELen) : nullptr;
         if (!Dst)
           continue;
+        if (Step == ViewContainerStep::Check) {
+          if (holdsSeveralWritableOwningViews(X->getType()))
+            CheckEntry(Dst, [&](unsigned J) {
+              return J == I ? VE::None
+                            : EntryOf(J, I == 0 && AddsOneElement(X),
+                                      CallableLends(J));
+            });
+          continue;
+        }
         size_t Before = CurrentBlockFacts.size();
         for (unsigned J = 0; J < Args.size(); ++J)
           if (J != I) {
@@ -3101,7 +3276,8 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
     // X's elements borrow what f lends. Sema allows such a call only on a
     // container variable X (no span, no reference), which the begin() names.
     if (libraryAlgorithmName(FD).empty() || !algorithmWritesInputs(FD, Args)) {
-      ExpireCallScoped();
+      if (Step == ViewContainerStep::Add)
+        ExpireCallScoped();
       return;
     }
     llvm::SmallVector<LibraryParam, 8> Roles = getLibraryParamRoles(FD);
@@ -3122,6 +3298,13 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
       Dst = Dst ? viewLevels(Dst, ELen) : nullptr;
       if (!Dst)
         continue;
+      if (Step == ViewContainerStep::Check) {
+        if (holdsSeveralWritableOwningViews(X->getType()))
+          CheckEntry(Dst, [&](unsigned J) {
+            return CallableLends(J) ? EntryOf(J, false, true) : VE::None;
+          });
+        continue;
+      }
       size_t Before = CurrentBlockFacts.size();
       for (unsigned J = 0; J < Args.size(); ++J)
         if (CallableLends(J)) {
@@ -3143,6 +3326,17 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
   OriginList *Dst = CallList ? viewLevels(CallList, ELen) : nullptr;
   if (!Dst)
     return;
+  // A container the library builds: from other containers' elements (a
+  // copy, a range) whose own views are disjoint, compared with each other,
+  // never from one view (vector(n, v) holds it n times).
+  if (!Call->isGLValue() && holdsSeveralWritableOwningViews(Call->getType()))
+    CheckEntry(nullptr, [&](unsigned J) {
+      VE K = EntryOf(J, /*OneElement=*/false, /*Lends=*/false);
+      return K == VE::Compare && !isLibraryIteratorType(
+                                     Args[J]->getType().getNonReferenceType())
+                 ? VE::Pairwise
+                 : K;
+    });
   for (unsigned I = 0; I < Args.size(); ++I)
     FlowFrom(Dst, I);
   ExpireCallScoped();
@@ -3169,6 +3363,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
     handleInvalidatingCall(Call, FD, Args);
     handleSafeCXXCallArgs(Call, FD, Args);
     handleSafeCXXViewContainerCall(Call, FD, Args, ViewContainerStep::Replace);
+    handleSafeCXXViewContainerCall(Call, FD, Args, ViewContainerStep::Check);
   }
   // A temporary that code of its own (a method of it, or a function outside
   // the library) is given may be made to borrow more than it was built with;

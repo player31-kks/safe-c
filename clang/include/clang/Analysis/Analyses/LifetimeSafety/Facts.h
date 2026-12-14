@@ -433,6 +433,19 @@ public:
     RangeEnd, // the far end of an iterator range; see Partner
     Other,    // an iterator with no constraint (e.g. an output position)
   };
+  /// A view-entry fact checks the views a call or an initializer puts into a
+  /// container of several views that can write elements owning memory: each
+  /// may overlap neither the views already in it nor the others it adds, so
+  /// a function given the container may write through one element while it
+  /// reads another.
+  enum class ViewEntry : uint8_t {
+    None,
+    Target,   // the container, holding the views it had before
+    Compare,  // added: must not overlap the target's views
+    Pairwise, // added: must not overlap the target's or another Pairwise's
+    Fill,     // may land in several elements (vector(n, v), fill, a
+              // generator): refused
+  };
   struct Arg {
     OriginID OID;
     const Expr *E;
@@ -448,6 +461,8 @@ public:
     // parameters grouped by container type), or -1. The callee assumes
     // iterators of different ranges do not alias, so they are compared.
     int Range = -1;
+    // In a view-entry fact: how the argument enters the container.
+    ViewEntry Entry = ViewEntry::None;
   };
 
 private:
@@ -464,6 +479,11 @@ public:
   const Expr *getCall() const { return Call; }
   llvm::ArrayRef<Arg> getArgs() const { return Args; }
   int getObject() const { return Object; }
+  bool isViewEntry() const {
+    return !Args.empty() && llvm::any_of(Args, [](const Arg &A) {
+      return A.Entry != ViewEntry::None;
+    });
+  }
 };
 
 /// Top-level origin of the expression which was found to be moved, e.g, when

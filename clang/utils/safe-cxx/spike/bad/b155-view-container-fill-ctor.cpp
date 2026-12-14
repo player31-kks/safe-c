@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: filling a container of views that can write elements owning memory other than one view at a time
 // A vector holding one writable span twice, sorted by the library.
 #include <vector>
 #include <span>

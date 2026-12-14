@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // A container of a checked view class whose field is a Node reference: a child view made by the view's own method overlaps it.
 #include <vector>
 #include <span>

@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // A container of a checked view class whose field is a writable span:
 // copies of one view overlap the same way spans do.
 #include <vector>

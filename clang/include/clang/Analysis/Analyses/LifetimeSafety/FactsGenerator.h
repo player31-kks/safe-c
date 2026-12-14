@@ -182,8 +182,23 @@ private:
   /// their borrows to the container's; one that takes a view out (value(),
   /// v[i], an iterator) gives the result the container's. Replace runs
   /// before the call's uses (operator=, clear and reset drop the old
-  /// borrows), Add after them, Result once the result has its origins.
-  enum class ViewContainerStep { Replace, Add, Result };
+  /// borrows), Check right after Replace (the multi-borrow entry check,
+  /// before any of the call's flows), Add after the uses, Result once the
+  /// result has its origins.
+  enum class ViewContainerStep { Replace, Check, Add, Result };
+  /// Safe C++: one borrow entering a multi-borrow value (see
+  /// checkMultiBorrowEntry): its origin, where it comes from, and how.
+  struct MultiBorrowSource {
+    OriginID OID;
+    const Expr *E;
+    SafeCXXCallFact::ViewEntry K;
+  };
+  /// Safe C++: the one check for a borrow added to a multi-borrow value
+  /// (holdsSeveralWritableOwningViews). Must come before the flows that add
+  /// the sources to \p Target (null for a value being built), so the check
+  /// sees only what Target held before.
+  void checkMultiBorrowEntry(const Expr *At, OriginList *Target,
+                             ArrayRef<MultiBorrowSource> Sources);
   /// Safe C++: ends every borrow of a container of views (a reference to it,
   /// or into it) when \p Change gives it new borrows.
   void invalidateViewContainer(const Expr *Container, const Expr *Change);

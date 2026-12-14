@@ -258,6 +258,20 @@ bool isSafeCXXTrustedOwnerType(QualType T);
 // std::span, which views them).
 bool isSafeCXXViewContainer(QualType T);
 
+// Safe C++: a view that can write elements owning memory: some path through
+// it (a reference, pointer, iterator or std::span, a std holder of one, or a
+// field of a checked view class) reaches a non-const object that is not
+// trivially destructible. Two of them that overlap let a write through one
+// (growing a vector) free what the other reads.
+bool isSafeCXXWritableOwningView(QualType V);
+
+// Safe C++: a container of several views that can write elements owning
+// memory (vector<span<Node>>, an array of two spans, a span of them). Views
+// enter one only where the checker compares them with the ones already in
+// it, so its elements never overlap. An optional or a smart pointer holds one
+// view at most.
+bool holdsSeveralWritableOwningViews(QualType T);
+
 // Safe C++: the element view of a library iterator into a std container of
 // views (vector<Token>::iterator gives Token), or a null type.
 QualType getSafeCXXIteratorView(QualType T, unsigned Depth = 0);

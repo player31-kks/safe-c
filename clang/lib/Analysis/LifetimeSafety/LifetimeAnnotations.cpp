@@ -330,6 +330,78 @@ bool isSafeCXXViewContainer(QualType T) {
   return !getSafeCXXContainedView(T).isNull() && !isGslPointerType(T);
 }
 
+// Elements that are trivially destructible can be written through two views
+// without freeing anything. An __unsafe view class is trusted code that
+// decides itself what it hands out.
+static bool ownsMemory(QualType E) {
+  return E->isDependentType() || E->isIncompleteType() ||
+         E.isDestructedType() != QualType::DK_none;
+}
+static bool isWritableOwningView(QualType V, unsigned Depth) {
+  // Too deep to follow: assume it can write.
+  if (Depth > 8)
+    return true;
+  if (V->isReferenceType() || V->isPointerType()) {
+    QualType E = V->getPointeeType();
+    return !E.isConstQualified() && ownsMemory(E);
+  }
+  V = V.getCanonicalType();
+  const auto *RD = V->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (isInStd(RD)) {
+    if (RD->getIdentifier() && RD->getName() == "span") {
+      const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+          CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+        return false;
+      QualType E = CTSD->getTemplateArgs()[0].getAsType();
+      return !E.isConstQualified() && ownsMemory(E);
+    }
+    if (isLibraryIteratorType(V)) {
+      // Writes through its reference type unless that is const.
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get("reference")))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
+          return isWritableOwningView(TD->getUnderlyingType(), Depth + 1);
+      return true;
+    }
+    // optional<span<Node>>, array<span<Node>, 2>: what they hold.
+    if (QualType In = getSafeCXXContainedView(V); !In.isNull())
+      return isWritableOwningView(In, Depth + 1);
+    return false;
+  }
+  if (isSafeCXXTrustedClass(RD))
+    return false;
+  if (!RD->hasDefinition())
+    return true;
+  const CXXRecordDecl *Def = RD->getDefinition();
+  for (const CXXBaseSpecifier &B : Def->bases())
+    if (isWritableOwningView(B.getType(), Depth + 1))
+      return true;
+  for (const FieldDecl *F : Def->fields())
+    if (isWritableOwningView(F->getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+bool isSafeCXXWritableOwningView(QualType V) {
+  return isWritableOwningView(V, 0);
+}
+
+bool holdsSeveralWritableOwningViews(QualType T) {
+  T = T.getNonReferenceType().getCanonicalType();
+  QualType V = getSafeCXXContainedView(T);
+  if (V.isNull())
+    return false;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (RD->getIdentifier() &&
+      llvm::is_contained({"optional", "unique_ptr", "shared_ptr"},
+                         RD->getName()))
+    return false;
+  return isSafeCXXWritableOwningView(V);
+}
+
 QualType getSafeCXXIteratorView(QualType T, unsigned Depth) {
   T = T.getCanonicalType();
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
