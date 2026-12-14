@@ -5164,9 +5164,9 @@ public:
             ban(S, Args[I]->getBeginLoc(),
                 "a function taking writable references handed to a library "
                 "function",
-                "the library may pass the same object twice; take "
-                "parameters by value, by const reference, or as a view of "
-                "const (std::span<const T>)");
+                "the library may pass the same object twice; take views as "
+                "views of const (std::span<const T>) and other parameters by "
+                "value or const reference");
           continue;
         }
         for (const FunctionDecl *Op : Ops)
@@ -5183,9 +5183,9 @@ public:
                      : "a callable of two or more writable reference "
                        "parameters handed to a library function",
                 "the library may pass the same object twice (nth_element "
-                "compares an element with itself); take parameters by "
-                "value, by const reference, or as a view of const "
-                "(std::span<const T>)");
+                "compares an element with itself); take views as views of "
+                "const (std::span<const T>) and other parameters by value or "
+                "const reference");
             break;
           }
       }
