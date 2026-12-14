@@ -1279,6 +1279,25 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (T->isReferenceType() && Args[I]->isGLValue() &&
             L->peelOuterOrigin())
           L = L->peelOuterOrigin();
+      } else if (QualType CV = T.getNonReferenceType();
+                 !getSafeCXXContainedView(CV).isNull()) {
+        // Any other std container or optional of views: what its elements
+        // borrow is compared with every other argument, in both directions
+        // (the parent or a child of another argument's borrow). It writes
+        // through them unless every element view only reads. Taken by
+        // reference, the container itself is compared too.
+        if (T->isReferenceType() && Args[I]->isGLValue() &&
+            L->peelOuterOrigin()) {
+          Out.push_back({L->getOuterOriginID(), Args[I],
+                         CV.isConstQualified() ? K::Shared : K::Mutable, -1,
+                         false, false, false});
+          Roles.push_back(LibraryParam());
+        }
+        Kind = isSafeCXXReadOnlyView(CV) || !mayWriteThroughViews(FD)
+                   ? K::Shared
+                   : K::Mutable;
+        if (Args[I]->isGLValue() && L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
                        isSafeCXXReadOnlyFormatArg(*FD, *P) ||
