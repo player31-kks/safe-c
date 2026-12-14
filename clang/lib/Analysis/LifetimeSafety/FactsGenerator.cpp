@@ -1040,6 +1040,8 @@ static bool isOwnedValueType(QualType T) {
   return elementOwnsItsMemory(T, Seen);
 }
 
+static int copiedValueArg(const FunctionDecl *FD, ArrayRef<const Expr *> Args);
+
 // Library calls whose arguments the standard lets alias in one known way;
 // the checker then allows exactly that way (LifetimeChecker::aliasAllowed).
 static void markLibraryAliases(const FunctionDecl *FD,
@@ -1078,6 +1080,45 @@ static void markLibraryAliases(const FunctionDecl *FD,
       }
     }
   }
+  if (int V = copiedValueArg(FD, Args); V >= 0)
+    if (SafeCXXCallFact::Arg *X = EntryOf(Args[V]))
+      X->Alias = LA::CopiedValue;
+}
+
+// v.push_back(v[0]), emplace_back, insert(pos, v[0]), emplace(pos, v[0]):
+// [sequence.reqmts] and [vector.modifiers] require these to work when the
+// argument is an element of the container (LWG 526 and 2164; libc++ builds
+// the new element before it moves the old ones). Only one value given by
+// lvalue (the library may assume an rvalue argument aliases nothing,
+// [res.on.arguments]), of the container's value type, owning its memory.
+// The index of that value in Args, or -1.
+static int copiedValueArg(const FunctionDecl *FD,
+                          ArrayRef<const Expr *> Args) {
+  if (!isInStlNamespace(FD) || !FD->getIdentifier())
+    return -1;
+  StringRef N = FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  const auto *C = MD ? dyn_cast<ClassTemplateSpecializationDecl>(
+                           MD->getParent())
+                     : nullptr;
+  if (!C || !hasImplicitObjectArg(*MD) || !C->getIdentifier() ||
+      (C->getName() != "vector" && C->getName() != "deque") ||
+      C->getTemplateArgs().size() == 0 ||
+      C->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return -1;
+  unsigned Value;
+  if ((N == "push_back" || N == "emplace_back") && Args.size() == 2)
+    Value = 1;
+  else if ((N == "insert" || N == "emplace") && Args.size() == 3)
+    Value = 2;
+  else
+    return -1;
+  QualType T = C->getTemplateArgs()[0].getAsType().getCanonicalType();
+  QualType A = Args[Value]->getType().getCanonicalType().getUnqualifiedType();
+  if (!Args[Value]->isLValue() || A != T.getUnqualifiedType() ||
+      !isOwnedValueType(T))
+    return -1;
+  return Value;
 }
 
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
@@ -3603,7 +3644,10 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   llvm::SmallVector<bool, 4> UsedEarly(Args.size(), false);
   if (SafeCXX && FD) {
     for (unsigned I = 0; I < Args.size(); ++I)
-      if (isSafeCXXPositionArg(FD, I) || (I > 0 && isSafeCXXOwnerReplace(FD))) {
+      // The copied element is read before the container changes (see
+      // copiedValueArg).
+      if (isSafeCXXPositionArg(FD, I) || (I > 0 && isSafeCXXOwnerReplace(FD)) ||
+          (int)I == copiedValueArg(FD, Args)) {
         handleUse(Args[I]);
         UsedEarly[I] = true;
       }

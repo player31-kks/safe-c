@@ -706,15 +706,39 @@ public:
   }
 
   // The one way a library call may get two overlapping arguments
-  // (FactsGenerator's markLibraryAliases). Exchange: every overlapping pair
+  // (FactsGenerator's markLibraryAliases). CopiedValue: below. Exchange: every overlapping pair
   // of loans names one place at one depth (equal paths, no '**', not
   // saturated), never one place inside the other.
   bool aliasAllowed(const Fact *F, const SafeCXXCallFact::Arg &X,
                     const SafeCXXCallFact::Arg &Y) {
     using LA = SafeCXXCallFact::LibraryAlias;
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    const SafeCXXCallFact *CF = cast<SafeCXXCallFact>(F);
+    int Obj = CF->getObject();
+    const SafeCXXCallFact::Arg *ObjArg =
+        Obj >= 0 ? &CF->getArgs()[Obj] : nullptr;
+    // CopiedValue: each loan of the value that overlaps the container is an
+    // element of it: the container's path and one element step.
+    if ((&X == ObjArg && Y.Alias == LA::CopiedValue) ||
+        (&Y == ObjArg && X.Alias == LA::CopiedValue)) {
+      const SafeCXXCallFact::Arg &V = &X == ObjArg ? Y : X;
+      for (LoanID A : LoanPropagation.getLoans(ObjArg->OID, F))
+        for (LoanID B : LoanPropagation.getLoans(V.OID, F)) {
+          const AccessPath &PA = LM.getLoan(A)->getAccessPath();
+          const AccessPath &PB = LM.getLoan(B)->getAccessPath();
+          SafeCXXPath SA = safeCXXPath(PA), SB = safeCXXPath(PB);
+          if (!safeCXXMayOverlap(SA, SB))
+            continue;
+          if (LoanManager::isSaturated(PB) ||
+              SB.Elems.size() != SA.Elems.size() + 1 ||
+              !safeCXXIsPrefix(SA, SB, /*Strict=*/true) ||
+              !SB.Elems.back().isInterior() || SB.Elems.back().isAnyDepth())
+            return false;
+        }
+      return true;
+    }
     if (X.Alias != LA::Exchange || Y.Alias != LA::Exchange)
       return false;
-    const LoanManager &LM = FactMgr.getLoanMgr();
     for (LoanID A : LoanPropagation.getLoans(X.OID, F))
       for (LoanID B : LoanPropagation.getLoans(Y.OID, F)) {
         const AccessPath &PA = LM.getLoan(A)->getAccessPath();
