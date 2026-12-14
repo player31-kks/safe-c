@@ -8403,6 +8403,28 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
       !T.isVolatileQualified() &&
       (T->isArithmeticType() || T->isEnumeralType()))
     return;
+  // A std::atomic of a number, bool or enum (or an atomic_flag) cannot race,
+  // and nothing it holds can be freed: a store replaces the value, and its
+  // destructor is trivial, so exit() on another thread destroys nothing in
+  // use. A synchronized<T> stays refused: a call the caller cannot see could
+  // lock it again while the caller holds its guard. Atomics of pointers stay
+  // refused (they hold a borrow), as does an extern declaration.
+  if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly &&
+      !T.isVolatileQualified() && T->getAsCXXRecordDecl() &&
+      isInStd(T->getAsCXXRecordDecl())) {
+    StringRef N = stdRecordName(T.getCanonicalType());
+    if (N == "atomic_flag")
+      return;
+    if (N == "atomic")
+      if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(
+              T->getAsCXXRecordDecl());
+          CTSD && CTSD->getTemplateArgs().size() == 1 &&
+          CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+        QualType A = CTSD->getTemplateArgs()[0].getAsType();
+        if (A->isArithmeticType() || A->isEnumeralType())
+          return;
+      }
+  }
   // Any function could modify it while a caller holds a borrow into it.
   ban(S, VD->getLocation(), "a mutable global or static variable",
       "pass it as a parameter, or make it const");
