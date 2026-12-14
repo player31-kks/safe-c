@@ -5144,6 +5144,30 @@ public:
             break;
           }
       }
+    // remove_if and unique copy each kept element over an earlier one and
+    // leave the old copy behind, so a container of views that can write
+    // memory-owning elements holds one view twice (erase_if then drops the
+    // copies, but the predicate has run meanwhile).
+    if ((isInStd(FD) && !isa<CXXMethodDecl>(FD)) ||
+        (isa<CXXMethodDecl>(FD) &&
+         cast<CXXMethodDecl>(FD)->getOverloadedOperator() == OO_Call &&
+         isInStd(cast<CXXMethodDecl>(FD)->getParent()))) {
+      StringRef N = calledName(FD);
+      if (N == "remove" || N == "remove_if" || N == "unique" ||
+          N == "erase" || N == "erase_if")
+        for (unsigned I = Shift; I < Args.size(); ++I) {
+          QualType V = lifetimes::getSafeCXXViewSource(
+              Args[I]->getType().getNonReferenceType());
+          if (V.isNull() || !lifetimes::isSafeCXXWritableOwningView(V))
+            continue;
+          ban(S, Args[I]->getBeginLoc(),
+              "removing elements from a container of views that can write "
+              "memory-owning elements",
+              "the library copies a view over another and keeps both; build "
+              "a new container of the views to keep");
+          break;
+        }
+    }
     // Library algorithms write through a raw pointer taken from the output
     // iterator, unchecked: only an iterator that grows its container (or
     // writes to a stream) cannot run past the end.
