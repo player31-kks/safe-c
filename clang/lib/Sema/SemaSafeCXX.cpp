@@ -4988,39 +4988,82 @@ public:
     // twice: a comparator, predicate or operation of two parameters, or a
     // projection, cannot take them by writable reference.
     QualType Elem = isInStd(FD) ? libraryElementType(Args) : QualType();
-    // Whether the library hands the callable's result back to the caller
-    // rather than storing it over what it passed: a projection's result is
-    // compared and dropped, std::visit returns it, a library
-    // class's member (std::optional::transform, a std::function constructor)
-    // keeps a copy or the callable itself.
-    auto ForwardsResult = [&](unsigned I) {
-      const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-      return RoleOf(I).Role == LibraryParamRole::Projection ||
-             calledName(FD) == "visit" ||
-             (MD && MD->getOverloadedOperator() != OO_Call);
-    };
     // The library calls a callable it is given with no checked call site,
     // so the contract for a library-callable function is checked here and
-    // in its body (lifetimes::isSafeCXXLibraryCallable):
-    // - its result may not borrow from what it is given: an in-place
-    //   std::transform or std::accumulate assigns the result to the object
-    //   the reference points into;
+    // in its body (lifetimes::isSafeCXXLibraryCallable). Two parts are
+    // checked here:
+    // - its result may not borrow from what it is given where the library
+    //   assigns the result over an argument (acc = op(acc, x) in
+    //   std::accumulate, *it = f(*it) in an in-place std::transform). A
+    //   reference to a scalar is only copied; elsewhere the result goes to a
+    //   separate output or back to the caller (a projection, std::visit).
     // - a callable the library may change between calls (a mutable lambda,
-    //   a non-const operator()) may not keep a borrow in its own state: what
-    //   one call stores dangles when the library changes or frees the
-    //   element before the next call.
+    //   a non-const operator()) may not keep a borrow in its own state if
+    //   what one call stores may be freed before the next: a parameter taken
+    //   by value dies with the call, and an element the callable or the
+    //   algorithm writes may reallocate what it owns.
+    StringRef AlgName = isInStd(FD) ? calledName(FD) : StringRef();
+    static const llvm::StringSet<> AssignsResult = {
+        "accumulate",     "reduce",
+        "fold_left",      "fold_left_first",
+        "fold_right",     "fold_right_last",
+        "inner_product",  "transform_reduce",
+        "partial_sum",    "inclusive_scan",
+        "exclusive_scan", "transform_inclusive_scan",
+        "transform_exclusive_scan", "adjacent_difference"};
+    bool ResultOverArg =
+        AssignsResult.contains(AlgName) ||
+        (AlgName == "transform" &&
+         lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)));
+    // Algorithms that change no element and no argument between calls.
+    static const llvm::StringSet<> KeepsElements = {
+        "for_each",      "for_each_n",     "find_if",
+        "find_if_not",   "count_if",       "any_of",
+        "all_of",        "none_of",        "is_sorted",
+        "is_sorted_until", "max_element",  "min_element",
+        "minmax_element", "adjacent_find", "equal",
+        "mismatch",      "max",            "min",
+        "minmax",        "clamp",          "lower_bound",
+        "upper_bound",   "binary_search",  "equal_range",
+        "is_partitioned", "partition_point", "includes",
+        "lexicographical_compare", "find_end", "find_first_of",
+        "search",        "search_n",       "is_heap",
+        "is_heap_until", "is_permutation", "copy_if",
+        "remove_copy_if", "replace_copy_if", "unique_copy",
+        "merge",         "set_union",      "set_intersection",
+        "set_difference", "set_symmetric_difference"};
+    bool ChangesElements =
+        !KeepsElements.contains(AlgName) &&
+        !(AlgName == "transform" &&
+          !lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)));
+    // A value that owns memory a borrow may point into (a std::string, a
+    // Node), as opposed to a scalar or a view, whose targets stay put when
+    // the view is copied or dies. A deduced type is judged by Elem.
+    auto Owns = [&](QualType T) {
+      T = T.getNonReferenceType();
+      if (T->isDependentType() || T->isUndeducedType()) {
+        if (Elem.isNull())
+          return true;
+        T = Elem.getNonReferenceType();
+      }
+      return T->isRecordType() && !lifetimes::isPointerLikeType(T);
+    };
     auto CheckContract = [&](unsigned I, const CXXRecordDecl *RD,
                              ArrayRef<const FunctionDecl *> Ops,
                              const FunctionProtoType *FPT) {
       auto BorrowingResult = [](QualType R) {
-        return R->isReferenceType() ||
-               (!R->isDependentType() && !R->isUndeducedType() &&
-                containsBorrow(R));
+        if (R->isReferenceType()) {
+          QualType P = R.getNonReferenceType();
+          return !P->isScalarType() || P->isPointerType();
+        }
+        return !R->isDependentType() && !R->isUndeducedType() &&
+               containsBorrow(R);
       };
       bool Borrows = FPT && BorrowingResult(FPT->getReturnType());
       for (const FunctionDecl *Op : Ops)
         Borrows |= BorrowingResult(Op->getReturnType());
-      if (Borrows && !ForwardsResult(I))
+      if (Borrows && ResultOverArg &&
+          RoleOf(I).Role != LibraryParamRole::Projection)
         ban(S, Args[I]->getBeginLoc(),
             "a callable returning a reference or view handed to a library "
             "function",
@@ -5031,17 +5074,30 @@ public:
         const auto *MD = dyn_cast<CXXMethodDecl>(Op);
         return MD && MD->isInstance() && !MD->isConst();
       });
-      if (RD && Changes && RD->getDefinition())
-        for (const FieldDecl *F : RD->getDefinition()->fields())
-          if (!F->getType()->isReferenceType() &&
-              containsBorrow(F->getType())) {
-            ban(S, Args[I]->getBeginLoc(),
-                "a mutable callable holding a view or iterator handed to a "
-                "library function",
-                "the library calls it again after changing or freeing what an "
-                "earlier call borrowed; keep an index or an owned copy");
-            break;
-          }
+      if (!RD || !Changes || !RD->getDefinition() ||
+          llvm::none_of(RD->getDefinition()->fields(),
+                        [](const FieldDecl *F) {
+                          return !F->getType()->isReferenceType() &&
+                                 containsBorrow(F->getType());
+                        }))
+        return;
+      bool Dangles = llvm::any_of(Ops, [&](const FunctionDecl *Op) {
+        return llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
+          QualType T = P->getType();
+          if (const auto *PE = T->getAs<PackExpansionType>())
+            T = PE->getPattern();
+          if (!Owns(T))
+            return false;
+          return !T->isReferenceType() || ChangesElements ||
+                 isWritableParamType(T, Elem);
+        });
+      });
+      if (Dangles)
+        ban(S, Args[I]->getBeginLoc(),
+            "a mutable callable holding a view or iterator handed to a "
+            "library function",
+            "the library calls it again after changing or freeing what an "
+            "earlier call borrowed; keep an index or an owned copy");
     };
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
