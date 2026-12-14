@@ -4988,17 +4988,55 @@ public:
     // twice: a comparator, predicate or operation of two parameters, or a
     // projection, cannot take them by writable reference.
     QualType Elem = isInStd(FD) ? libraryElementType(Args) : QualType();
+    // Whether the library hands the callable's result back to the caller
+    // rather than storing it over what it passed: a projection's result is
+    // compared and dropped, std::visit returns it, a library
+    // class's member (std::optional::transform, a std::function constructor)
+    // keeps a copy or the callable itself.
+    auto ForwardsResult = [&](unsigned I) {
+      const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+      return RoleOf(I).Role == LibraryParamRole::Projection ||
+             calledName(FD) == "visit" ||
+             (MD && MD->getOverloadedOperator() != OO_Call);
+    };
+    // The library calls a callable it is given with no checked call site,
+    // so the contract for a library-callable function is checked here and
+    // in its body (lifetimes::isSafeCXXLibraryCallable):
+    // - its result may not borrow from what it is given: an in-place
+    //   std::transform or std::accumulate assigns the result to the object
+    //   the reference points into.
+    auto CheckContract = [&](unsigned I, const CXXRecordDecl *RD,
+                             ArrayRef<const FunctionDecl *> Ops,
+                             const FunctionProtoType *FPT) {
+      auto BorrowingResult = [](QualType R) {
+        return R->isReferenceType() ||
+               (!R->isDependentType() && !R->isUndeducedType() &&
+                containsBorrow(R));
+      };
+      bool Borrows = FPT && BorrowingResult(FPT->getReturnType());
+      for (const FunctionDecl *Op : Ops)
+        Borrows |= BorrowingResult(Op->getReturnType());
+      if (Borrows && !ForwardsResult(I))
+        ban(S, Args[I]->getBeginLoc(),
+            "a callable returning a reference or view handed to a library "
+            "function",
+            "the library may store the result over the object it borrows "
+            "from (an in-place std::transform, std::accumulate); return by "
+            "value");
+    };
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         bool Proj = RoleOf(I).Role == LibraryParamRole::Projection;
         QualType T = Args[I]->getType().getNonReferenceType();
         llvm::SmallVector<const FunctionDecl *, 2> Ops;
-        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !isInStd(RD))
+        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !isInStd(RD)) {
           callOperators(RD, Ops);
-        else if (const auto *FPT =
-                     T->isFunctionPointerType()
-                         ? T->getPointeeType()->getAs<FunctionProtoType>()
-                         : T->getAs<FunctionProtoType>()) {
+          CheckContract(I, RD, Ops, nullptr);
+        } else if (const auto *FPT =
+                       T->isFunctionPointerType()
+                           ? T->getPointeeType()->getAs<FunctionProtoType>()
+                           : T->getAs<FunctionProtoType>()) {
+          CheckContract(I, nullptr, {}, FPT);
           bool Bad = false;
           for (QualType PT : FPT->param_types())
             Bad |= isWritableParamType(PT, Elem);
