@@ -212,8 +212,10 @@ void FactsGenerator::run() {
   llvm::SmallVector<Fact *> PlaceholderLoanFacts = issuePlaceholderLoans();
   if (AC.getASTContext().getLangOpts().SafeCXX && AC.getBody()) {
     struct RangeFors : RecursiveASTVisitor<RangeFors> {
+      FactsGenerator &G;
       llvm::SmallPtrSetImpl<const Expr *> &Calls;
-      RangeFors(llvm::SmallPtrSetImpl<const Expr *> &Calls) : Calls(Calls) {}
+      RangeFors(FactsGenerator &G, llvm::SmallPtrSetImpl<const Expr *> &Calls)
+          : G(G), Calls(Calls) {}
       bool TraverseLambdaExpr(LambdaExpr *) { return true; }
       static const CXXMemberCallExpr *accessorCall(const DeclStmt *DS) {
         const auto *VD = DS && DS->isSingleDecl()
@@ -233,9 +235,10 @@ void FactsGenerator::run() {
           Calls.insert(B);
           Calls.insert(E);
         }
+        G.trackLoopElements(*S);
         return true;
       }
-    } V(RangeForAccessorCalls);
+    } V(*this, RangeForAccessorCalls);
     V.TraverseStmt(const_cast<Stmt *>(AC.getBody()));
   }
   // Iterate through the CFG blocks in reverse post-order to ensure that
@@ -334,6 +337,10 @@ void FactsGenerator::registerDropCheck(const VarDecl *VD) {
 }
 
 void FactsGenerator::VisitDeclStmt(const DeclStmt *DS) {
+  const CXXForRangeStmt *Loop = LoopElementStmts.lookup(DS);
+  if (Loop && DS == Loop->getBeginStmt())
+    CurrentBlockFacts.push_back(
+        FactMgr.createFact<LoopPassFact>(Loop, std::nullopt));
   for (const Decl *D : DS->decls())
     if (const auto *VD = dyn_cast<VarDecl>(D))
       registerDropCheck(VD);
@@ -347,6 +354,166 @@ void FactsGenerator::VisitDeclStmt(const DeclStmt *DS) {
         assert(InitList && "VarDecl had origins but InitExpr did not");
         flow(VDList, InitList, /*Kill=*/true);
       }
+  if (Loop && DS == Loop->getLoopVarStmt())
+    if (OriginList *X = getOriginsList(*Loop->getLoopVariable()))
+      CurrentBlockFacts.push_back(
+          FactMgr.createFact<LoopPassFact>(Loop, X->getOuterOriginID()));
+}
+
+// Range-for elements (Safe C++). `for (auto &x : c)` binds x to a different
+// element of c on each pass, so a view of x (or of a part of x) taken in one
+// pass does not overlap one taken in another: views of the groups can be
+// gathered in a loop, as Rust allows with iter_mut.
+// Invariant: a loan whose path has the step [L] (PathElement::LoopElement)
+// names the element loop L visits in its current pass; [L'] names an element
+// it visited in an earlier pass of the same run. [L] and [L'] of one loop are
+// apart (safeCXXMayOverlap, PathElement::isApartFrom); every other test reads
+// both as '*', and two [L'] may be the same element.
+// Established (LoopPassFact, in LoanPropagation): at the begin statement,
+// which runs once each time the loop starts over, every [L] and [L'] becomes
+// '*' (a later run revisits the elements); right after x is bound, every [L]
+// becomes [L'] and x's loans become [L] (c.* becomes c.[L]; a span's target
+// $s becomes $s.[L], an element inside it).
+// Views are taken through x after that, so only views of x or of a part of x
+// get [L]; a view of c, of c[i], or of anything kept from an earlier pass
+// keeps '*' or [L'].
+// Only when the elements are distinct places each pass (else the loop is
+// left as it was, and its views overlap as before):
+// - x is a reference bound to *__begin itself, not to a converted temporary;
+// - c is a local variable, a parameter or a field of *this (through member
+//   accesses), of a std::vector, std::array, std::deque or std::span whose
+//   elements own their memory (no pointer, reference, view or shared owner
+//   anywhere inside, so two elements cannot reach the same memory);
+// - the body never names c's variable (nor `this`, for a field), so the body
+//   does not change c or its elements except through x. A change made
+//   through another name still invalidates the [L] and [L'] loans as it
+//   would '*' ones, since both are '*' to the invalidation test.
+// A class met again (Node holding a vector<Node>) adds nothing new.
+static bool elementOwnsItsMemory(QualType T,
+                                 llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (!Seen.insert(T.getTypePtr()).second)
+    return true;
+  if (T->isDependentType() || T->isIncompleteType() || T->isReferenceType() ||
+      T->isAnyPointerType() || T->isBlockPointerType() ||
+      T->isMemberPointerType() || T->isVariableArrayType())
+    return false;
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T))
+    return elementOwnsItsMemory(AT->getElementType(), Seen);
+  if (T->isScalarType())
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition() || RD->isLambda() || RD->isUnion() ||
+      isGslPointerType(T) || !getSafeCXXViewSource(T).isNull() ||
+      isSafeCXXTrustedClass(RD) || isStdCallableWrapperType(RD))
+    return false;
+  if (isInStlNamespace(RD)) {
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    if (!CTSD || !RD->getIdentifier())
+      return false;
+    StringRef N = RD->getName();
+    // The library's single owners and containers: one object owns what it
+    // reaches. Not shared_ptr or weak_ptr, whose objects have several owners.
+    if (N == "allocator" || N == "char_traits" || N == "default_delete")
+      return true;
+    if (N != "vector" && N != "array" && N != "deque" && N != "optional" &&
+        N != "unique_ptr" && N != "basic_string" && N != "pair" && N != "tuple")
+      return false;
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Pack) {
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() == TemplateArgument::Type &&
+              !elementOwnsItsMemory(P.getAsType(), Seen))
+            return false;
+      } else if (A.getKind() == TemplateArgument::Type &&
+                 !elementOwnsItsMemory(A.getAsType(), Seen)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (!elementOwnsItsMemory(B.getType(), Seen))
+      return false;
+  for (const FieldDecl *FD : RD->fields())
+    if (!elementOwnsItsMemory(FD->getType(), Seen))
+      return false;
+  return true;
+}
+
+void FactsGenerator::trackLoopElements(const CXXForRangeStmt &S) {
+  const VarDecl *X = S.getLoopVariable();
+  const auto *BeginDS = dyn_cast_or_null<DeclStmt>(S.getBeginStmt());
+  const VarDecl *Begin = BeginDS && BeginDS->isSingleDecl()
+                             ? dyn_cast<VarDecl>(BeginDS->getSingleDecl())
+                             : nullptr;
+  if (!X || !Begin || !S.getLoopVarStmt() || !S.getRangeInit() ||
+      !X->getType()->isReferenceType() || !X->getInit())
+    return;
+  // x = *__begin, with no temporary between them.
+  const Expr *Init = X->getInit()->IgnoreParenImpCasts();
+  const Expr *Iter = nullptr;
+  if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(Init);
+      OC && OC->getOperator() == OO_Star && OC->getNumArgs() == 1)
+    Iter = OC->getArg(0);
+  else if (const auto *UO = dyn_cast<UnaryOperator>(Init);
+           UO && UO->getOpcode() == UO_Deref)
+    Iter = UO->getSubExpr();
+  const auto *IterRef =
+      Iter ? dyn_cast<DeclRefExpr>(Iter->IgnoreParenImpCasts()) : nullptr;
+  if (!IterRef || IterRef->getDecl() != Begin || !Init->isGLValue())
+    return;
+  // c's type: a std container or span of elements that own their memory.
+  QualType C = S.getRangeInit()->getType().getNonReferenceType();
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      C.getCanonicalType()->getAsCXXRecordDecl());
+  if (!CTSD || !CTSD->getIdentifier() || !isInStlNamespace(CTSD) ||
+      CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return;
+  StringRef N = CTSD->getName();
+  if (N != "vector" && N != "array" && N != "deque" && N != "span")
+    return;
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  if (!elementOwnsItsMemory(CTSD->getTemplateArgs()[0].getAsType(), Seen))
+    return;
+  // c's place: a local or parameter, or a field of *this, by member access.
+  const Expr *Root = S.getRangeInit()->IgnoreParenImpCasts();
+  while (const auto *ME = dyn_cast<MemberExpr>(Root)) {
+    if (!isa<FieldDecl>(ME->getMemberDecl()))
+      return;
+    Root = ME->getBase()->IgnoreParenImpCasts();
+    if (ME->isArrow() && !isa<CXXThisExpr>(Root))
+      return;
+  }
+  const VarDecl *RootVar = nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Root)) {
+    RootVar = dyn_cast<VarDecl>(DRE->getDecl());
+    if (!RootVar || !RootVar->hasLocalStorage())
+      return;
+  } else if (!isa<CXXThisExpr>(Root)) {
+    return;
+  }
+  // The body does not name c's variable (or this): it changes c only
+  // through x.
+  struct Names : RecursiveASTVisitor<Names> {
+    const VarDecl *Var;
+    bool Found = false;
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      Found |= Var && E->getDecl() == Var;
+      return !Found;
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *) {
+      Found |= !Var;
+      return !Found;
+    }
+  } V;
+  V.Var = RootVar;
+  V.TraverseStmt(const_cast<Stmt *>(S.getBody()));
+  if (V.Found)
+    return;
+  LoopElementStmts[BeginDS] = &S;
+  LoopElementStmts[S.getLoopVarStmt()] = &S;
 }
 
 // X for X.begin(), X.end(), std::begin(X) (and c-, r-, cr- forms).
@@ -826,6 +993,33 @@ static bool isSafeCXXReadOnlyFormatArg(const FunctionDecl &FD,
           RD->getName() == "basic_string_view");
 }
 
+// span<const T>(v): std::span's range constructor takes R&&, so a non-const
+// container binds to a non-const reference, but [span.cons] says it only
+// initializes data_ with ranges::data(r) and size_ with ranges::size(r): it
+// never moves or frees what the range holds. With a const element type the
+// span reads the elements, so the container is a shared borrow. Only for the
+// library's own containers, whose data() and size() are the library's.
+static bool readsForConstSpan(const FunctionDecl *FD,
+                              ArrayRef<const Expr *> Args, unsigned I) {
+  const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+  const auto *Span =
+      Ctor ? dyn_cast<ClassTemplateSpecializationDecl>(Ctor->getParent())
+           : nullptr;
+  if (!Span || !isInStlNamespace(Span) || !Span->getIdentifier() ||
+      Span->getName() != "span" || Span->getTemplateArgs().size() == 0 ||
+      Span->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
+      !Span->getTemplateArgs()[0].getAsType().isConstQualified())
+    return false;
+  const auto *RD = Args[I]
+                       ->getType()
+                       .getNonReferenceType()
+                       .getCanonicalType()
+                       ->getAsCXXRecordDecl();
+  return RD && isInStlNamespace(RD) && RD->getIdentifier() &&
+         llvm::is_contained({"vector", "array", "basic_string", "span"},
+                            RD->getName());
+}
+
 // isInPlaceTransform with the call's arguments lined up with FD's parameters.
 static bool isInPlaceTransformCall(const FunctionDecl *FD,
                                    ArrayRef<const Expr *> Args) {
@@ -834,6 +1028,140 @@ static bool isInPlaceTransformCall(const FunctionDecl *FD,
     if (const ParmVarDecl *P = getParamForArg(*FD, I))
       ParamArgs[P->getFunctionScopeIndex()] = Args[I];
   return isInPlaceTransform(FD, ParamArgs);
+}
+
+// A value with no borrow anywhere inside: a scalar, or a class whose parts
+// own their memory (see elementOwnsItsMemory).
+static bool isOwnedValueType(QualType T) {
+  T = T.getNonReferenceType();
+  if (isPointerLikeType(T) || isLibraryIteratorType(T))
+    return false;
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return elementOwnsItsMemory(T, Seen);
+}
+
+static int copiedValueArg(const FunctionDecl *FD, ArrayRef<const Expr *> Args);
+
+// A capture by non-const reference of an object with an inside (Sema allows
+// one only in a lambda given straight to a standard algorithm).
+static bool isChangingCapture(const LambdaCapture &C) {
+  if (C.getCaptureKind() != LCK_ByRef || !C.capturesVariable())
+    return false;
+  QualType T = C.getCapturedVar()->getType().getNonReferenceType();
+  return !T.isConstQualified() && !T->isScalarType();
+}
+static bool changesCaptures(const LambdaExpr *LE) {
+  return llvm::any_of(LE->captures(), isChangingCapture);
+}
+
+// Library calls whose arguments the standard lets alias in one known way;
+// the checker then allows exactly that way (LifetimeChecker::aliasAllowed).
+static void markLibraryAliases(const FunctionDecl *FD,
+                               ArrayRef<const Expr *> Args,
+                               MutableArrayRef<SafeCXXCallFact::Arg> Out) {
+  using LA = SafeCXXCallFact::LibraryAlias;
+  if (!isInStlNamespace(FD) || !FD->getIdentifier())
+    return;
+  auto EntryOf = [&](const Expr *E) -> SafeCXXCallFact::Arg * {
+    SafeCXXCallFact::Arg *Found = nullptr;
+    for (SafeCXXCallFact::Arg &A : Out)
+      if (A.E == E) {
+        if (Found)
+          return nullptr;
+        Found = &A;
+      }
+    return Found;
+  };
+  StringRef N = FD->getName();
+  // std::swap(a, b) and a.swap(b) exchange two values of one type; they are
+  // defined when a and b are the same object ([utility.swap] requires only
+  // move construction and assignment; [swappable.requirements] lets t and u
+  // name one object), and exchanging two elements moves nothing their
+  // container owns. Two arguments that are equal places or apart are fine;
+  // one inside the other (swap(v, v[0].children)) is not, and the checker
+  // refuses that shape.
+  if (N == "swap" && Args.size() == 2 && Args[0]->isGLValue() &&
+      Args[1]->isGLValue()) {
+    QualType A = Args[0]->getType().getCanonicalType().getUnqualifiedType();
+    QualType B = Args[1]->getType().getCanonicalType().getUnqualifiedType();
+    if (A == B && isOwnedValueType(A)) {
+      SafeCXXCallFact::Arg *X = EntryOf(Args[0]), *Y = EntryOf(Args[1]);
+      if (X && Y) {
+        X->Alias = LA::Exchange;
+        Y->Alias = LA::Exchange;
+      }
+    }
+  }
+  if (int V = copiedValueArg(FD, Args); V >= 0)
+    if (SafeCXXCallFact::Arg *X = EntryOf(Args[V]))
+      X->Alias = LA::CopiedValue;
+}
+
+// v.push_back(v[0]), emplace_back, insert(pos, v[0]), emplace(pos, v[0]):
+// [sequence.reqmts] and [vector.modifiers] require these to work when the
+// argument is an element of the container (LWG 526 and 2164; libc++ builds
+// the new element before it moves the old ones). Only one value given by
+// lvalue (the library may assume an rvalue argument aliases nothing,
+// [res.on.arguments]), of the container's value type, owning its memory.
+// The index of that value in Args, or -1.
+static int copiedValueArg(const FunctionDecl *FD,
+                          ArrayRef<const Expr *> Args) {
+  if (!isInStlNamespace(FD) || !FD->getIdentifier())
+    return -1;
+  StringRef N = FD->getName();
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  const auto *C = MD ? dyn_cast<ClassTemplateSpecializationDecl>(
+                           MD->getParent())
+                     : nullptr;
+  if (!C || !hasImplicitObjectArg(*MD) || !C->getIdentifier() ||
+      (C->getName() != "vector" && C->getName() != "deque") ||
+      C->getTemplateArgs().size() == 0 ||
+      C->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return -1;
+  unsigned Value;
+  if ((N == "push_back" || N == "emplace_back") && Args.size() == 2)
+    Value = 1;
+  else if ((N == "insert" || N == "emplace") && Args.size() == 3)
+    Value = 2;
+  else
+    return -1;
+  QualType T = C->getTemplateArgs()[0].getAsType().getCanonicalType();
+  QualType A = Args[Value]->getType().getCanonicalType().getUnqualifiedType();
+  if (!Args[Value]->isLValue() || A != T.getUnqualifiedType() ||
+      !isOwnedValueType(T))
+    return -1;
+  return Value;
+}
+
+// A lambda given to a standard algorithm that changes what it captures by
+// reference ([algorithms.requirements]: the algorithm calls it only before
+// it returns and keeps no copy, so each capture is a borrow for the call).
+// Each such place is a mutable argument of the call, so it may overlap no
+// other argument, nothing inside one (Inner) and no other capture; the other
+// captures are what the lambda holds, read while it runs.
+void FactsGenerator::addAlgorithmCaptures(
+    const LambdaExpr *LE, llvm::SmallVectorImpl<SafeCXXCallFact::Arg> &Out) {
+  using K = SafeCXXCallFact::ArgKind;
+  auto Init = LE->capture_init_begin();
+  for (const LambdaCapture &C : LE->captures()) {
+    const Expr *E = *Init++;
+    OriginList *L = E ? getOriginsList(*E) : nullptr;
+    if (!L)
+      continue;
+    if (isChangingCapture(C)) {
+      SafeCXXCallFact::Arg A{L->getOuterOriginID(), E, K::Mutable, -1,
+                             false, false, false};
+      A.Alias = SafeCXXCallFact::LibraryAlias::Capture;
+      Out.push_back(A);
+      continue;
+    }
+    // A copy holds what the variable holds, not the variable.
+    if (C.getCaptureKind() == LCK_ByCopy && E->isGLValue())
+      L = L->peelOuterOrigin();
+    for (; L; L = L->peelOuterOrigin())
+      Out.push_back(
+          {L->getOuterOriginID(), E, K::Shared, -1, false, false, false});
+  }
 }
 
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
@@ -932,6 +1260,13 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
     } else {
       QualType T = P->getType();
       const auto *LRD = T.getNonReferenceType()->getAsCXXRecordDecl();
+      if (const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
+          LE && Library && changesCaptures(LE)) {
+        addAlgorithmCaptures(LE, Out);
+        while (Roles.size() < Out.size())
+          Roles.push_back(LibraryParam());
+        continue;
+      }
       if (LRD && LRD->isLambda()) {
         // A lambda's captures are borrows the callee may read while it
         // writes through the other arguments. A named one that captures by
@@ -968,9 +1303,20 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (!Library && ParamRoles[P->getFunctionScopeIndex()].Role !=
                             LibraryParamRole::None)
           Kind = K::Other;
+      } else if (holdsSeveralWritableOwningViews(T.getNonReferenceType())) {
+        // A container of writable views writes through its elements however
+        // it is passed (by value, by const reference): its copy or a const
+        // view of it still holds spans the callee can grow memory through.
+        // So it is a mutable argument, compared with every other argument by
+        // what its elements borrow.
+        Kind = K::Mutable;
+        if (T->isReferenceType() && Args[I]->isGLValue() &&
+            L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
-                       isSafeCXXReadOnlyFormatArg(*FD, *P)
+                       isSafeCXXReadOnlyFormatArg(*FD, *P) ||
+                       readsForConstSpan(FD, Args, I)
                    ? K::Shared
                    : K::Mutable;
       } else if (isLibraryIteratorType(T)) {
@@ -1065,6 +1411,23 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                 Roles[I].Role == LibraryParamRole::Output ||
                 Roles[I].Role == LibraryParamRole::RangeEnd))
         Out[I].InPlace = true;
+    }
+  markLibraryAliases(FD, Args, Out);
+  // Everything the other arguments hold inside them, against the places a
+  // lambda changes through its captures.
+  if (llvm::any_of(Out, [](const SafeCXXCallFact::Arg &A) {
+        return A.Alias == SafeCXXCallFact::LibraryAlias::Capture;
+      }))
+    for (const Expr *A : Args) {
+      if (isa<LambdaExpr>(A->IgnoreImplicit()))
+        continue;
+      OriginList *L = getOriginsList(*A);
+      for (L = L ? L->peelOuterOrigin() : nullptr; L; L = L->peelOuterOrigin()) {
+        SafeCXXCallFact::Arg In{L->getOuterOriginID(), A, K::Shared, -1,
+                                false, false, false};
+        In.Alias = SafeCXXCallFact::LibraryAlias::Inner;
+        Out.push_back(In);
+      }
     }
   if (Out.size() < 2 && Object < 0)
     return;
@@ -2483,8 +2846,19 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       // A named lambda handed to an algorithm: each call can write through
       // its captures.
       if (isSafeCXXBorrowingClosure(Target->getAsCXXRecordDecl())) {
-        if (!isa<LambdaExpr>(Args[I]->IgnoreImplicit()))
+        const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
+        if (!LE)
           InvalidateTarget(Args[I]);
+        // One given straight to an algorithm changes only what it captures
+        // by non-const reference (addAlgorithmCaptures).
+        else if (changesCaptures(LE)) {
+          auto Init = LE->capture_init_begin();
+          for (const LambdaCapture &C : LE->captures()) {
+            const Expr *E = *Init++;
+            if (E && isChangingCapture(C))
+              Invalidate(E);
+          }
+        }
       } else if ((isPointerLikeType(Target) || isLibraryIteratorType(Target)) &&
                  !viewIsConst(Target)) {
         StringRef Alg = libraryAlgorithmName(FD);
@@ -2513,7 +2887,8 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       } else if ((T->isReferenceType() || T->isPointerType()) &&
                  !T->getPointeeType().isConstQualified() &&
                  !isSafeCXXReadOnlyFormatArg(*FD, *PVD) &&
-                 !buildsStdViewElement(Call, FD, Args, I))
+                 !buildsStdViewElement(Call, FD, Args, I) &&
+                 !readsForConstSpan(FD, Args, I))
         Invalidate(Args[I]);
     }
     return;
@@ -3356,7 +3731,10 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
   llvm::SmallVector<bool, 4> UsedEarly(Args.size(), false);
   if (SafeCXX && FD) {
     for (unsigned I = 0; I < Args.size(); ++I)
-      if (isSafeCXXPositionArg(FD, I) || (I > 0 && isSafeCXXOwnerReplace(FD))) {
+      // The copied element is read before the container changes (see
+      // copiedValueArg).
+      if (isSafeCXXPositionArg(FD, I) || (I > 0 && isSafeCXXOwnerReplace(FD)) ||
+          (int)I == copiedValueArg(FD, Args)) {
         handleUse(Args[I]);
         UsedEarly[I] = true;
       }

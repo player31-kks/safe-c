@@ -126,6 +126,8 @@ public:
     KillOrigin,
     /// Safe C++: a call whose arguments are checked against each other.
     SafeCXXCall,
+    /// Safe C++: a range-for starts over or starts a pass (LoopPassFact).
+    LoopPass,
   };
 
 private:
@@ -446,6 +448,15 @@ public:
     Fill,     // may land in several elements (vector(n, v), fill, a
               // generator): refused
   };
+  enum class LibraryAlias : uint8_t {
+    None,
+    Exchange,    // one of the two values std::swap or a member swap exchanges
+    CopiedValue, // the value push_back/emplace_back/insert copies in
+    Capture,     // a place a lambda given to an algorithm captures by
+                 // non-const reference
+    Inner,       // a borrow held inside another argument: compared only with
+                 // the Capture places
+  };
   struct Arg {
     OriginID OID;
     const Expr *E;
@@ -463,6 +474,9 @@ public:
     int Range = -1;
     // In a view-entry fact: how the argument enters the container.
     ViewEntry Entry = ViewEntry::None;
+    // Library calls the standard defines for arguments that alias in one
+    // way (see FactsGenerator::markLibraryAliases).
+    LibraryAlias Alias = LibraryAlias::None;
   };
 
 private:
@@ -537,6 +551,28 @@ public:
   KillOriginFact(OriginID OID) : Fact(Kind::KillOrigin), OID(OID) {}
 
   OriginID getKilledOrigin() const { return OID; }
+
+  void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
+            const LoanPropagationAnalysis *LPA = nullptr) const override;
+};
+
+/// Safe C++ (FactsGenerator::trackLoopElements). When \p Loop starts over,
+/// every loan's steps of Loop become '*'; at the start of each pass, [L]
+/// becomes [L'], then the loop variable's element loans become [L].
+class LoopPassFact : public Fact {
+  const Stmt *Loop;
+  std::optional<OriginID> LoopVar;
+
+public:
+  static bool classof(const Fact *F) { return F->getKind() == Kind::LoopPass; }
+
+  /// \p LoopVar is empty when the loop starts over.
+  LoopPassFact(const Stmt *Loop, std::optional<OriginID> LoopVar)
+      : Fact(Kind::LoopPass), Loop(Loop), LoopVar(LoopVar) {}
+
+  const Stmt *getLoop() const { return Loop; }
+  bool isRestart() const { return !LoopVar; }
+  OriginID getLoopVarOrigin() const { return *LoopVar; }
 
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
             const LoanPropagationAnalysis *LPA = nullptr) const override;

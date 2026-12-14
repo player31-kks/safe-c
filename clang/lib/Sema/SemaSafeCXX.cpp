@@ -1457,12 +1457,20 @@ static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
 // past an end.
 // A parameter through which the callee may change what the caller passed:
 // T&, auto& and auto&& (a forwarding reference binds an lvalue as T&).
-static bool isWritableRefParam(const ParmVarDecl *P) {
-  QualType T = P->getType();
+// A parameter through which a callee can change its argument: a writable
+// reference, or a view taken by value that can write (std::span<T>, a view
+// class with a writable borrow), since a copy of a view writes what it views.
+static bool isWritableParamType(QualType T) {
   // auto&... xs: judge the pattern each element of the pack gets.
   if (const auto *PE = T->getAs<PackExpansionType>())
     T = PE->getPattern();
-  return T->isReferenceType() && !T.getNonReferenceType().isConstQualified();
+  if (T->isReferenceType())
+    return !T.getNonReferenceType().isConstQualified();
+  return !T->isDependentType() && lifetimes::isPointerLikeType(T) &&
+         !viewPointsAtConst(T);
+}
+static bool isWritableRefParam(const ParmVarDecl *P) {
+  return isWritableParamType(P->getType());
 }
 
 // The call operators a callable object offers: a lambda's, generic or not,
@@ -2353,6 +2361,10 @@ public:
 
 private:
   llvm::SmallPtrSet<const LambdaExpr *, 4> AllowedLambdas;
+  // Lambdas passed straight to a standard algorithm (not a wait predicate):
+  // they may change what they capture by reference; the lifetime analysis
+  // checks those places against the call's other arguments.
+  llvm::SmallPtrSet<const LambdaExpr *, 4> AlgorithmLambdas;
   // A condition variable wait's predicate. Waits stand only at the start of
   // a monitor method, where no borrow exists yet, so it may change this.
   llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
@@ -3353,7 +3365,12 @@ public:
               "capture it by copy, e.g. [sv]");
           continue;
         }
-        if (!T.isConstQualified() && !T->isScalarType())
+        // [algorithms.requirements]: an algorithm calls its function
+        // object only before it returns and keeps no copy, so a capture by
+        // reference is a borrow for the call; the lifetime analysis checks
+        // it as a mutable argument of the call (handleAlgorithmCaptures).
+        if (!T.isConstQualified() && !T->isScalarType() &&
+            !AlgorithmLambdas.contains(LE))
           ban(S, Loc, "capturing a non-const object by reference",
               "capture it as const, e.g. [&x = std::as_const(x)], or by "
               "value");
@@ -4758,6 +4775,8 @@ public:
               MD && MD->getParent()->getIdentifier() &&
               isConditionVariable(MD->getParent()))
             CVPredicates.insert(LE);
+          else if (callsArgumentSynchronously(FD))
+            AlgorithmLambdas.insert(LE);
         }
     }
     if (isa<CXXDestructorDecl>(FD) &&
@@ -5114,14 +5133,14 @@ public:
                          : T->getAs<FunctionProtoType>()) {
           bool Bad = false;
           for (QualType PT : FPT->param_types())
-            Bad |= PT->isReferenceType() &&
-                   !PT.getNonReferenceType().isConstQualified();
+            Bad |= isWritableParamType(PT);
           if (Bad && (Proj || FPT->getNumParams() >= 2 || FPT->isVariadic()))
             ban(S, Args[I]->getBeginLoc(),
                 "a function taking writable references handed to a library "
                 "function",
                 "the library may pass the same object twice; take "
-                "parameters by value or const reference");
+                "parameters by value, by const reference, or as a view of "
+                "const (std::span<const T>)");
           continue;
         }
         for (const FunctionDecl *Op : Ops)
@@ -5137,7 +5156,8 @@ public:
                        "parameters handed to a library function",
                 "the library may pass the same object twice (nth_element "
                 "compares an element with itself); take parameters by "
-                "value or const reference");
+                "value, by const reference, or as a view of const "
+                "(std::span<const T>)");
             break;
           }
       }

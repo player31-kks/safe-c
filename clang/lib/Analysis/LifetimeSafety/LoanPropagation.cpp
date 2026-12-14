@@ -152,6 +152,35 @@ public:
     return setLoans(In, DestOID, MergedLoans);
   }
 
+  // Safe C++ range-for (FactsGenerator::trackLoopElements): age the loop's
+  // steps in every origin, then give the loop variable this pass's element.
+  Lattice transfer(Lattice In, const LoopPassFact &F) {
+    const Stmt &Loop = *F.getLoop();
+    auto Age = [&](OriginLoanMap M) {
+      OriginLoanMap Out = M;
+      for (const auto &[OID, Loans] : M) {
+        LoanSet New = LoanSetFactory.getEmptySet();
+        bool Changed = false;
+        for (LoanID L : Loans) {
+          LoanID A = LoanMgr.ageLoopSteps(L, Loop, F.isRestart());
+          Changed |= A != L;
+          New = LoanSetFactory.add(New, A);
+        }
+        if (Changed)
+          Out = OriginLoanMapFactory.add(Out, OID, New);
+      }
+      return Out;
+    };
+    Lattice Out(Age(In.PersistentOrigins), Age(In.BlockLocalOrigins));
+    if (F.isRestart())
+      return Out;
+    OriginID X = F.getLoopVarOrigin();
+    LoanSet New = LoanSetFactory.getEmptySet();
+    for (LoanID L : getLoans(Out, X))
+      New = LoanSetFactory.add(New, LoanMgr.getLoopElementLoan(L, Loop));
+    return setLoans(Out, X, New);
+  }
+
   Lattice transfer(Lattice In, const KillOriginFact &F) {
     return setLoans(In, F.getKilledOrigin(), LoanSetFactory.getEmptySet());
   }

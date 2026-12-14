@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: the range-for loop's iterator points into 'v', which a later call may move or free
 #include <functional>
 #include <map>
 #include <memory>

@@ -48,7 +48,20 @@ public:
   // from an argument: the object itself, a field, or anything below, so
   // equal '**' paths may still name different places (Lean:
   // SafeCxx/Sound.lean, stated_unsound).
-  enum class Kind { Field, Interior, AnyDepth };
+  //
+  // A range-for over a container that owns its elements refines '*' for the
+  // loop variable (see FactsGenerator's note above trackLoopElements):
+  // LoopElement ('[L]') is the element loop L visits in its current pass,
+  // EarlierLoopElement ('[L']') any element it visited in an earlier pass of
+  // the same run. Both are '*' steps to every other test; [L] and [L'] of
+  // one loop are the one pair of interior steps known to be apart.
+  enum class Kind {
+    Field,
+    Interior,
+    AnyDepth,
+    LoopElement,
+    EarlierLoopElement
+  };
 
   static PathElement getField(const FieldDecl &FD) {
     return PathElement(Kind::Field, &FD);
@@ -59,30 +72,70 @@ public:
   static PathElement getAnyDepth() {
     return PathElement(Kind::AnyDepth, nullptr);
   }
+  static PathElement getLoopElement(const Stmt &Loop, bool Earlier) {
+    return PathElement(Earlier ? Kind::EarlierLoopElement : Kind::LoopElement,
+                       &Loop);
+  }
 
   bool isField() const { return K == Kind::Field; }
-  bool isInterior() const { return K == Kind::Interior || K == Kind::AnyDepth; }
+  bool isInterior() const { return K != Kind::Field; }
   bool isAnyDepth() const { return K == Kind::AnyDepth; }
-  const FieldDecl *getFieldDecl() const { return FD; }
+  bool isLoopElement() const {
+    return K == Kind::LoopElement || K == Kind::EarlierLoopElement;
+  }
+  bool isEarlierLoopElement() const { return K == Kind::EarlierLoopElement; }
+  const FieldDecl *getFieldDecl() const {
+    return isField() ? static_cast<const FieldDecl *>(Ptr) : nullptr;
+  }
+  const Stmt *getLoop() const {
+    return isLoopElement() ? static_cast<const Stmt *>(Ptr) : nullptr;
+  }
+  /// Whether two equal steps are known to reach the same place: not '**'
+  /// and not [L'], which both stand for several places.
+  bool namesOnePlace() const {
+    return K != Kind::AnyDepth && K != Kind::EarlierLoopElement;
+  }
+  /// The pair of steps known to reach different places although both are
+  /// interior: this pass's element of a loop and an earlier pass's.
+  bool isApartFrom(const PathElement &Other) const {
+    return isLoopElement() && Other.isLoopElement() &&
+           getLoop() == Other.getLoop() &&
+           isEarlierLoopElement() != Other.isEarlierLoopElement();
+  }
+  /// Whether the steps may reach the same place, for tests where a match
+  /// is the cautious answer (an expiry, a move, a change of the object):
+  /// a loop step may be any element ('*'), except its other-pass sibling.
+  bool mayMatch(const PathElement &Other) const {
+    if (isLoopElement() || Other.isLoopElement()) {
+      auto ElementLike = [](const PathElement &E) {
+        return E.isLoopElement() || E.K == Kind::Interior;
+      };
+      return ElementLike(*this) && ElementLike(Other) && !isApartFrom(Other);
+    }
+    return *this == Other;
+  }
 
   bool operator==(const PathElement &Other) const {
-    return K == Other.K && FD == Other.FD;
+    return K == Other.K && Ptr == Other.Ptr;
   }
   bool operator!=(const PathElement &Other) const { return !(*this == Other); }
 
   void dump(llvm::raw_ostream &OS) const {
     if (isField())
-      OS << "." << FD->getNameAsString();
+      OS << "." << getFieldDecl()->getNameAsString();
     else if (isAnyDepth())
       OS << ".**";
+    else if (isLoopElement())
+      OS << ".[" << getLoop() << (isEarlierLoopElement() ? "']" : "]");
     else
       OS << ".*";
   }
 
 private:
-  PathElement(Kind K, const FieldDecl *FD) : K(K), FD(FD) {}
+  PathElement(Kind K, const void *Ptr) : K(K), Ptr(Ptr) {}
   Kind K;
-  const FieldDecl *FD;
+  // The field of a Field step, the range-for statement of a loop step.
+  const void *Ptr;
 };
 
 /// Represents the base of a placeholder access path, which is a function
@@ -166,6 +219,9 @@ public:
       : Base(Other.Base), Elements(Other.Elements) {
     Elements.push_back(E);
   }
+  /// The path with Other's base and the steps Elems.
+  AccessPath(const AccessPath &Other, llvm::ArrayRef<PathElement> Elems)
+      : Base(Other.Base), Elements(Elems.begin(), Elems.end()) {}
 
   const clang::ValueDecl *getAsValueDecl() const {
     return dyn_cast<const clang::ValueDecl *>(Base);
@@ -197,10 +253,16 @@ public:
   ///   - `x` is a prefix of `x`, `x.field`, `x.field.*`
   ///   - `x.field` is a prefix of `x.field` and `x.field.nested`
   ///   - `x.field` is NOT a prefix of `x.other_field`
+  /// Every caller asks whether a change to (or the end of) this place may
+  /// reach Other, so a loop step matches any element but its other-pass
+  /// sibling (PathElement::mayMatch).
   bool isPrefixOf(const AccessPath &Other) const {
     if (Base != Other.Base || Elements.size() > Other.Elements.size())
       return false;
-    return std::equal(Elements.begin(), Elements.end(), Other.Elements.begin());
+    return std::equal(Elements.begin(), Elements.end(), Other.Elements.begin(),
+                      [](const PathElement &A, const PathElement &B) {
+                        return A.mayMatch(B);
+                      });
   }
 
   /// Returns true if this path is a strict prefix of Other.
@@ -318,6 +380,18 @@ public:
   LoanID getInteriorLoan(LoanID LID) {
     return getExtendedLoan(LID, PathElement::getInterior());
   }
+  /// Safe C++ range-for (FactsGenerator::trackLoopElements). The loan of the
+  /// element \p Loop visits in this pass, from the loop variable's loan of
+  /// what it iterates; \p LID itself when that path is saturated.
+  LoanID getLoopElementLoan(LoanID LID, const Stmt &Loop) {
+    return rewriteLoopSteps(LID, Loop, LoopOp::Element);
+  }
+  /// \p LID with Loop's steps aged: at the start of a pass [L] becomes [L'];
+  /// when the loop starts over (\p Restart) both become '*'.
+  LoanID ageLoopSteps(LoanID LID, const Stmt &Loop, bool Restart) {
+    return rewriteLoopSteps(LID, Loop,
+                            Restart ? LoopOp::Restart : LoopOp::Pass);
+  }
   static unsigned interiorDepth(const AccessPath &P) {
     return llvm::count_if(P.getElements(),
                           [](const PathElement &E) { return E.isInterior(); });
@@ -331,6 +405,12 @@ private:
   static inline char InteriorKey;
   static inline char AnyDepthKey;
   llvm::DenseMap<std::pair<uint32_t, const void *>, uint32_t> ExtendedLoans;
+  // Made once per (loan, loop, op), so the loan set stays finite.
+  enum class LoopOp { Element, Pass, Restart };
+  LoanID rewriteLoopSteps(LoanID LID, const Stmt &Loop, LoopOp Op);
+  llvm::DenseMap<std::pair<uint32_t, std::pair<const void *, unsigned>>,
+                 uint32_t>
+      LoopLoans;
   LoanID getNextLoanID() { return NextLoanID++; }
 
   /// Gets or creates a placeholder base for a given parameter, method, or

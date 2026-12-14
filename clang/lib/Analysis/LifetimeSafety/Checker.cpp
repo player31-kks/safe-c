@@ -87,11 +87,18 @@ static SafeCXXPath safeCXXPath(const AccessPath &P) {
   R.Elems.append(P.getElements().begin(), P.getElements().end());
   return R;
 }
-// Whether two paths may name overlapping memory: '*' may be any part.
+// Whether two paths may name overlapping memory: '*' may be any part. A
+// range-for's element this pass ([L]) and in an earlier pass ([L']) are
+// apart; [L] is one element, so two equal [L] steps go on.
 static bool safeCXXMayOverlap(const SafeCXXPath &A, const SafeCXXPath &B) {
   if (A.Base != B.Base)
     return false;
   for (unsigned I = 0; I < std::min(A.Elems.size(), B.Elems.size()); ++I) {
+    if (A.Elems[I].isApartFrom(B.Elems[I]))
+      return false;
+    if (A.Elems[I].isLoopElement() && A.Elems[I] == B.Elems[I] &&
+        A.Elems[I].namesOnePlace())
+      continue;
     if (A.Elems[I].isInterior() || B.Elems[I].isInterior())
       return true;
     if (A.Elems[I] != B.Elems[I])
@@ -104,7 +111,10 @@ static bool safeCXXIsPrefix(const SafeCXXPath &A, const SafeCXXPath &B,
   if (A.Base != B.Base || A.Elems.size() > B.Elems.size() ||
       (Strict && A.Elems.size() == B.Elems.size()))
     return false;
-  return std::equal(A.Elems.begin(), A.Elems.end(), B.Elems.begin());
+  return std::equal(A.Elems.begin(), A.Elems.end(), B.Elems.begin(),
+                    [](const PathElement &X, const PathElement &Y) {
+                      return X == Y && (X.namesOnePlace() || X.isAnyDepth());
+                    });
 }
 // Whether a change to the object at P can invalidate a borrow at Q: Q may
 // overlap P and goes inside something ('*') past where they agree.
@@ -115,9 +125,11 @@ static bool safeCXXInvalidates(const SafeCXXPath &P, const SafeCXXPath &Q,
   if (QSaturated)
     return true;
   unsigned K = 0;
-  // Equal '**' steps may still be different places, so they end the run.
-  while (K < P.Elems.size() && K < Q.Elems.size() && P.Elems[K] == Q.Elems[K] &&
-         !P.Elems[K].isAnyDepth())
+  // Equal '**' steps may still be different depths, so they end the run.
+  // Element steps ('*', [L], [L']) that may be the same element go on: if
+  // they are different elements, the change does not reach Q at all.
+  while (K < P.Elems.size() && K < Q.Elems.size() &&
+         P.Elems[K].mayMatch(Q.Elems[K]) && !P.Elems[K].isAnyDepth())
     ++K;
   for (unsigned I = K; I < Q.Elems.size(); ++I)
     if (Q.Elems[I].isInterior())
@@ -632,6 +644,12 @@ public:
         // borrows): two views of one argument.
         if (Args[I].E == Args[J].E)
           continue;
+        // A borrow inside another argument is compared only with what a
+        // lambda changes through its captures.
+        using LA = SafeCXXCallFact::LibraryAlias;
+        if ((Args[I].Alias == LA::Inner && Args[J].Alias != LA::Capture) ||
+            (Args[J].Alias == LA::Inner && Args[I].Alias != LA::Capture))
+          continue;
         if (Partners(I, J) || Args[I].K == K::Position ||
             Args[J].K == K::Position || (Args[I].InPlace && Args[J].InPlace))
           continue;
@@ -647,7 +665,8 @@ public:
         if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output &&
             !OtherRange)
           continue;
-        if (borrowsConflict(F, Args[I], Args[J])) {
+        if (!aliasAllowed(F, Args[I], Args[J]) &&
+            borrowsConflict(F, Args[I], Args[J])) {
           SemaHelper->reportSafeCXXCall(Args[J].E, 0);
           return;
         }
@@ -690,6 +709,58 @@ public:
       if (!OK)
         SemaHelper->reportSafeCXXCall(Args[I].E, 2);
     }
+  }
+
+  // The one way a library call may get two overlapping arguments
+  // (FactsGenerator's markLibraryAliases). CopiedValue: below. Exchange: every overlapping pair
+  // of loans names one place at one depth (equal paths, no '**', not
+  // saturated), never one place inside the other.
+  bool aliasAllowed(const Fact *F, const SafeCXXCallFact::Arg &X,
+                    const SafeCXXCallFact::Arg &Y) {
+    using LA = SafeCXXCallFact::LibraryAlias;
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    const SafeCXXCallFact *CF = cast<SafeCXXCallFact>(F);
+    int Obj = CF->getObject();
+    const SafeCXXCallFact::Arg *ObjArg =
+        Obj >= 0 ? &CF->getArgs()[Obj] : nullptr;
+    // CopiedValue: each loan of the value that overlaps the container is an
+    // element of it: the container's path and one element step.
+    if ((&X == ObjArg && Y.Alias == LA::CopiedValue) ||
+        (&Y == ObjArg && X.Alias == LA::CopiedValue)) {
+      const SafeCXXCallFact::Arg &V = &X == ObjArg ? Y : X;
+      for (LoanID A : LoanPropagation.getLoans(ObjArg->OID, F))
+        for (LoanID B : LoanPropagation.getLoans(V.OID, F)) {
+          const AccessPath &PA = LM.getLoan(A)->getAccessPath();
+          const AccessPath &PB = LM.getLoan(B)->getAccessPath();
+          SafeCXXPath SA = safeCXXPath(PA), SB = safeCXXPath(PB);
+          if (!safeCXXMayOverlap(SA, SB))
+            continue;
+          if (LoanManager::isSaturated(PB) ||
+              SB.Elems.size() != SA.Elems.size() + 1 ||
+              !safeCXXIsPrefix(SA, SB, /*Strict=*/true) ||
+              !SB.Elems.back().isInterior() || SB.Elems.back().isAnyDepth())
+            return false;
+        }
+      return true;
+    }
+    if (X.Alias != LA::Exchange || Y.Alias != LA::Exchange)
+      return false;
+    for (LoanID A : LoanPropagation.getLoans(X.OID, F))
+      for (LoanID B : LoanPropagation.getLoans(Y.OID, F)) {
+        const AccessPath &PA = LM.getLoan(A)->getAccessPath();
+        const AccessPath &PB = LM.getLoan(B)->getAccessPath();
+        SafeCXXPath SA = safeCXXPath(PA), SB = safeCXXPath(PB);
+        if (!safeCXXMayOverlap(SA, SB))
+          continue;
+        if (LoanManager::isSaturated(PA) || LoanManager::isSaturated(PB) ||
+            SA.Elems.size() != SB.Elems.size())
+          return false;
+        for (unsigned K = 0; K < SA.Elems.size(); ++K)
+          if (SA.Elems[K].isAnyDepth() || SB.Elems[K].isAnyDepth() ||
+              SA.Elems[K].isField() != SB.Elems[K].isField())
+            return false;
+      }
+    return true;
   }
 
   // Call-site rule 5 (Rust's rule for &mut) on two borrows: they conflict if

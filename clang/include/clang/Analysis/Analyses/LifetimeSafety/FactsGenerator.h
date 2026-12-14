@@ -267,6 +267,12 @@ private:
   // range, when both are isSafeCXXRangeForAccessor. They do not invalidate the
   // range (each other's iterators); calls in the loop body still do.
   llvm::SmallPtrSet<const Expr *, 4> RangeForAccessorCalls;
+  // Safe C++: the begin and loop-variable statements of range-for loops that
+  // visit a distinct element each pass (trackLoopElements).
+  llvm::DenseMap<const DeclStmt *, const CXXForRangeStmt *> LoopElementStmts;
+  void trackLoopElements(const CXXForRangeStmt &S);
+  void addAlgorithmCaptures(const LambdaExpr *LE,
+                            llvm::SmallVectorImpl<SafeCXXCallFact::Arg> &Out);
   // Facts that set the "all" origin of a value with several lifetime
   // parameters and already set the parameters' own origins.
   llvm::DenseSet<const Fact *> ParamExempt;
