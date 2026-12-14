@@ -46,11 +46,16 @@ the proofs assume about the library.
   something below it). As in the compiler, `r` holds the loans of all its elements, and access through it
   (`views[i][j]`, `⟨.held r, os⟩`) gives a borrow with all of them; a `modify` through it writes at the
   place of one element.
-- **The overlap rule.** A value holding two or more borrows is rejected if a write through one of its
-  elements may move memory (`multiOk`). `check` is rules 2 to 6 (`checkFlow`) plus this rule. In one
-  function the union of loans already catches an overlap (`baxter_local`); the rule is for the function the
-  value is handed to, which sees the places reached through its parameter as distinct elements of one
-  container. That function is modeled by `σ`, the map from the places it names to the places at run time:
+- **The overlap rule.** Checked when a value holding several borrows is built (`multi`, or the elements
+  of a `.many` argument at a call), on the loans of its elements (`multiOk`). Each element is a rule 5
+  argument with its loans, that can write if a write through it may move memory (non-const, and what it
+  points to may own memory). So an element that can move memory must not may-overlap (rule 3) any other
+  element, whatever the other's kind, and two elements neither of which can move memory are not compared.
+  Putting one borrow in twice (`vector<span<Node>>(2, s)`, or copying an element into another slot)
+  overlaps itself. `check` is rules 2 to 6 (`checkFlow`) plus this rule. In one function the union of
+  loans already catches an overlap (`baxter_local`); the rule is for the function the value is handed to,
+  which sees the places reached through its parameter as distinct elements of one container and may rely
+  on that. That function is modeled by `σ`, the map from the places it names to the places at run time:
   element `k` of the parameter is the place the value's `k`-th borrow points to.
 
 ## Calls
@@ -81,7 +86,8 @@ The proof: every frame of a run is right (`FrOk`): each write it may make moves,
 what a write at the place it named may move. The entry frame is right. At a call the checker accepts,
 the callee's frame is right (`call_bridge`): two parameters reached through different arguments do not
 overlap when either can write (rule 5), places reached through one element are below that element's
-place, and two elements of one value overlap only where nothing moves (the overlap rule). This is
+place, and a write through an element that may move memory moves no place of another element of the same
+value (the overlap rule, through `multiOk_apart`). This is
 `Faithful` (`call_faithful`), so the straight-line proof (`step_pres`) runs in every frame. What a call
 does to the caller is a sequence of writes below the places of arguments that can write, or in callee
 storage, which the caller cannot reach (`eff_lift`, `prun_eff`); rule 4 at the call ends every borrow such
@@ -89,7 +95,15 @@ a write may free (`call_rel`). The proof is by induction on the bad run, so on c
 
 `Standing`, the hypothesis of `callee_sound_multi`, is stronger than what holds at a call: two `const T&`
 arguments may be one place, and rule 5 allows it. The bridge proves what is needed instead: apartness
-between a place a write may go to and every other place.
+between a place a write may go to and every other place. For the elements of one value that is `Apart`:
+the place of an element that can move memory is neither at nor inside another element's place, nor the
+other way round.
+
+**Why the overlap rule gives `Apart`** (`multiOk_apart`). Each element points at run time to a place
+inside one of its own loans (`Covers`, which rule 2 gives every borrow: `evalA_sound`). If two such places
+are on one base and one is at or inside the other, their loans may overlap (`mayOv_conservative`: rule 3
+is conservative). That is proved for the path model from `prefix_ov`, not assumed. The overlap rule
+compares every element that can move memory with every other element, so the places are apart.
 
 `program_sound` rests on these assumptions, beyond the library assumption below:
 
@@ -132,7 +146,11 @@ For a function given a value holding several borrows, the proofs also assume:
   function's own places, its other parameters, and the places reached through the value do not own each
   other. This is "different bases never share storage" said through `σ`. It holds for `atElems`, the `σ`
   that keeps the function's storage apart from the caller's (`atElems_standing`), whatever places the
-  elements point to, so `callee_sound_atElems` needs only the overlap rule.
+  elements point to, so `callee_sound_atElems` needs only the overlap rule and that each element points
+  inside its own loans (`Covers`).
+- **Elements apart** (`ElemsApart`, a hypothesis of `callee_sound_multi`): through `σ`, a write through
+  an element that can move memory moves no place reached through another element. For `atElems` it
+  follows from `Apart` (`atElems_apart`), so from the overlap rule.
 - **Kinds are right.** A write never goes through an element that is not writable (the compiler's const
   check), and a write through an element whose target owns nothing (trivially destructible) moves nothing
   (`RealWrite`).
@@ -154,10 +172,13 @@ For a function given a value holding several borrows, the proofs also assume:
 | `conc_sibling` | Changing which element the last step goes to stays inside the same path: why access through a view can add nothing. |
 | `check_sound`, `checkFlow_sound` | (d) and the whole checker: no run of an accepted program uses a borrow out of scope or after its memory was freed. Runs include `multi`; this needs only rules 2 to 6. |
 | `endScope_kills`, `bor_dead` | (d) Ending a variable's scope invalidates every loan on it; a borrow of a variable already out of scope is invalid from the start. |
-| `check_multiOk` | Every value holding several borrows in an accepted program passes the overlap rule. |
+| `multi_step_ok` | A value holding several borrows that the checker builds passes the overlap rule on its elements' loans. |
+| `mayOv_conservative` | Rule 3 is conservative: two places on one base, one at or inside the other, in two loans, make the loans may-overlap. |
+| `multiOk_apart` | (e) The key lemma: a value that passes the overlap rule, each element pointing inside its own loans, has its elements `Apart`. |
 | `callee_sound` | (e) If every real write, seen through `σ`, is a write at the place the function named (`Faithful`), no run of its accepted body is bad on the real heap. |
-| `moved_reflects`, `multi_faithful` | (e) Under the overlap rule, `ElemsAt` and `Standing`, `σ` is `Faithful`. |
-| `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value that passes the overlap rule never uses a dangling borrow; for `atElems`, with no other hypothesis. |
+| `moved_reflects`, `multi_faithful` | (e) Under `ElemsApart`, `ElemsAt` and `Standing`, `σ` is `Faithful`. |
+| `atElems_apart` | (e) `Apart` places give `ElemsApart` through `atElems`. |
+| `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value whose elements are apart never uses a dangling borrow; for `atElems`, if the value passes the overlap rule and each element points inside its own loans. |
 | `call_bridge`, `call_faithful` | (f) At a call the caller's checker accepts, the callee's frame is right (`FrOk`): its parameters are as apart as it assumes, and every write it may make is `Faithful`. |
 | `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
 | `program_sound` | (f) If every function body passes the checker, no run of the program, at any call depth, uses a dangling borrow. |
@@ -171,11 +192,17 @@ build actual bad runs, so `check_sound` does not hold vacuously. Iterator ranges
 `v` of different ranges are rejected, of one range accepted; exempting every pair of iterators accepts a
 call whose arguments are not exclusive (`allIters_accepts`). Values holding several borrows:
 `vector<span<Node>>` with views of `roots` and `roots[0].children` is accepted without the overlap rule
-(`baxter_views_flow`) and rejected with it (`baxter_views_rule`), as is the fill constructor (`fill_rule`);
-one element, `span<const Node>` and `span<int>` are accepted. The body of `visit` is accepted
-(`visit_accepted`) and its run on those places reads freed memory (`visit_bad`, `noRule_unsound`); the
-function's picture of its places is what fails (`baxter_not_faithful`). With `span<int>` or
-`span<const Node>` elements on the same places no run is bad (`visit_ints_safe`, `visit_const_safe`).
+(`baxter_views_flow`) and rejected with it (`baxter_views_rule`), at the second element (`baxter_first`,
+`baxter_second`), as is the fill constructor (`fill_rule`); one element, `span<const Node>` and `span<int>`
+are accepted, and so are two writable spans of two different variables (`disjoint_views`). A writable
+span with a const span into it is rejected in either order (`mixed_views`, `mixed_views_rev`). The body of
+`visit` is accepted (`visit_accepted`) and its run on those places reads freed memory (`visit_bad`,
+`noRule_unsound`, and `visit_bad_mixed` with the second element const); the function's picture of its
+places is what fails (`baxter_not_faithful`). With `span<int>` or `span<const Node>` elements on the same
+places no run is bad (`visit_ints_safe`, `visit_const_safe`). With spans of `roots` and `others` no run of
+`visit` is bad wherever in their loans the spans point (`visit_disjoint_safe`); as a whole program,
+`visit({span(roots), span(others)})` passes the checker and `program_sound` applies
+(`visit_call_disjoint_safe`), while Baxter's call is rejected (`visit_call_baxter`).
 Calls: `int& r = v[0]; push(v); r;` with `push` writing through its parameter is rejected
 (`call_ends_elem`) and has a bad run (`callerBody_bad`, so `program_sound` is not vacuous); `push(w)` is
 accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is rejected (`call_overlap`).
@@ -207,6 +234,13 @@ accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is r
 6. **Shared ownership is outside the model.** `auto b = a; int& y = (*a)[0]; b->push_back(1); y;` with
    `shared_ptr` puts the loans on different bases, and the checker accepts it (`shared_accepted`). The heap
    gives each base its own storage, so nothing here covers it.
+7. **The overlap rule must compare in both directions.** An element that cannot move memory (a const
+   span) put into a value next to one that can must still be compared with it, whichever goes in first.
+   `{span<Node>(roots), span<const Node>(roots[0].children)}` handed to `visit`, which takes
+   `const Node& y = views[1][0]` and then reserves `views[0][0].children`, reads freed memory
+   (`visit_bad_mixed`). A check made only when the element going in can move memory, against the elements
+   already there, misses it when the const span goes in second. The model compares every pair where
+   either element can move memory (`multiOk` is rule 5 with "can write" read as "can move memory").
 
 ## Not modeled
 
@@ -239,4 +273,7 @@ accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is r
   hold one view at most is the one-element case. A library that hands two elements of one value to a
   callback (`std::ranges::is_sorted`) gives the callback two parameters rather than one parameter with two
   elements; the argument is the same, but only the one-parameter form is modeled. The rule is checked on
-  values formed by `multi`; parameter and return types are covered only as the value a caller formed.
+  values formed by `multi` or as a `.many` argument at a call, all elements at once; a value built by a
+  sequence of insertions (`push_back`, `emplace`, assigning an element) is the same check once every
+  insertion compares in both directions (finding 7). Parameter and return types are covered only as the
+  value a caller formed; a value later changed (an element replaced, removed or reordered) is not modeled.

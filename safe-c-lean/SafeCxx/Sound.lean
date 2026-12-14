@@ -412,7 +412,7 @@ theorem valid_safe {cap a s r x} (hr : Rel cap a s) (hv : (a.bor r).all (·.2) =
   have := h (List.all_eq_true.1 hv y hy)
   rintro (h' | h') <;> simp_all
 
-theorem step_pres {cap a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag cap) a i = some a')
+theorem step_pres {cap mo a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag cap) mo a i = some a')
     (hs : StepC s i s') : Rel cap a' s' := by
   cases hs with
   | bor hev =>
@@ -455,18 +455,18 @@ theorem step_pres {cap a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag cap
       · exact hr.bor r'
     · cases ha
 
-theorem run_cons {cap fl a i is} (h : runA cap fl a (i :: is) = true) :
-    ∃ a', stepA cap fl a i = some a' ∧ runA cap fl a' is = true := by
+theorem run_cons {cap fl mo a i is} (h : runA cap fl mo a (i :: is) = true) :
+    ∃ a', stepA cap fl mo a i = some a' ∧ runA cap fl mo a' is = true := by
   simp only [runA] at h; split at h
   · exact ⟨_, ‹_›, h⟩
   · cases h
 
-theorem step_eval {cap fl a a' i e} (ha : stepA cap fl a i = some a') (hi : i.ex? = some e) :
+theorem step_eval {cap fl mo a a' i e} (ha : stepA cap fl mo a i = some a') (hi : i.ex? = some e) :
     ∃ ls, evalA cap a e = some ls := by
   cases i <;> simp only [Ins.ex?, Option.some.injEq, reduceCtorEq] at hi <;> subst hi <;>
     simp only [stepA, Option.map_eq_some_iff] at ha <;> obtain ⟨ls, h, -⟩ := ha <;> exact ⟨ls, h⟩
 
-theorem run_sound {cap} : ∀ {is a s}, Rel cap a s → runA cap (flag cap) a is = true → ¬ Bad s is := by
+theorem run_sound {cap mo} : ∀ {is a s}, Rel cap a s → runA cap (flag cap) mo a is = true → ¬ Bad s is := by
   intro is
   induction is with
   | nil => intro a s _ _ hb; cases hb
@@ -490,11 +490,11 @@ whose memory a modification freed. -/
 theorem checkFlow_sound {cap is} (h : checkFlow cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is :=
   run_sound ⟨fun _ => rfl, fun _ => .nil⟩ h
 
-theorem check_sound {cap is} (h : check cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is := by
-  simp only [check, Bool.and_eq_true] at h; exact checkFlow_sound h.1 heap
+theorem check_sound {cap is} (h : check cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is :=
+  run_sound ⟨fun _ => rfl, fun _ => .nil⟩ h
 
 /-- (d) directly: ending a scope invalidates every loan on that variable. -/
-theorem endScope_kills {cap fl a a' b} (ha : stepA cap fl a (.endScope b) = some a') :
+theorem endScope_kills {cap fl mo a a' b} (ha : stepA cap fl mo a (.endScope b) = some a') :
     ∀ r x, x ∈ a'.bor r → x.1.base = b → x.2 = false := by
   simp only [stepA, Option.some.injEq] at ha; subst ha
   intro r x hx hb
@@ -503,7 +503,7 @@ theorem endScope_kills {cap fl a a' b} (ha : stepA cap fl a (.endScope b) = some
   simp_all
 
 /-- A borrow made of a variable whose scope already ended is invalid from the start. -/
-theorem bor_dead {cap fl a a' r e} (ha : stepA cap fl a (.bor r e) = some a') :
+theorem bor_dead {cap fl mo a a' r e} (ha : stepA cap fl mo a (.bor r e) = some a') :
     ∀ x, x ∈ a'.bor r → a.dead x.1.base = true → x.2 = false := by
   simp only [stepA, Option.map_eq_some_iff] at ha
   obtain ⟨ls, -, rfl⟩ := ha
@@ -514,11 +514,81 @@ theorem bor_dead {cap fl a a' r e} (ha : stepA cap fl a (.bor r e) = some a') :
 
 /-! ## (e) A function given a value holding several borrows -/
 
-/-- Every value holding several borrows in an accepted program passes the overlap rule. -/
-theorem check_multiOk {cap is r es} (h : check cap is = true) (hm : Ins.multi r es ∈ is) :
-    multiOk (es.map (·.2)) = true := by
-  simp only [check, Bool.and_eq_true, List.all_eq_true] at h
-  exact h.2 _ hm
+/-- A value holding several borrows that the checker builds passes the overlap rule on its elements' loans. -/
+theorem multi_step_ok {cap fl a a' r es} (ha : stepA cap fl multiOk a (.multi r es) = some a') :
+    multiOk (es.map fun e => (e.2, (a.bor e.1).map (·.1))) = true := by
+  simp only [stepA] at ha; split at ha
+  · rename_i h; simp only [Bool.and_eq_true] at h; exact h.2
+  · cases ha
+
+/-- Rule 5 for arguments `i ≠ j` of an accepted call: if `i` can write, no loan of `i` may overlap one of `j`. -/
+theorem callOk_get : ∀ {as : List Arg}, callOk as = true → ∀ {i j : Nat} {A B}, as[i]? = some A → as[j]? = some B → i ≠ j →
+    (!A.mutable || noOv A B) = true
+  | [], _, _, _, _, _, h, _, _ => by simp at h
+  | a :: as, h, i, j, A, B, hi, hj, hne => by
+    simp only [callOk, Bool.and_eq_true, List.all_eq_true] at h
+    match i, j with
+    | 0, 0 => exact absurd rfl hne
+    | 0, j + 1 =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj; subst hi
+      have := h.1 B (List.mem_of_getElem? hj)
+      simp only [compat, Bool.and_eq_true] at this; exact this.1
+    | i + 1, 0 =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj; subst hj
+      have := h.1 A (List.mem_of_getElem? hi)
+      simp only [compat, Bool.and_eq_true] at this; exact this.2
+    | i + 1, j + 1 =>
+      simp only [List.getElem?_cons_succ] at hi hj
+      exact callOk_get h.2 hi hj (fun e => hne (by rw [e]))
+
+/-- Rule 3 is conservative: if two places, one in each loan, are on the same base and one is at or inside
+the other, the loans may overlap. This is the fact the overlap rule (and rule 5) rests on; it is proved
+for the path model, not assumed. -/
+theorem mayOv_conservative {cap l m p q} (hp : ConcC cap l.els p) (hq : ConcC cap m.els q)
+    (hb : l.base = m.base) (h : p <+: q ∨ q <+: p) : mayOv l m = true := by
+  simp [mayOv, hb, prefix_ov hp hq h]
+
+theorem All2.get_left {α β} {R : α → β → Prop} : ∀ {l1 l2}, All2 R l1 l2 → ∀ {i : Nat} {x}, l1[i]? = some x →
+    ∃ y, l2[i]? = some y ∧ R x y
+  | _, _, .nil, _, _, h => by simp at h
+  | _, _, .cons hr _, 0, _, h => by simp only [List.getElem?_cons_zero, Option.some.injEq] at h; subst h; exact ⟨_, rfl, hr⟩
+  | _, _, .cons _ hs, i + 1, _, h => by simpa using hs.get_left (by simpa using h)
+
+theorem All2.get_right {α β} {R : α → β → Prop} : ∀ {l1 l2}, All2 R l1 l2 → ∀ {i : Nat} {y}, l2[i]? = some y →
+    ∃ x, l1[i]? = some x ∧ R x y
+  | _, _, .nil, _, _, h => by simp at h
+  | _, _, .cons hr _, 0, _, h => by simp only [List.getElem?_cons_zero, Option.some.injEq] at h; subst h; exact ⟨_, rfl, hr⟩
+  | _, _, .cons _ hs, i + 1, _, h => by simpa using hs.get_right (by simpa using h)
+
+theorem All2.length_eq {α β} {R : α → β → Prop} {l1 l2} (h : All2 R l1 l2) : l1.length = l2.length := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+/-- The places `ts` the elements of a value point to at run time, each inside one of its element's loans
+(what rule 2 gives every borrow: `ops_sound`, `evalA_sound`). -/
+def Covers (cap : Nat) (es : List (ElemKind × List Loan)) (ts : List (Base × List CEl)) : Prop :=
+  All2 (fun e t => ∃ L ∈ e.2, L.base = t.1 ∧ ConcC cap L.els t.2) es ts
+
+/-- The elements are apart: the place of an element through which a write may move memory is neither at
+nor inside the place of another element, and no other element's place is at or inside it. -/
+def Apart (es : List (ElemKind × List Loan)) (ts : List (Base × List CEl)) : Prop :=
+  ∀ (i j : Nat) (e : ElemKind × List Loan) (t u : Base × List CEl), i ≠ j → es[i]? = some e → e.1.moves = true → ts[i]? = some t → ts[j]? = some u →
+    t.1 = u.1 → ¬ (t.2 <+: u.2 ∨ u.2 <+: t.2)
+
+/-- The key lemma: a value built under the overlap rule has its elements apart at run time, wherever
+they point, as long as each points inside its own loans. -/
+theorem multiOk_apart {cap es ts} (hok : multiOk es = true) (hc : Covers cap es ts) : Apart es ts := by
+  intro i j e t u hij he hm ht hu hb hp
+  obtain ⟨e', he', L, hL, hLb, hLc⟩ := hc.get_right ht
+  rw [he] at he'; cases he'
+  obtain ⟨f, hf, L', hL', hLb', hLc'⟩ := hc.get_right hu
+  have h5 := callOk_get (A := ⟨e.1.moves, e.2⟩) (B := ⟨f.1.moves, f.2⟩) hok
+    (by simp [List.getElem?_map, he]) (by simp [List.getElem?_map, hf]) hij
+  simp only [hm, Bool.not_true, Bool.false_or, noOv, List.all_eq_true] at h5
+  have := h5 L hL L' hL'
+  rw [mayOv_conservative hLc hLc' (hLb.trans (hb.trans hLb'.symm)) hp] at this
+  cases this
 
 theorem StepW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : ∀ {b p h h'}, W b p h h' → W' b p h h')
     {s i s'} (h : StepW W s i s') : StepW W' s i s' := by
@@ -558,11 +628,18 @@ theorem underBuf_cons_cancel {x y : CEl} {r1 r2} (h : UnderBuf (x :: r1) (y :: r
   simp only [List.cons_append, List.cons.injEq] at he
   exact ⟨he.1.symm, m, k, n, he.2⟩
 
-/-- Under the overlap rule, a real write the function makes moves the place of `(b', q)` only where a write
-at `(b, p)` may move `(b', q)`. Two places through one element: steps below the element are steps below
-its place. Through two different elements: the rule leaves at most one element, or no element through
-which a write moves anything. Every other pair: the standing assumption. -/
-theorem moved_reflects {σ pb ks b p b' q h h'} (hok : multiOk ks = true) (he : ElemsAt σ pb ks.length)
+/-- What the overlap rule gives the function, seen through `σ`: a real write through element `i`, if a
+write through it may move memory, moves no place reached through another element `j`. -/
+def ElemsApart (σ : Base → List CEl → Base × List CEl) (pb : Base) (ks : List ElemKind) : Prop :=
+  ∀ i j k r1 r2, i ≠ j → ks[i]? = some k → k.moves = true →
+    (σ pb (.elem i :: r1)).1 = (σ pb (.elem j :: r2)).1 → ¬ UnderBuf (σ pb (.elem i :: r1)).2 (σ pb (.elem j :: r2)).2
+
+/-- With the elements apart, a real write the function makes moves the place of `(b', q)` only where a
+write at `(b, p)` may move `(b', q)`. Two places through one element: steps below the element are steps
+below its place. Through two different elements: a write through an element that moves nothing moves
+nothing; through one that may move memory, the elements are apart. Every other pair: the standing
+assumption. -/
+theorem moved_reflects {σ pb ks b p b' q h h'} (hap : ElemsApart σ pb ks) (he : ElemsAt σ pb ks.length)
     (hs : Standing σ pb ks.length) (hw : RealWrite σ pb ks b p h h')
     (hne : h'.addr (σ b' q).1 (σ b' q).2 ≠ h.addr (σ b' q).1 (σ b' q).2) : b' = b ∧ UnderBuf p q := by
   obtain ⟨hb, hu⟩ := write_moves hw.1 hne
@@ -574,33 +651,30 @@ theorem moved_reflects {σ pb ks b p b' q h h'} (hok : multiOk ks = true) (he : 
       rw [hT, hT] at hu
       exact ⟨rfl, underBuf_cons (underBuf_cancel hu)⟩
     · exfalso
-      simp only [multiOk, Bool.or_eq_true, decide_eq_true_eq, List.all_eq_true] at hok
-      rcases hok with hl | hall
-      · omega
-      · have hei : ks[i]? = some ks[i] := List.getElem?_eq_getElem hi
-        obtain ⟨hm, hn⟩ := hw.2 i r1 _ rfl rfl hei
-        have hmv := hall _ (List.getElem_mem hi)
-        simp only [ElemKind.moves, hm, Bool.true_and, Bool.not_eq_eq_eq_not, Bool.not_true] at hmv
-        exact hne (hn hmv _ _)
+      have hei : ks[i]? = some ks[i] := List.getElem?_eq_getElem hi
+      obtain ⟨hm, hn⟩ := hw.2 i r1 _ rfl rfl hei
+      cases ho : ks[i].owns
+      · exact hne (hn ho _ _)
+      · exact hap i j _ r1 r2 hij hei (by simp [ElemKind.moves, hm, ho]) hb.symm hu
   · exact hs b p b' q hth hb hu
 
-/-- (e) The overlap rule makes the function's picture right: under it, every real write, seen through `σ`,
-is a `Write` at the place the function named. -/
-theorem multi_faithful {σ pb ks} (hok : multiOk ks = true) (he : ElemsAt σ pb ks.length)
+/-- (e) With the elements apart, the function's picture is right: every real write, seen through `σ`, is
+a `Write` at the place the function named. -/
+theorem multi_faithful {σ pb ks} (hap : ElemsApart σ pb ks) (he : ElemsAt σ pb ks.length)
     (hs : Standing σ pb ks.length) : Faithful σ (RealWrite σ pb ks) := by
   intro b p h h' hw
   refine ⟨fun b' q hn => ⟨Classical.byContradiction fun hne => ?_, rfl⟩,
     fun q hn => Classical.byContradiction fun hne => ?_⟩
-  · obtain ⟨rfl, hu⟩ := moved_reflects hok he hs hw hne
+  · obtain ⟨rfl, hu⟩ := moved_reflects hap he hs hw hne
     exact hn ⟨rfl, underBuf_prefix hu⟩
-  · exact hn (moved_reflects hok he hs hw hne).2
+  · exact hn (moved_reflects hap he hs hw hne).2
 
-/-- (e) A function given a value that passes the overlap rule, whose body the checker accepts, never uses a
+/-- (e) A function given a value whose elements are apart, whose body the checker accepts, never uses a
 dangling borrow at run time, under the standing assumption. -/
-theorem callee_sound_multi {cap body σ pb ks} (hc : check cap body = true) (hok : multiOk ks = true)
+theorem callee_sound_multi {cap body σ pb ks} (hc : check cap body = true) (hap : ElemsApart σ pb ks)
     (he : ElemsAt σ pb ks.length) (hs : Standing σ pb ks.length) (h : Heap) :
     ¬ BadW (RealW σ (RealWrite σ pb ks)) (CSt.init (h.view σ)) body :=
-  callee_sound hc (multi_faithful hok he hs) h
+  callee_sound hc (multi_faithful hap he hs) h
 
 theorem atElems_elemsAt (pb ts) : ElemsAt (atElems pb ts) pb ts.length := by
   intro k hk
@@ -641,11 +715,31 @@ theorem atElems_standing (pb ts) : Standing (atElems pb ts) pb ts.length := by
   · exact absurd (underBuf_cons_cancel hu).1 (by decide)
   · exact absurd ⟨hpt, hqt⟩ hn
 
-/-- (e) for `atElems`: a function given a value whose elements point to any places `ts`, if the value
-passes the overlap rule and the body is accepted, never uses a dangling borrow. -/
-theorem callee_sound_atElems {cap body pb ts ks} (hc : check cap body = true) (hok : multiOk ks = true)
-    (hl : ks.length = ts.length) (h : Heap) :
-    ¬ BadW (RealW (atElems pb ts) (RealWrite (atElems pb ts) pb ks)) (CSt.init (h.view (atElems pb ts))) body :=
-  callee_sound_multi hc hok (hl ▸ atElems_elemsAt pb ts) (hl ▸ atElems_standing pb ts) h
+/-- Elements apart as places (`Apart`) are apart through `atElems`. -/
+theorem atElems_apart {pb es ts} (hap : Apart es ts) (hl : es.length = ts.length) :
+    ElemsApart (atElems pb ts) pb (es.map (·.1)) := by
+  intro i j k r1 r2 hij hk hm hb hu
+  simp only [List.getElem?_map, Option.map_eq_some_iff] at hk; obtain ⟨e, he, rfl⟩ := hk
+  have hi : i < ts.length := hl ▸ (List.getElem?_eq_some_iff.1 he).1
+  have hti : ts[i]? = some ts[i] := List.getElem?_eq_getElem hi
+  cases htj : ts[j]? with
+  | none =>
+    simp only [atElems, ↓reduceIte, hti, htj] at hu
+    exact absurd (underBuf_cons_cancel hu).1 (by decide)
+  | some u =>
+    simp only [atElems, ↓reduceIte, hti, htj] at hb hu
+    have hp := underBuf_prefix (underBuf_cons_cancel hu).2
+    exact hap i j e _ u hij he hm hti htj hb
+      (List.prefix_or_prefix_of_prefix ((List.prefix_append _ r1).trans hp) (List.prefix_append _ r2))
+
+/-- (e) for `atElems`: a function given a value whose elements point to any places `ts`, each inside its
+own loans, never uses a dangling borrow if the value passes the overlap rule and the body is accepted. -/
+theorem callee_sound_atElems {cap body pb ts es} (hc : check cap body = true) (hok : multiOk es = true)
+    (hcv : Covers cap es ts) (h : Heap) :
+    ¬ BadW (RealW (atElems pb ts) (RealWrite (atElems pb ts) pb (es.map (·.1))))
+      (CSt.init (h.view (atElems pb ts))) body := by
+  have hl : (es.map (·.1)).length = ts.length := by simp [hcv.length_eq]
+  exact callee_sound_multi hc (atElems_apart (multiOk_apart hok hcv) hcv.length_eq) (hl ▸ atElems_elemsAt pb ts)
+    (hl ▸ atElems_standing pb ts) h
 
 end SafeCxx

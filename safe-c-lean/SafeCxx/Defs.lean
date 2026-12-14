@@ -137,6 +137,21 @@ def Ins.ex? : Ins → Option Ex
   | .bor _ e | .modify e => some e
   | _ => none
 
+/-! ## Call exclusivity (rule 5) -/
+
+/-- An argument: whether it can mutate (non-const reference, writable view, object of a non-const
+method), and its loans. -/
+structure Arg where
+  mutable : Bool
+  loans : List Loan
+
+def noOv (a b : Arg) : Bool := a.loans.all fun l => b.loans.all fun m => !mayOv l m
+def compat (a b : Arg) : Bool := (!a.mutable || noOv a b) && (!b.mutable || noOv b a)
+
+def callOk : List Arg → Bool
+  | [] => true
+  | a :: as => as.all (compat a) && callOk as
+
 /-! ## The checker -/
 
 def upd {α} (g : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else g y
@@ -158,52 +173,38 @@ def evalA (cap : Nat) (st : St) : Ex → Option (List Loan)
 def kill (st : St) (p : Loan → Bool) : St :=
   { st with bor := fun r => (st.bor r).map fun x => (x.1, x.2 && !p x.1) }
 
-/-- One step, with the invalidation predicate `fl` as a parameter so `Holes` can run other readings of rule 4. -/
-def stepA (cap : Nat) (fl : Loan → Loan → Bool) (st : St) : Ins → Option St
+/-- The overlap rule, checked as a value holding several borrows is built. Each element is an argument of
+rule 5, with its loans, that can write if a write through it may move memory. So an element that can move
+memory may not overlap (rule 3) any other element, whatever that one's kind, and two elements neither of
+which can move memory are not compared. One borrow put in twice (`vector<span<Node>>(2, s)`) overlaps
+itself. A function given the value treats its elements as distinct elements of one container; this is
+what makes that right where it matters: no write through one element moves the place of another. -/
+def multiOk (es : List (ElemKind × List Loan)) : Bool := callOk (es.map fun e => ⟨e.1.moves, e.2⟩)
+
+/-- One step, with the invalidation predicate `fl` and the overlap rule `mo` as parameters so `Holes` can
+run other readings of rule 4, and the checker without the overlap rule. -/
+def stepA (cap : Nat) (fl : Loan → Loan → Bool) (mo : List (ElemKind × List Loan) → Bool) (st : St) :
+    Ins → Option St
   | .bor r e => (evalA cap st e).map fun ls =>
       { st with bor := upd st.bor r (ls.map fun L => (L, !st.dead L.base)) }
   | .modify e => (evalA cap st e).map fun ls => kill st fun Q => ls.any fun P => fl Q P
   | .endScope b => some { kill st (·.base == b) with dead := updB st.dead b true }
   | .use r => if (st.bor r).all (·.2) then some st else none
-  | .multi r es => if es.all (fun e => (st.bor e.1).all (·.2)) then
+  | .multi r es =>
+    if es.all (fun e => (st.bor e.1).all (·.2)) && mo (es.map fun e => (e.2, (st.bor e.1).map (·.1))) then
       some { st with bor := upd st.bor r (es.flatMap fun e => st.bor e.1) } else none
 
-def runA (cap : Nat) (fl : Loan → Loan → Bool) : St → List Ins → Bool
+def runA (cap : Nat) (fl : Loan → Loan → Bool) (mo : List (ElemKind × List Loan) → Bool) :
+    St → List Ins → Bool
   | _, [] => true
-  | st, i :: is => match stepA cap fl st i with
-    | some st' => runA cap fl st' is
+  | st, i :: is => match stepA cap fl mo st i with
+    | some st' => runA cap fl mo st' is
     | none => false
 
-/-- The overlap rule: a value holding several borrows is rejected if a write through one of its elements
-may move memory. Two elements may point to overlapping places (one at or inside the other), and a
-function given the value cannot see that, so it would treat them as distinct elements of one container.
-With at most one element, or no element that can move memory, nothing can be freed under another element.
-It reads only the kinds of the elements, as the compiler's rule reads only the element type. -/
-def multiOk (ks : List ElemKind) : Bool := decide (ks.length ≤ 1) || ks.all fun k => !k.moves
-
-def Ins.ruleOk : Ins → Bool
-  | .multi _ es => multiOk (es.map (·.2))
-  | _ => true
-
 /-- The checker without the overlap rule: rules 2 to 6 on the straight-line run. -/
-def checkFlow (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) St.init is
-def check (cap : Nat) (is : List Ins) : Bool := checkFlow cap is && is.all Ins.ruleOk
-def checkStated (cap : Nat) (is : List Ins) : Bool := runA cap (flagStated cap) St.init is
-
-/-! ## Call exclusivity (rule 5) -/
-
-/-- An argument: whether it can mutate (non-const reference, writable view, object of a non-const
-method), and its loans. -/
-structure Arg where
-  mutable : Bool
-  loans : List Loan
-
-def noOv (a b : Arg) : Bool := a.loans.all fun l => b.loans.all fun m => !mayOv l m
-def compat (a b : Arg) : Bool := (!a.mutable || noOv a b) && (!b.mutable || noOv b a)
-
-def callOk : List Arg → Bool
-  | [] => true
-  | a :: as => as.all (compat a) && callOk as
+def checkFlow (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) (fun _ => true) St.init is
+def check (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) multiOk St.init is
+def checkStated (cap : Nat) (is : List Ins) : Bool := runA cap (flagStated cap) multiOk St.init is
 
 /-! ### Iterator ranges
 
