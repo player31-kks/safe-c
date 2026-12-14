@@ -13,6 +13,7 @@ the proofs assume about the library.
 |---|---|
 | `Defs.lean` | Paths and loans, the checker (rules 1 to 6), and the abstract heap and concrete runs it is judged by |
 | `Sound.lean` | The soundness theorems |
+| `Compose.lean` | Programs of functions and calls, the checker at a call, runs of a whole program, and `program_sound` |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
 ## What is modeled
@@ -51,6 +52,58 @@ the proofs assume about the library.
   value is handed to, which sees the places reached through its parameter as distinct elements of one
   container. That function is modeled by `σ`, the map from the places it names to the places at run time:
   element `k` of the parameter is the place the value's `k`-th borrow points to.
+
+## Calls
+
+`Compose.lean` runs whole programs. A program is a set of functions, each a parameter list and a body; a
+body is the instructions above plus `call f args`. A parameter is a reference with a kind (`T&` or
+`const T&`, and whether `T` may own memory) or a value holding several borrows with a kind per element.
+An argument is a borrow expression, or one per element.
+
+- **The checker at a call** (`stepP`): every argument's borrows are valid; rule 5 on the argument loans
+  (an argument can write if its parameter's kind can); the overlap rule on each value holding several
+  borrows; then the call is a `modify` through every argument that can write, so rule 4 ends the borrows
+  those writes may free. A function is checked on its own (`checkP`), knowing of its callees only their
+  parameter kinds.
+- **Runs** (`PRun`, `PBad`). The program has one heap. Each function runs in a frame: `σ` gives the
+  heap place of each place the function names, `kd` its kind. A function at call depth `d` keeps its own
+  storage under a `fld d` step, so frames never share storage. A call binds each parameter to a place
+  its argument may point to (one per element for a value holding several borrows) and runs the callee's
+  body from no borrows on the same heap; calls nest to any depth, recursion included. A run is bad if it
+  uses a dangling borrow (or a dangling argument) in any frame.
+
+```lean
+theorem program_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) (f : Nat) (G : Heap) :
+    ¬ PBad P Fr.entry (CSt.init G) (P f).body
+```
+
+The proof: every frame of a run is right (`FrOk`): each write it may make moves, among its places, only
+what a write at the place it named may move. The entry frame is right. At a call the checker accepts,
+the callee's frame is right (`call_bridge`): two parameters reached through different arguments do not
+overlap when either can write (rule 5), places reached through one element are below that element's
+place, and two elements of one value overlap only where nothing moves (the overlap rule). This is
+`Faithful` (`call_faithful`), so the straight-line proof (`step_pres`) runs in every frame. What a call
+does to the caller is a sequence of writes below the places of arguments that can write, or in callee
+storage, which the caller cannot reach (`eff_lift`, `prun_eff`); rule 4 at the call ends every borrow such
+a write may free (`call_rel`). The proof is by induction on the bad run, so on call depth.
+
+`Standing`, the hypothesis of `callee_sound_multi`, is stronger than what holds at a call: two `const T&`
+arguments may be one place, and rule 5 allows it. The bridge proves what is needed instead: apartness
+between a place a write may go to and every other place.
+
+`program_sound` rests on these assumptions, beyond the library assumption below:
+
+- **Kinds are right.** A write goes only where the place's kind allows it (the compiler's const check),
+  and a write where the kind owns nothing moves nothing (`FW`). A call binds a parameter only to a place
+  whose kind it fits: a `T&` to a non-const place, a parameter that owns nothing to a place that owns
+  nothing (`Typed`). How the compiler derives kinds from C++ types is not modeled.
+- **A callee is a checked function.** Every function body passes `checkP`. Library functions are not
+  bodies here; they are the `modify` and `bor` steps of the straight-line model.
+- **The iterator-range exemption is not used.** The checker at a call applies rule 5 to every pair of
+  arguments (`callOk`, not `callOkR`), so `program_sound` says nothing about a call that relies on the
+  exemption. Two iterators of one range may point to the same element, so the callee's picture is not
+  `Faithful` there; the compiler instead gives each iterator the loans of the others and checks at the
+  call that the two ends have the same loan path. A proof would need a relation that allows that aliasing.
 
 ## The library assumption
 
@@ -105,6 +158,9 @@ For a function given a value holding several borrows, the proofs also assume:
 | `callee_sound` | (e) If every real write, seen through `σ`, is a write at the place the function named (`Faithful`), no run of its accepted body is bad on the real heap. |
 | `moved_reflects`, `multi_faithful` | (e) Under the overlap rule, `ElemsAt` and `Standing`, `σ` is `Faithful`. |
 | `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value that passes the overlap rule never uses a dangling borrow; for `atElems`, with no other hypothesis. |
+| `call_bridge`, `call_faithful` | (f) At a call the caller's checker accepts, the callee's frame is right (`FrOk`): its parameters are as apart as it assumes, and every write it may make is `Faithful`. |
+| `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
+| `program_sound` | (f) If every function body passes the checker, no run of the program, at any call depth, uses a dangling borrow. |
 
 `Holes.lean` checks, with the checker as written: `int& r = v[0]; v.push_back(1); r` (rejected);
 `f(v, v[0])` (rejected); `s.v[0]` then `s.v.push_back` (rejected) and `s.w.push_back` (accepted); `vv[0][0]`
@@ -120,6 +176,9 @@ one element, `span<const Node>` and `span<int>` are accepted. The body of `visit
 (`visit_accepted`) and its run on those places reads freed memory (`visit_bad`, `noRule_unsound`); the
 function's picture of its places is what fails (`baxter_not_faithful`). With `span<int>` or
 `span<const Node>` elements on the same places no run is bad (`visit_ints_safe`, `visit_const_safe`).
+Calls: `int& r = v[0]; push(v); r;` with `push` writing through its parameter is rejected
+(`call_ends_elem`) and has a bad run (`callerBody_bad`, so `program_sound` is not vacuous); `push(w)` is
+accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is rejected (`call_overlap`).
 
 ## Where the rules had to be read one way
 
@@ -161,8 +220,11 @@ function's picture of its places is what fails (`baxter_not_faithful`). With `sp
 - `__unsafe` blocks and signatures.
 - Lambdas and captures, coroutines, and borrows stored in objects or globals.
 - Templates: the model is of one instantiated function.
-- Function calls as a whole: a callee is not run. Rule 5 is checked on argument loans and its consequence
-  proved for one write; what a callee returns is rule 2's `**` (somewhere inside the argument).
+- Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
+  in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
+  frame) is not modeled; the iterator-range exemption of rule 5; calls into the library, which are
+  `modify` and `bor` steps under the library assumption, not runs of library code; function pointers and
+  virtual calls (a call names its callee).
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
 - Control flow: the checker runs straight-line code. Branches, loops and the join of loan sets are not

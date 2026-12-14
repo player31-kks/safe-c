@@ -1,6 +1,6 @@
 -- Safe C++ borrow rules: known bug patterns are rejected, their safe neighbours accepted, and the readings
 -- of rules 2, 3 and 4 that are unsound, each with a run that reads freed memory or an overlap it misses.
-import SafeCxx.Sound
+import SafeCxx.Compose
 namespace SafeCxx
 
 open Ins
@@ -300,5 +300,36 @@ theorem visit_ints_safe (h : Heap) :
 theorem visit_const_safe (h : Heap) :
     ¬ BadW (RealW σB (RealWrite σB pv [ck, ck])) (CSt.init (h.view σB)) visitBody :=
   callee_sound_atElems visit_accepted (by decide) rfl h
+
+/-! ## Calls
+
+`void push(std::vector<int>& p) { p.push_back(1); }` is function 1. The caller takes `int& r = v[0];`,
+calls `push(v)` and then uses `r`. -/
+
+def pushFn : Fn := ⟨[.ref ElemKind.top], [.ins (modify (pl (.param 0)))]⟩
+def callerBody (arg : Base) : List PIns := [.ins (bor 0 (pl v [.own])), .call 1 [.ref (pl arg)], .ins (use 0)]
+def progPush : Prog := fun f => if f = 1 then pushFn else ⟨[], callerBody v⟩
+
+/-- The call writes through its argument, so it ends `r`: rejected. With `push(w)` it is accepted, and so is
+`push` itself. -/
+theorem call_ends_elem : checkP cap progPush (callerBody v) = false := by decide +kernel
+theorem call_other_ok : checkP cap progPush (callerBody w) = true := by decide +kernel
+theorem push_ok : checkP cap progPush pushFn.body = true := by decide +kernel
+
+/-- Rule 5 at a call: `swap(v, v[0])` with a writable first parameter is rejected. -/
+def progSwap : Prog := fun f => if f = 1 then ⟨[.ref ElemKind.top, .ref ⟨false, true⟩], []⟩ else ⟨[], []⟩
+theorem call_overlap : checkP cap progSwap [.call 1 [.ref (pl v), .ref (pl v [.own])]] = false := by decide +kernel
+theorem call_apart : checkP cap progSwap [.call 1 [.ref (pl v), .ref (pl w [.own])]] = true := by decide +kernel
+
+/-- The rejected caller has a bad run: `push` moves `v[0]` and `r` reads it. So `program_sound` is not
+vacuous, and what rejects this caller is the call's own step in the checker. -/
+theorem callerBody_bad : PBad progPush Fr.entry (CSt.init h0) (callerBody v) := by
+  refine .ins (.bor (cs := [(v, [.elem 0])]) (.place (.own 0 .nil))) ?_
+  refine .call (bs := [.ref (v, [])]) (G1 := bump v [.fld 0, .elem 0])
+    (.cons (.ref (cs := [(v, [])]) (.place .nil) (List.mem_singleton.2 rfl)) .nil)
+    (fun _ _ _ _ => ⟨fun _ => rfl, fun h => by cases h⟩) ?_ ?_
+  · refine .ins (.modify (cs := [(.param 0, [])]) (b := .param 0) (p := []) (.place .nil)
+      (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [], rfl⟩, fun h => by cases h⟩) .nil
+  · exact .use (x := (v, [.elem 0], 0)) (List.mem_singleton.2 rfl) (Or.inr (bump_moved v [.fld 0, .elem 0]))
 
 end SafeCxx
