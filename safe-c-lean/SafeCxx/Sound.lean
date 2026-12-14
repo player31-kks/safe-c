@@ -1,5 +1,6 @@
 -- Safe C++ borrow rules: invalidation is complete (a), exclusivity gives disjoint memory (b), the depth
--- cap keeps both (c), and a checked program never uses a dangling borrow, out of scope or freed (d).
+-- cap keeps both (c), a checked program never uses a dangling borrow, out of scope or freed (d), and with the
+-- overlap rule neither does a function given a value holding several borrows (e).
 import SafeCxx.Defs
 namespace SafeCxx
 
@@ -361,6 +362,19 @@ theorem All2.mem_right {α β} {R : α → β → Prop} {l1 l2 y} (h : All2 R l1
     · exact ⟨_, List.mem_cons_self .., r⟩
     · obtain ⟨x, hx, rx⟩ := ih hy; exact ⟨x, List.mem_cons_of_mem _ hx, rx⟩
 
+theorem All2.append {α β} {R : α → β → Prop} {l1 l2 l3 l4} (h1 : All2 R l1 l2) (h2 : All2 R l3 l4) :
+    All2 R (l1 ++ l3) (l2 ++ l4) := by
+  induction h1 with
+  | nil => exact h2
+  | cons r _ ih => exact .cons r ih
+
+theorem All2.flatMap {α β γ} {R : β → γ → Prop} {f : α → List β} {g : α → List γ} :
+    ∀ {l : List α}, (∀ x ∈ l, All2 R (f x) (g x)) → All2 R (l.flatMap f) (l.flatMap g)
+  | [], _ => .nil
+  | x :: l, H => by
+    simp only [List.flatMap_cons]
+    exact (H x (List.mem_cons_self ..)).append (All2.flatMap fun y hy => H y (List.mem_cons_of_mem _ hy))
+
 /-! ## (d) Scope, and the whole checker -/
 
 /-- A held loan and a place it may point to: the place is in the loan, and while the loan is valid the
@@ -432,6 +446,14 @@ theorem step_pres {cap a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag cap
     simp only [stepA] at ha; split at ha
     · cases ha; exact hr
     · cases ha
+  | multi =>
+    simp only [stepA] at ha; split at ha
+    · cases ha
+      refine ⟨hr.alive, fun r' => ?_⟩
+      simp only [upd]; split
+      · exact All2.flatMap fun e _ => hr.bor e.1
+      · exact hr.bor r'
+    · cases ha
 
 theorem run_cons {cap fl a i is} (h : runA cap fl a (i :: is) = true) :
     ∃ a', stepA cap fl a i = some a' ∧ runA cap fl a' is = true := by
@@ -465,8 +487,11 @@ theorem run_sound {cap} : ∀ {is a s}, Rel cap a s → runA cap (flag cap) a is
 
 /-- (d) and the whole checker: no run of an accepted program uses a borrow whose variable's scope ended or
 whose memory a modification freed. -/
-theorem check_sound {cap is} (h : check cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is :=
+theorem checkFlow_sound {cap is} (h : checkFlow cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is :=
   run_sound ⟨fun _ => rfl, fun _ => .nil⟩ h
+
+theorem check_sound {cap is} (h : check cap is = true) (heap : Heap) : ¬ Bad (CSt.init heap) is := by
+  simp only [check, Bool.and_eq_true] at h; exact checkFlow_sound h.1 heap
 
 /-- (d) directly: ending a scope invalidates every loan on that variable. -/
 theorem endScope_kills {cap fl a a' b} (ha : stepA cap fl a (.endScope b) = some a') :
@@ -486,5 +511,141 @@ theorem bor_dead {cap fl a a' r e} (ha : stepA cap fl a (.bor r e) = some a') :
   simp only [upd, ↓reduceIte, List.mem_map] at hx
   obtain ⟨L, -, rfl⟩ := hx
   simp_all
+
+/-! ## (e) A function given a value holding several borrows -/
+
+/-- Every value holding several borrows in an accepted program passes the overlap rule. -/
+theorem check_multiOk {cap is r es} (h : check cap is = true) (hm : Ins.multi r es ∈ is) :
+    multiOk (es.map (·.2)) = true := by
+  simp only [check, Bool.and_eq_true, List.all_eq_true] at h
+  exact h.2 _ hm
+
+theorem StepW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : ∀ {b p h h'}, W b p h h' → W' b p h h')
+    {s i s'} (h : StepW W s i s') : StepW W' s i s' := by
+  cases h with
+  | bor he => exact .bor he
+  | modify he hm hw => exact .modify he hm (hW hw)
+  | endScope => exact .endScope
+  | use => exact .use
+  | multi => exact .multi
+
+theorem BadW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : ∀ {b p h h'}, W b p h h' → W' b p h h')
+    {s is} (h : BadW W s is) : BadW W' s is := by
+  induction h with
+  | use hx hd => exact .use hx hd
+  | deref hi hx hd => exact .deref hi hx hd
+  | step hs _ ih => exact .step (hs.mono hW) ih
+
+/-- If the function's picture of its places is right (`Faithful`), its checked body never uses a dangling
+borrow at run time. -/
+theorem callee_sound {cap body σ R} (hc : check cap body = true) (hf : Faithful σ R) (h : Heap) :
+    ¬ BadW (RealW σ R) (CSt.init (h.view σ)) body := fun hb =>
+  check_sound hc _ (hb.mono fun ⟨_, _, e1, e2, hw⟩ => e1 ▸ e2 ▸ hf _ _ _ _ hw)
+
+theorem underBuf_prefix {p q : List CEl} (h : UnderBuf p q) : p <+: q := by
+  obtain ⟨m, k, n, rfl⟩ := h; exact ⟨_, rfl⟩
+
+theorem underBuf_cancel {T r1 r2 : List CEl} (h : UnderBuf (T ++ r1) (T ++ r2)) : UnderBuf r1 r2 := by
+  obtain ⟨m, k, n, he⟩ := h
+  rw [List.append_assoc] at he
+  exact ⟨m, k, n, List.append_cancel_left he⟩
+
+theorem underBuf_cons {x : CEl} {r1 r2} (h : UnderBuf r1 r2) : UnderBuf (x :: r1) (x :: r2) := by
+  obtain ⟨m, k, n, rfl⟩ := h; exact ⟨m, k, n, rfl⟩
+
+theorem underBuf_cons_cancel {x y : CEl} {r1 r2} (h : UnderBuf (x :: r1) (y :: r2)) : x = y ∧ UnderBuf r1 r2 := by
+  obtain ⟨m, k, n, he⟩ := h
+  simp only [List.cons_append, List.cons.injEq] at he
+  exact ⟨he.1.symm, m, k, n, he.2⟩
+
+/-- Under the overlap rule, a real write the function makes moves the place of `(b', q)` only where a write
+at `(b, p)` may move `(b', q)`. Two places through one element: steps below the element are steps below
+its place. Through two different elements: the rule leaves at most one element, or no element through
+which a write moves anything. Every other pair: the standing assumption. -/
+theorem moved_reflects {σ pb ks b p b' q h h'} (hok : multiOk ks = true) (he : ElemsAt σ pb ks.length)
+    (hs : Standing σ pb ks.length) (hw : RealWrite σ pb ks b p h h')
+    (hne : h'.addr (σ b' q).1 (σ b' q).2 ≠ h.addr (σ b' q).1 (σ b' q).2) : b' = b ∧ UnderBuf p q := by
+  obtain ⟨hb, hu⟩ := write_moves hw.1 hne
+  by_cases hth : ThruElem pb ks.length b p ∧ ThruElem pb ks.length b' q
+  · obtain ⟨⟨rfl, i, r1, hi, rfl⟩, ⟨rfl, j, r2, hj, rfl⟩⟩ := hth
+    by_cases hij : i = j
+    · subst hij
+      obtain ⟨B, T, hT⟩ := he i hi
+      rw [hT, hT] at hu
+      exact ⟨rfl, underBuf_cons (underBuf_cancel hu)⟩
+    · exfalso
+      simp only [multiOk, Bool.or_eq_true, decide_eq_true_eq, List.all_eq_true] at hok
+      rcases hok with hl | hall
+      · omega
+      · have hei : ks[i]? = some ks[i] := List.getElem?_eq_getElem hi
+        obtain ⟨hm, hn⟩ := hw.2 i r1 _ rfl rfl hei
+        have hmv := hall _ (List.getElem_mem hi)
+        simp only [ElemKind.moves, hm, Bool.true_and, Bool.not_eq_eq_eq_not, Bool.not_true] at hmv
+        exact hne (hn hmv _ _)
+  · exact hs b p b' q hth hb hu
+
+/-- (e) The overlap rule makes the function's picture right: under it, every real write, seen through `σ`,
+is a `Write` at the place the function named. -/
+theorem multi_faithful {σ pb ks} (hok : multiOk ks = true) (he : ElemsAt σ pb ks.length)
+    (hs : Standing σ pb ks.length) : Faithful σ (RealWrite σ pb ks) := by
+  intro b p h h' hw
+  refine ⟨fun b' q hn => ⟨Classical.byContradiction fun hne => ?_, rfl⟩,
+    fun q hn => Classical.byContradiction fun hne => ?_⟩
+  · obtain ⟨rfl, hu⟩ := moved_reflects hok he hs hw hne
+    exact hn ⟨rfl, underBuf_prefix hu⟩
+  · exact hn (moved_reflects hok he hs hw hne).2
+
+/-- (e) A function given a value that passes the overlap rule, whose body the checker accepts, never uses a
+dangling borrow at run time, under the standing assumption. -/
+theorem callee_sound_multi {cap body σ pb ks} (hc : check cap body = true) (hok : multiOk ks = true)
+    (he : ElemsAt σ pb ks.length) (hs : Standing σ pb ks.length) (h : Heap) :
+    ¬ BadW (RealW σ (RealWrite σ pb ks)) (CSt.init (h.view σ)) body :=
+  callee_sound hc (multi_faithful hok he hs) h
+
+theorem atElems_elemsAt (pb ts) : ElemsAt (atElems pb ts) pb ts.length := by
+  intro k hk
+  refine ⟨ts[k].1, .fld 1 :: ts[k].2, fun r => ?_⟩
+  simp [atElems, List.getElem?_eq_getElem hk]
+
+/-- Under `atElems`, a place is the function's own (`fld 0`) or reached through an element (`fld 1`). -/
+theorem atElems_cases (pb ts b c) : (atElems pb ts b c = (b, .fld 0 :: c) ∧ ¬ ThruElem pb ts.length b c) ∨
+    (ThruElem pb ts.length b c ∧ ∃ B T, atElems pb ts b c = (B, .fld 1 :: T)) := by
+  match c with
+  | [] => exact .inl ⟨rfl, fun ⟨_, _, _, _, he⟩ => by simp at he⟩
+  | .fld f :: r => exact .inl ⟨rfl, fun ⟨_, _, _, _, he⟩ => by simp at he⟩
+  | .elem k :: r =>
+    by_cases hb : b = pb
+    · subst hb
+      cases ht : ts[k]? with
+      | none =>
+        refine .inl ⟨by simp [atElems, ht], ?_⟩
+        rintro ⟨-, k', r', hk, he⟩
+        simp only [List.cons.injEq, CEl.elem.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        simp [List.getElem?_eq_getElem hk] at ht
+      | some t =>
+        have hk : k < ts.length := by
+          rcases Nat.lt_or_ge k ts.length with h | h
+          · exact h
+          · simp [List.getElem?_eq_none h] at ht
+        exact .inr ⟨⟨rfl, k, r, hk, rfl⟩, t.1, t.2 ++ r, by simp [atElems, ht]⟩
+    · exact .inl ⟨by simp [atElems, hb], fun h => hb h.1⟩
+
+/-- The standing assumption holds for `atElems`, whatever places `ts` the elements point to. -/
+theorem atElems_standing (pb ts) : Standing (atElems pb ts) pb ts.length := by
+  intro b p b' q hn hb hu
+  rcases atElems_cases pb ts b p with ⟨hp, -⟩ | ⟨hpt, B, T, hp⟩ <;>
+    rcases atElems_cases pb ts b' q with ⟨hq, -⟩ | ⟨hqt, B', T', hq⟩ <;> rw [hp, hq] at hb hu
+  · exact ⟨hb, (underBuf_cons_cancel hu).2⟩
+  · exact absurd (underBuf_cons_cancel hu).1 (by decide)
+  · exact absurd (underBuf_cons_cancel hu).1 (by decide)
+  · exact absurd ⟨hpt, hqt⟩ hn
+
+/-- (e) for `atElems`: a function given a value whose elements point to any places `ts`, if the value
+passes the overlap rule and the body is accepted, never uses a dangling borrow. -/
+theorem callee_sound_atElems {cap body pb ts ks} (hc : check cap body = true) (hok : multiOk ks = true)
+    (hl : ks.length = ts.length) (h : Heap) :
+    ¬ BadW (RealW (atElems pb ts) (RealWrite (atElems pb ts) pb ks)) (CSt.init (h.view (atElems pb ts))) body :=
+  callee_sound_multi hc hok (hl ▸ atElems_elemsAt pb ts) (hl ▸ atElems_standing pb ts) h
 
 end SafeCxx

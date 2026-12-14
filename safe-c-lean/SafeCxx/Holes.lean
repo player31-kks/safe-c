@@ -210,4 +210,95 @@ def callOkAllIters : List RArg → Bool
 theorem allIters_accepts : callOkAllIters [itV 0, itV 1] = true := by decide +kernel
 theorem allIters_not_excl : compat (itV 0).1 (itV 1).1 = false := by decide +kernel
 
+/-! ## A value holding several borrows
+
+`struct Node { std::vector<Node> children; };`
+`std::vector<std::span<Node>> views{std::span(roots), std::span(roots[0].children)};` holds a borrow of
+`roots.*` and one of `roots.*.children.*`: the second points inside an element the first points to.
+`visit(views)` then runs `Node& y = views[1][0]; views[0][0].children.reserve(100); y;`, and the reserve
+frees the buffer `y` is in. This was a hole in the compiler; the overlap rule (`multiOk`) closes it. -/
+
+def roots : Base := .var 7
+def others : Base := .var 8
+def pv : Base := .param 0
+def fC : Nat := 3
+/-- `span<Node>`: writable, and a `Node` owns memory. -/
+def wk : ElemKind := ⟨true, true⟩
+/-- `span<const Node>` -/
+def ck : ElemKind := ⟨false, true⟩
+/-- `span<int>`: writable, but an `int` owns nothing. -/
+def tk : ElemKind := ⟨true, false⟩
+
+def mkViews (k : ElemKind) (second : Ex) : List Ins := [bor 1 (pl roots [.own]), bor 2 second, multi 0 [(1, k), (2, k)]]
+def baxterViews (k : ElemKind) : List Ins := mkViews k (pl roots [.own, .fld fC, .own])
+/-- `Node& y = views[1][0]; views[0][0].children.reserve(100); y;` in the function that made `views`. -/
+def localBody : List Ins := [bor 3 ⟨.held 0, [.thru]⟩, modify ⟨.held 0, [.thru, .fld fC]⟩, use 3]
+
+/-- In one function the union of loans is enough: `y` holds `roots.*.children.*`, which the reserve (at
+`roots.*.children`) invalidates. Rejected even without the overlap rule. -/
+theorem baxter_local : checkFlow cap (baxterViews wk ++ localBody) = false := by decide +kernel
+/-- With the second view into another vector the same code is accepted without the rule. -/
+theorem disjoint_local : checkFlow cap (mkViews wk (pl others [.own]) ++ localBody) = true := by decide +kernel
+
+/-- Building the value is accepted without the overlap rule and rejected with it. -/
+theorem baxter_views_flow : checkFlow cap (baxterViews wk) = true := by decide +kernel
+theorem baxter_views_rule : check cap (baxterViews wk) = false := by decide +kernel
+/-- The fill constructor `vector<span<Node>>(2, s)`: one borrow twice. -/
+theorem fill_rule : check cap [bor 1 (pl roots [.own]), multi 0 [(1, wk), (1, wk)]] = false := by decide +kernel
+/-- Safe neighbours, accepted: `optional<span<Node>>` (one element), `span<const Node>`, `span<int>`. -/
+theorem one_view : check cap [bor 1 (pl roots [.own]), multi 0 [(1, wk)]] = true := by decide +kernel
+theorem const_views : check cap (baxterViews ck) = true := by decide +kernel
+theorem int_views : check cap (baxterViews tk) = true := by decide +kernel
+
+/-- The body of `visit`, checked on its own: `y` is `pv.*`, the reserve is at `pv.*.children`, and rule 4
+keeps `y` (a sibling element). Accepted. -/
+def visitBody : List Ins := [bor 0 (pl pv [.own, .thru]), modify (pl pv [.own, .thru, .fld fC]), use 0]
+theorem visit_accepted : check cap visitBody = true := by decide +kernel
+
+/-- What the two borrows of `views` point to in the caller: `roots[0]` and `roots[0].children[0]`. -/
+def baxterTs : List (Base × List CEl) := [(roots, [.elem 0]), (roots, [.elem 0, .fld fC, .elem 0])]
+def σB : Base → List CEl → Base × List CEl := atElems pv baxterTs
+/-- The real place of element 1 (`views[1][0]`). -/
+def q1 : List CEl := [.fld 1, .elem 0, .fld fC, .elem 0]
+
+/-- The reserve, through element 0: a write at `roots[0].children` that frees `roots[0].children[0]`. -/
+theorem baxter_write (k : ElemKind) (hk : k = wk) :
+    RealWrite σB pv [k, k] pv [.elem 0, .fld fC] h0 (bump roots q1) := by
+  subst hk
+  refine ⟨bump_write (b := roots) (p := [.fld 1, .elem 0, .fld fC]) ⟨[], 0, [], rfl⟩, fun k r e _ hp he => ?_⟩
+  simp only [List.cons.injEq, CEl.elem.injEq] at hp
+  obtain ⟨rfl, rfl⟩ := hp
+  simp only [List.getElem?_cons_zero, Option.some.injEq] at he
+  subst he; exact ⟨rfl, fun h => by cases h⟩
+
+theorem q1_moved : (bump roots q1).addr roots q1 ≠ h0.addr roots q1 := bump_moved roots q1
+
+/-- The run of `visit` on the caller's places: `y` reads freed memory. -/
+theorem visit_bad : BadW (RealW σB (RealWrite σB pv [wk, wk])) (CSt.init (h0.view σB)) visitBody := by
+  refine .step (.bor (cs := [(pv, [.elem 1])]) (.place (.own 1 (.thru (c0 := []) 1 .nil)))) ?_
+  refine .step (.modify (cs := [(pv, [.elem 0, .fld fC])]) (b := pv) (p := [.elem 0, .fld fC])
+    (.place (.own 0 (.thru (c0 := []) 0 (.fld .nil)))) (List.mem_singleton.2 rfl)
+    ⟨h0, bump roots q1, rfl, rfl, baxter_write wk rfl⟩) ?_
+  exact .use (x := (pv, [.elem 1], 0)) (List.mem_singleton.2 rfl) (Or.inr q1_moved)
+
+/-- What fails is the function's picture of its places: the reserve, a write at `pv.elem 0.children`,
+moves element 1, which is not below it. -/
+theorem baxter_not_faithful : ¬ Faithful σB (RealWrite σB pv [wk, wk]) := fun hf =>
+  q1_moved ((hf _ _ _ _ (baxter_write wk rfl)).inline [.elem 1] fun ⟨_, _, _, he⟩ => by simp at he)
+
+/-- The unsound reading in full: without the overlap rule the value is built, `visit` is accepted, and the
+run is bad. With the rule the value is rejected (`baxter_views_rule`). -/
+theorem noRule_unsound : checkFlow cap (baxterViews wk) = true ∧ check cap visitBody = true ∧
+    BadW (RealW σB (RealWrite σB pv [wk, wk])) (CSt.init (h0.view σB)) visitBody :=
+  ⟨baxter_views_flow, visit_accepted, visit_bad⟩
+
+/-- The same places with `span<int>` or `span<const Node>` elements: the value passes the rule, and no run
+of `visit` is bad (the reserve does not apply to an `int`; through a const view no write happens). -/
+theorem visit_ints_safe (h : Heap) :
+    ¬ BadW (RealW σB (RealWrite σB pv [tk, tk])) (CSt.init (h.view σB)) visitBody :=
+  callee_sound_atElems visit_accepted (by decide) rfl h
+theorem visit_const_safe (h : Heap) :
+    ¬ BadW (RealW σB (RealWrite σB pv [ck, ck])) (CSt.init (h.view σB)) visitBody :=
+  callee_sound_atElems visit_accepted (by decide) rfl h
+
 end SafeCxx

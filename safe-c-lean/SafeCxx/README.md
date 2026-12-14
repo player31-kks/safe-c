@@ -35,16 +35,32 @@ the proofs assume about the library.
 - **The heap.** A place is a base and a list of concrete steps: a field (the sub-object is inline) or
   `elem k`, element `k` of a container. A modifying operation at place `p` may change anything at or inside
   `p`, but moves (frees) only what is below an element step under `p`.
-- **Runs.** A program is a list of `bor r e`, `modify e`, `endScope b` and `use r`. A borrow remembers, for
-  each loan, a place it may point to and that place's address at the time. A run is bad if it uses a borrow
-  (directly, or through it in an expression) whose variable's scope ended or whose memory moved.
+- **Runs.** A program is a list of `bor r e`, `modify e`, `endScope b`, `use r` and `multi r es`. A borrow
+  remembers, for each loan, a place it may point to and that place's address at the time. A run is bad if
+  it uses a borrow (directly, or through it in an expression) whose variable's scope ended or whose memory
+  moved.
+- **Values holding several borrows.** `multi r es` makes `r` a container of views
+  (`vector<span<Node>> views{a, b}`), one element per borrow in `es`, each with a kind: whether a write can
+  go through it (non-const) and whether what it points to may own memory (a write there may move or free
+  something below it). As in the compiler, `r` holds the loans of all its elements, and access through it
+  (`views[i][j]`, `⟨.held r, os⟩`) gives a borrow with all of them; a `modify` through it writes at the
+  place of one element.
+- **The overlap rule.** A value holding two or more borrows is rejected if a write through one of its
+  elements may move memory (`multiOk`). `check` is rules 2 to 6 (`checkFlow`) plus this rule. In one
+  function the union of loans already catches an overlap (`baxter_local`); the rule is for the function the
+  value is handed to, which sees the places reached through its parameter as distinct elements of one
+  container. That function is modeled by `σ`, the map from the places it names to the places at run time:
+  element `k` of the parameter is the place the value's `k`-th borrow points to.
 
 ## The library assumption
 
 The proofs assume, and the heap encodes, that:
 
 - each element of a library container or view sits in the container's storage, one `elem k` step below it;
-- elements are distinct places (`elem k` for different `k`);
+- elements are distinct places (`elem k` for different `k`). This holds of a container's own storage, not of
+  the places reached through a container of views: two of its views may point to the same place or one
+  inside the other. The overlap rule is what makes a function given such a value right to treat those
+  places as distinct elements;
 - only an operation on the container itself, or on something that owns it, can move or free its elements;
   an operation on an element moves only what is below that element (no element reaches back to its
   container);
@@ -55,6 +71,21 @@ The proofs assume, and the heap encodes, that:
   a body that only returns a member of `*this` or a standard accessor (`v.begin()`) called on one (a
   copy-on-write `begin()` that detaches stays a `modify`); calls in the loop body are unaffected;
 - different bases never share storage.
+
+For a function given a value holding several borrows, the proofs also assume:
+
+- **Standing** (`Standing`, a hypothesis of `callee_sound_multi`): every pair of places that are not both
+  reached through the value's elements is as apart at run time as the function takes it to be: the
+  function's own places, its other parameters, and the places reached through the value do not own each
+  other. This is "different bases never share storage" said through `σ`. It holds for `atElems`, the `σ`
+  that keeps the function's storage apart from the caller's (`atElems_standing`), whatever places the
+  elements point to, so `callee_sound_atElems` needs only the overlap rule.
+- **Kinds are right.** A write never goes through an element that is not writable (the compiler's const
+  check), and a write through an element whose target owns nothing (trivially destructible) moves nothing
+  (`RealWrite`).
+- **One place per element.** Element `k` of the parameter stands for one place, the one the value's `k`-th
+  borrow points to (`ElemsAt`); steps below it are steps below that place. A span element's other elements
+  (`views[0][1]`) are not modeled as separate places.
 
 ## Theorems
 
@@ -68,8 +99,12 @@ The proofs assume, and the heap encodes, that:
 | `callOkR_sound`, `calleeLoans_range` | (b) With iterator ranges: every pair is exclusive unless both are of one range, and inside the callee each iterator holds the loans of its whole range. |
 | `ops_sound` | Rule 2: the loan built for an expression covers every place the expression may evaluate to (with the cap). |
 | `conc_sibling` | Changing which element the last step goes to stays inside the same path: why access through a view can add nothing. |
-| `check_sound` | (d) and the whole checker: no run of an accepted program uses a borrow out of scope or after its memory was freed. |
+| `check_sound`, `checkFlow_sound` | (d) and the whole checker: no run of an accepted program uses a borrow out of scope or after its memory was freed. Runs include `multi`; this needs only rules 2 to 6. |
 | `endScope_kills`, `bor_dead` | (d) Ending a variable's scope invalidates every loan on it; a borrow of a variable already out of scope is invalid from the start. |
+| `check_multiOk` | Every value holding several borrows in an accepted program passes the overlap rule. |
+| `callee_sound` | (e) If every real write, seen through `σ`, is a write at the place the function named (`Faithful`), no run of its accepted body is bad on the real heap. |
+| `moved_reflects`, `multi_faithful` | (e) Under the overlap rule, `ElemsAt` and `Standing`, `σ` is `Faithful`. |
+| `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value that passes the overlap rule never uses a dangling borrow; for `atElems`, with no other hypothesis. |
 
 `Holes.lean` checks, with the checker as written: `int& r = v[0]; v.push_back(1); r` (rejected);
 `f(v, v[0])` (rejected); `s.v[0]` then `s.v.push_back` (rejected) and `s.w.push_back` (accepted); `vv[0][0]`
@@ -78,7 +113,13 @@ view of `v` then `v.push_back` (rejected); `auto& a = vv[1]; vv[0].push_back(x);
 (accepted); a path past the cap; and use after a scope end or a throw. `vecFirst_bad` and `overDeep_bad`
 build actual bad runs, so `check_sound` does not hold vacuously. Iterator ranges: two writable iterators into
 `v` of different ranges are rejected, of one range accepted; exempting every pair of iterators accepts a
-call whose arguments are not exclusive (`allIters_accepts`).
+call whose arguments are not exclusive (`allIters_accepts`). Values holding several borrows:
+`vector<span<Node>>` with views of `roots` and `roots[0].children` is accepted without the overlap rule
+(`baxter_views_flow`) and rejected with it (`baxter_views_rule`), as is the fill constructor (`fill_rule`);
+one element, `span<const Node>` and `span<int>` are accepted. The body of `visit` is accepted
+(`visit_accepted`) and its run on those places reads freed memory (`visit_bad`, `noRule_unsound`); the
+function's picture of its places is what fails (`baxter_not_faithful`). With `span<int>` or
+`span<const Node>` elements on the same places no run is bad (`visit_ints_safe`, `visit_const_safe`).
 
 ## Where the rules had to be read one way
 
@@ -130,3 +171,10 @@ call whose arguments are not exclusive (`allIters_accepts`).
   temporary is a base whose `endScope` the program must place.
 - Reassigning a reference or a view (rebinding) beyond replacing a borrow's loans with `bor`.
 - Threads, and anything Safe C proves separately (ownership, tagged unions, leaks).
+- Of the overlap rule: how the compiler decides an element's kind from its type (non-const, not trivially
+  destructible, reached through a reference, pointer, iterator, span, std holder, base or field of a
+  checked view class); the model takes the kind as given. That `optional`, `unique_ptr` and `shared_ptr`
+  hold one view at most is the one-element case. A library that hands two elements of one value to a
+  callback (`std::ranges::is_sorted`) gives the callback two parameters rather than one parameter with two
+  elements; the argument is the same, but only the one-parameter form is modeled. The rule is checked on
+  values formed by `multi`; parameter and return types are covered only as the value a caller formed.
