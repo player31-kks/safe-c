@@ -41,21 +41,22 @@ def Par.mutable : Par → Bool
   | .ref k => k.mutable
   | .many ks => ks.any (·.mutable)
 
-def Par.ok : Par → Bool
-  | .ref _ => true
-  | .many ks => multiOk ks
-
-def evalAll (cap : Nat) (st : St) : List Ex → Option (List Loan)
-  | [] => some []
-  | e :: es => match evalA cap st e, evalAll cap st es with
-    | some l, some ls => some (l ++ ls)
+/-- Each element of a value holding several borrows, with its kind and its loans, if every element's
+borrows are valid and there is one element per kind. -/
+def evalElems (cap : Nat) (st : St) : List Ex → List ElemKind → Option (List (ElemKind × List Loan))
+  | [], [] => some []
+  | e :: es, k :: ks => match evalA cap st e, evalElems cap st es ks with
+    | some l, some ls => some ((k, l) :: ls)
     | _, _ => none
+  | _, _ => none
 
-/-- An argument's loans, if its borrows are valid and its shape matches the parameter. -/
+/-- An argument's loans, if its borrows are valid and its shape matches the parameter. A value holding
+several borrows is built here, element by element, and must pass the overlap rule on its elements' loans. -/
 def evalArg (cap : Nat) (st : St) : CArg → Par → Option Arg
   | .ref e, .ref k => (evalA cap st e).map fun ls => ⟨k.mutable, ls⟩
-  | .many es, .many ks =>
-    if es.length = ks.length then (evalAll cap st es).map fun ls => ⟨ks.any (·.mutable), ls⟩ else none
+  | .many es, .many ks => match evalElems cap st es ks with
+    | some ls => if multiOk ls then some ⟨ls.any (·.1.mutable), ls.flatMap (·.2)⟩ else none
+    | none => none
   | _, _ => none
 
 def evalArgs (cap : Nat) (st : St) : List CArg → List Par → Option (List Arg)
@@ -69,9 +70,9 @@ def callKill (cap : Nat) (as : List Arg) (Q : Loan) : Bool :=
   as.any fun a => a.mutable && a.loans.any fun P => flag cap Q P
 
 def stepP (cap : Nat) (P : Prog) (st : St) : PIns → Option St
-  | .ins i => if i.ruleOk then stepA cap (flag cap) st i else none
+  | .ins i => stepA cap (flag cap) multiOk st i
   | .call f args => match evalArgs cap st args (P f).params with
-    | some as => if callOk as && (P f).params.all Par.ok then some (kill st (callKill cap as)) else none
+    | some as => if callOk as then some (kill st (callKill cap as)) else none
     | none => none
 
 def runP (cap : Nat) (P : Prog) : St → List PIns → Bool
@@ -309,20 +310,31 @@ theorem binds_get {cap a s} : ∀ {args ps bs as}, Binds s args ps bs → evalAr
     | zero => simp only [List.getElem?_cons_zero, Option.some.injEq] at h ⊢; subst h; exact ⟨_, _, A, rfl, rfl, h1, hb⟩
     | succ i => simpa using binds_get hbs h2 (by simpa using h)
 
-theorem evalAll_sound {cap a F s} (hr : Rel cap a (vw F s)) : ∀ {es ts ls},
-    All2 (fun e t => ∃ cs, EvC s e cs ∧ t ∈ cs) es ts → evalAll cap a es = some ls →
-    ∀ t ∈ ts, ∃ L ∈ ls, L.base = t.1 ∧ ConcC cap L.els t.2
-  | _, _, _, .nil, _, _, ht => by simp at ht
-  | e :: es, t0 :: ts, ls, .cons ⟨cs, hev, hm⟩ hall, he, t, ht => by
-    simp only [evalAll] at he; split at he
+/-- The places a value's elements are bound to are inside the elements' loans (`Covers`), as `multiOk_apart`
+needs. -/
+theorem evalElems_sound {cap a F s} (hr : Rel cap a (vw F s)) : ∀ {es ks ts ls},
+    All2 (fun e t => ∃ cs, EvC s e cs ∧ t ∈ cs) es ts → evalElems cap a es ks = some ls →
+    Covers cap ls ts ∧ ls.map (·.1) = ks
+  | [], [], [], ls, .nil, he => by simp only [evalElems, Option.some.injEq] at he; subst he; exact ⟨.nil, rfl⟩
+  | [], _ :: _, _, _, .nil, he => by simp [evalElems] at he
+  | _ :: _, [], _, _, _, he => by simp [evalElems] at he
+  | e :: es, k :: ks, t :: ts, ls, .cons ⟨cs, hev, hm⟩ hall, he => by
+    simp only [evalElems] at he; split at he
     · rename_i l ls' h1 h2
       simp only [Option.some.injEq] at he; subst he
-      rcases List.mem_cons.1 ht with rfl | ht
-      · obtain ⟨L, hL, hb, hc⟩ := (evalA_sound hr h1 (evC_vw hev)).mem_right hm
-        exact ⟨L, List.mem_append_left _ hL, hb.symm, hc⟩
-      · obtain ⟨L, hL, hb⟩ := evalAll_sound hr hall h2 t ht
-        exact ⟨L, List.mem_append_right _ hL, hb⟩
+      obtain ⟨L, hL, hb, hc⟩ := (evalA_sound hr h1 (evC_vw hev)).mem_right hm
+      obtain ⟨hcv, hk⟩ := evalElems_sound hr hall h2
+      exact ⟨.cons ⟨L, hL, hb.symm, hc⟩ hcv, by simp [hk]⟩
     · cases he
+
+theorem evalArg_many {cap a es ks A} (h : evalArg cap a (.many es) (.many ks) = some A) :
+    ∃ ls, evalElems cap a es ks = some ls ∧ multiOk ls = true ∧
+      A = ⟨ls.any (·.1.mutable), ls.flatMap (·.2)⟩ := by
+  simp only [evalArg] at h; split at h
+  · rename_i ls hls; split at h
+    · cases h; exact ⟨ls, hls, ‹_›, rfl⟩
+    · cases h
+  · cases h
 
 /-- The place a callee reaches through an argument is below a place one of the argument's loans holds, and
 a write there is allowed only through an argument that can write. -/
@@ -338,20 +350,17 @@ theorem bindArg_loan {cap a F s x p bnd A c t} (hr : Rel cap a (vw F s)) (he : e
     obtain ⟨L, hL, hb, hc⟩ := (evalA_sound hr hls (evC_vw hev)).mem_right hm
     exact ⟨fun h => h, L, hL, t0.2, c, hb.symm, hc, rfl⟩
   | @many es ts ks hall hlen =>
-    simp only [evalArg] at he; split at he
-    · simp only [Option.map_eq_some_iff] at he
-      obtain ⟨ls, hls, rfl⟩ := he
-      match c, ht with
-      | .elem k :: r, ht =>
-        simp only [Bnd.at, Option.map_eq_some_iff] at ht
-        obtain ⟨u, hu, rfl⟩ := ht
-        have hk : k < ts.length := (List.getElem?_eq_some_iff.1 hu).1
-        obtain ⟨L, hL, hb, hc⟩ := evalAll_sound hr hall hls u (List.mem_of_getElem? hu)
-        refine ⟨fun hm => ?_, L, hL, u.2, r, hb, hc, rfl⟩
-        have hk' : k < ks.length := hlen ▸ hk
-        simp only [Par.kindAt, List.getElem?_eq_getElem hk', Option.getD_some] at hm
-        exact List.any_eq_true.2 ⟨_, List.getElem_mem hk', hm⟩
-    · cases he
+    obtain ⟨ls, hls, -, rfl⟩ := evalArg_many he
+    obtain ⟨hcv, hks⟩ := evalElems_sound hr hall hls
+    match c, ht with
+    | .elem k :: r, ht =>
+      simp only [Bnd.at, Option.map_eq_some_iff] at ht
+      obtain ⟨u, hu, rfl⟩ := ht
+      obtain ⟨e, he', L, hL, hb, hc⟩ := hcv.get_right hu
+      refine ⟨fun hm => ?_, L, List.mem_flatMap.2 ⟨e, List.mem_of_getElem? he', hL⟩, u.2, r, hb, hc, rfl⟩
+      subst hks
+      simp only [Par.kindAt, List.getElem?_map, he', Option.map_some, Option.getD_some] at hm
+      exact List.any_eq_true.2 ⟨e, List.mem_of_getElem? he', hm⟩
 
 theorem callAt_param {bs b c t} (h : callAt bs b c = some t) : ∃ i bnd, b = .param i ∧ bs[i]? = some bnd ∧ bnd.at c = some t := by
   match b, h with
@@ -362,26 +371,6 @@ theorem callAt_param {bs b c t} (h : callAt bs b c = some t) : ∃ i bnd, b = .p
 
 theorem parKind_at {ps : List Par} {i p} (h : ps[i]? = some p) (c) : parKind ps (.param i) c = p.kindAt c := by
   simp [parKind, h]
-
-/-- Rule 5 for arguments `i ≠ j` of an accepted call: if `i` can write, no loan of `i` may overlap one of `j`. -/
-theorem callOk_get : ∀ {as : List Arg}, callOk as = true → ∀ {i j : Nat} {A B}, as[i]? = some A → as[j]? = some B → i ≠ j →
-    (!A.mutable || noOv A B) = true
-  | [], _, _, _, _, _, h, _, _ => by simp at h
-  | a :: as, h, i, j, A, B, hi, hj, hne => by
-    simp only [callOk, Bool.and_eq_true, List.all_eq_true] at h
-    match i, j with
-    | 0, 0 => exact absurd rfl hne
-    | 0, j + 1 =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj; subst hi
-      have := h.1 B (List.mem_of_getElem? hj)
-      simp only [compat, Bool.and_eq_true] at this; exact this.1
-    | i + 1, 0 =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj; subst hj
-      have := h.1 A (List.mem_of_getElem? hi)
-      simp only [compat, Bool.and_eq_true] at this; exact this.2
-    | i + 1, j + 1 =>
-      simp only [List.getElem?_cons_succ] at hi hj
-      exact callOk_get h.2 hi hj (fun e => hne (by rw [e]))
 
 theorem excl_contra {cap A B L L' p0 p0' u} (hc : (!A.mutable || noOv A B) = true) (hm : A.mutable = true)
     (hL : L ∈ A.loans) (hL' : L' ∈ B.loans) (hb : L.base = L'.base) (h1 : ConcC cap L.els p0)
@@ -458,7 +447,7 @@ call well typed, the callee's frame is right: every write the callee may make mo
 what a write at the place it named may move. So the callee's parameters are as apart as it assumes, the
 places reached through a value's elements stand where `Standing` says, and every write is `Faithful`. -/
 theorem call_bridge (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a args ps = some as)
-    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) (hpk : ps.all Par.ok = true) :
+    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) :
     FrOk (callFr F ps bs) := by
   refine ⟨fun b c => ?_, fun b p G G' hw b' q hne => ?_⟩
   · cases hc : callAt bs b c with
@@ -522,18 +511,19 @@ theorem call_bridge (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a
               exact underBuf_cons (underBuf_cancel hu)
             · exfalso
               cases hba with
-              | @many _ _ ks _ hlen =>
-                have hk1 : k < ks.length := hlen ▸ (List.getElem?_eq_some_iff.1 hu1).1
-                have hk2 : k' < ks.length := hlen ▸ (List.getElem?_eq_some_iff.1 hu1').1
-                have hpo : multiOk ks = true := by
-                  have := List.all_eq_true.1 hpk _ (List.mem_of_getElem? hp); simpa [Par.ok] using this
-                simp only [Par.kindAt, List.getElem?_eq_getElem hk1, Option.getD_some] at hkp
+              | @many es _ ks hall _ =>
+                -- Two different elements: the overlap rule, checked when the value was built, keeps the
+                -- element written through (which may move memory) apart from the other one.
+                obtain ⟨ls, hls, hmo, -⟩ := evalArg_many hev
+                obtain ⟨hcv, hks⟩ := evalElems_sound hr hall hls
+                obtain ⟨e, he1, -⟩ := hcv.get_right hu1
+                subst hks
+                simp only [Par.kindAt, List.getElem?_map, he1, Option.map_some, Option.getD_some] at hkp
                 rw [hkp] at hm ho
-                simp only [multiOk, Bool.or_eq_true, decide_eq_true_eq, List.all_eq_true] at hpo
-                rcases hpo with hl | hall
-                · omega
-                · have := hall _ (List.getElem_mem hk1)
-                  simp [ElemKind.moves, hm] at this; simp [this] at ho
+                exact multiOk_apart hmo hcv k k' e u u' hkk he1
+                  (by simp only [ElemKind.moves, hm, Bool.true_and]; simpa using ho) hu1 hu1' hbt.symm
+                  (List.prefix_or_prefix_of_prefix ((List.prefix_append _ r).trans (underBuf_prefix hu))
+                    (List.prefix_append _ r'))
       · exfalso
         have hc5 := callOk_get hok hA hB hij
         rw [ht2] at hu; rw [ht2'] at hu
@@ -543,9 +533,9 @@ theorem call_bridge (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a
 /-- The bridge in the terms of `callee_sound`: at an accepted, well-typed call, the callee's picture of its
 places is `Faithful` for every write it may make. -/
 theorem call_faithful (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a args ps = some as)
-    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) (hpk : ps.all Par.ok = true) :
+    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) :
     Faithful (callFr F ps bs).σ (FW (callFr F ps bs)) :=
-  (call_bridge hF hr he hb ht hok hpk).faithful
+  (call_bridge hF hr he hb ht hok).faithful
 end bridge
 
 /-! ## The whole program -/
@@ -556,29 +546,27 @@ theorem runP_cons {cap P a i is} (h : runP cap P a (i :: is) = true) :
   · exact ⟨_, ‹_›, h⟩
   · cases h
 
-theorem stepP_ins {cap P a a' i} (h : stepP cap P a (.ins i) = some a') : stepA cap (flag cap) a i = some a' := by
-  simp only [stepP] at h; split at h
-  · exact h
-  · cases h
+theorem stepP_ins {cap P a a' i} (h : stepP cap P a (.ins i) = some a') :
+    stepA cap (flag cap) multiOk a i = some a' := h
 
 theorem stepP_call {cap P a a' f args} (h : stepP cap P a (.call f args) = some a') :
-    ∃ as, evalArgs cap a args (P f).params = some as ∧ callOk as = true ∧ (P f).params.all Par.ok = true ∧
-      a' = kill a (callKill cap as) := by
+    ∃ as, evalArgs cap a args (P f).params = some as ∧ callOk as = true ∧ a' = kill a (callKill cap as) := by
   simp only [stepP] at h; split at h
   · rename_i as hev; split at h
-    · rename_i hc; simp only [Bool.and_eq_true] at hc; simp only [Option.some.injEq] at h
-      exact ⟨as, hev, hc.1, hc.2, h.symm⟩
+    · rename_i hc; simp only [Option.some.injEq] at h
+      exact ⟨as, hev, hc, h.symm⟩
     · cases h
   · cases h
 
-theorem evalAll_ex {cap a} : ∀ {es ls}, evalAll cap a es = some ls → ∀ e ∈ es, ∃ l, evalA cap a e = some l
-  | [], _, _, _, h => by simp at h
-  | e :: es, ls, h, e', he' => by
-    simp only [evalAll] at h; split at h
+theorem evalElems_ex {cap a} : ∀ {es ks ls}, evalElems cap a es ks = some ls → ∀ e ∈ es, ∃ l, evalA cap a e = some l
+  | [], _, _, _, _, he => by simp at he
+  | _ :: _, [], _, h, _, _ => by simp [evalElems] at h
+  | e :: es, k :: ks, ls, h, e', he' => by
+    simp only [evalElems] at h; split at h
     · rename_i l ls' h1 h2
       rcases List.mem_cons.1 he' with rfl | he'
       · exact ⟨_, h1⟩
-      · exact evalAll_ex h2 e' he'
+      · exact evalElems_ex h2 e' he'
     · cases h
 
 theorem evalArgs_ex {cap a} : ∀ {args ps as}, evalArgs cap a args ps = some as →
@@ -595,11 +583,8 @@ theorem evalArgs_ex {cap a} : ∀ {args ps as}, evalArgs cap a args ps = some as
         simp only [evalArg, Option.map_eq_some_iff] at h1
         obtain ⟨l, hl, -⟩ := h1; exact ⟨l, hl⟩
       | .many es, .many _, h1 =>
-        simp only [evalArg] at h1; split at h1
-        · simp only [Option.map_eq_some_iff] at h1
-          obtain ⟨ls, hls, -⟩ := h1
-          exact evalAll_ex hls e he
-        · cases h1
+        obtain ⟨ls, hls, -, -⟩ := evalArg_many h1
+        exact evalElems_ex hls e he
       | .ref _, .many _, h1 | .many _, .ref _, h1 => simp [evalArg] at h1
     · exact evalArgs_ex h2 e he
 
@@ -626,7 +611,7 @@ theorem prog_run_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) {F s
   | arg hm hx hd =>
     intro a _ hr hrun
     obtain ⟨a', ha, -⟩ := runP_cons hrun
-    obtain ⟨as, hev, -, -, -⟩ := stepP_call ha
+    obtain ⟨as, hev, -, -⟩ := stepP_call ha
     obtain ⟨l, hl⟩ := evalArgs_ex hev _ hm
     exact valid_safe hr (held_valid hl) hx hd
   | ins hs _ ih =>
@@ -636,12 +621,12 @@ theorem prog_run_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) {F s
   | @callIn F s f args bs is hbd ht _ ih =>
     intro a hF hr hrun
     obtain ⟨a', ha, -⟩ := runP_cons hrun
-    obtain ⟨as, hev, hok, hpk, -⟩ := stepP_call ha
-    exact ih (call_bridge hF hr hev hbd ht hok hpk) ⟨fun _ => rfl, fun _ => .nil⟩ (hP f)
+    obtain ⟨as, hev, hok, -⟩ := stepP_call ha
+    exact ih (call_bridge hF hr hev hbd ht hok) ⟨fun _ => rfl, fun _ => .nil⟩ (hP f)
   | @call F s f args bs is G1 hbd ht hrun1 _ ih =>
     intro a hF hr hrun
     obtain ⟨a', ha, hrun'⟩ := runP_cons hrun
-    obtain ⟨as, hev, -, -, rfl⟩ := stepP_call ha
+    obtain ⟨as, hev, -, rfl⟩ := stepP_call ha
     exact ih hF (call_rel hF hr hev hbd ht (prun_eff (s := CSt.init s.h) hrun1)) hrun'
 
 /-- The borrow rules compose across calls. If every function body passes the checker, then no run of the
