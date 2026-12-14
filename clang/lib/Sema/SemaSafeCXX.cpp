@@ -671,8 +671,9 @@ static bool ownsMemory(QualType E) {
          E.isDestructedType() != QualType::DK_none;
 }
 static bool isWritableOwningView(QualType V, unsigned Depth = 0) {
+  // Too deep to follow: assume it can write.
   if (Depth > 8)
-    return false;
+    return true;
   if (V->isReferenceType() || V->isPointerType()) {
     QualType E = V->getPointeeType();
     return !E.isConstQualified() && ownsMemory(E);
@@ -703,8 +704,10 @@ static bool isWritableOwningView(QualType V, unsigned Depth = 0) {
       return isWritableOwningView(In, Depth + 1);
     return false;
   }
-  if (lifetimes::isSafeCXXTrustedClass(RD) || !RD->hasDefinition())
+  if (lifetimes::isSafeCXXTrustedClass(RD))
     return false;
+  if (!RD->hasDefinition())
+    return true;
   const CXXRecordDecl *Def = RD->getDefinition();
   for (const CXXBaseSpecifier &B : Def->bases())
     if (isWritableOwningView(B.getType(), Depth + 1))
@@ -1040,22 +1043,55 @@ static bool containsAnyPointer(QualType T, unsigned Depth = 0) {
   return false;
 }
 
-// Whether a view or iterator only reads: span<const T>, string_view,
-// const_iterator, const T*.
-static bool viewPointsAtConst(QualType T) {
-  T = T.getNonReferenceType();
-  if (T->isPointerType())
-    return T->getPointeeType().isConstQualified();
-  if (stdRecordName(T) == "basic_string_view")
-    return true;
-  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-      T->getAsCXXRecordDecl());
-  if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
-      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+// Whether a view or iterator only reads, by what it is, not by how it is
+// spelled: const T*, string_view, span<const T>, an iterator whose reference
+// is const, a std holder of such a view, or a checked view class whose
+// borrows all only read. Anything else counts as writing.
+static bool viewPointsAtConst(QualType T, unsigned Depth) {
+  if (Depth > 8)
     return false;
-  QualType A = CTSD->getTemplateArgs()[0].getAsType();
-  return A->isPointerType() ? A->getPointeeType().isConstQualified()
-                            : A.isConstQualified();
+  if (T->isReferenceType() || T->isPointerType())
+    return T->getPointeeType().isConstQualified();
+  T = T.getCanonicalType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (isInStd(RD)) {
+    StringRef N = stdRecordName(T);
+    if (N == "basic_string_view")
+      return true;
+    if (N == "span") {
+      const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      return CTSD && CTSD->getTemplateArgs().size() > 0 &&
+             CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+             CTSD->getTemplateArgs()[0].getAsType().isConstQualified();
+    }
+    if (lifetimes::isLibraryIteratorType(T)) {
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get("reference")))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
+          return viewPointsAtConst(TD->getUnderlyingType(), Depth + 1);
+      return false;
+    }
+    if (QualType In = lifetimes::getSafeCXXContainedView(T); !In.isNull())
+      return viewPointsAtConst(In, Depth + 1);
+    return false;
+  }
+  if (lifetimes::isSafeCXXTrustedClass(RD) || !RD->hasDefinition())
+    return false;
+  const CXXRecordDecl *Def = RD->getDefinition();
+  for (const CXXBaseSpecifier &B : Def->bases())
+    if (containsBorrow(B.getType()) &&
+        !viewPointsAtConst(B.getType(), Depth + 1))
+      return false;
+  for (const FieldDecl *F : Def->fields())
+    if (containsBorrow(F->getType()) &&
+        !viewPointsAtConst(F->getType(), Depth + 1))
+      return false;
+  return true;
+}
+static bool viewPointsAtConst(QualType T) {
+  return viewPointsAtConst(T.getNonReferenceType(), 0);
 }
 
 // A non-const reference to something holding a borrow (string_view&,
@@ -1217,8 +1253,11 @@ static bool holdsTrustedObject(QualType T, unsigned Depth = 0) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType();
   const auto *RD = T->getAsCXXRecordDecl();
-  if (!RD || Depth > 8)
+  if (!RD)
     return false;
+  // Too deep to follow: assume it does.
+  if (Depth > 64)
+    return true;
   if (isTrustedClass(RD))
     return true;
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
@@ -1247,8 +1286,11 @@ static bool holdsDestructingTrusted(QualType T, unsigned Depth = 0) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType();
   const auto *RD = T->getAsCXXRecordDecl();
-  if (!RD || Depth > 8)
+  if (!RD)
     return false;
+  // Too deep to follow: assume it does.
+  if (Depth > 64)
+    return true;
   if (isTrustedClass(RD))
     return T.isDestructedType() == QualType::DK_cxx_destructor &&
            trustedClassStoresBorrow(RD);
@@ -1272,8 +1314,11 @@ static bool holdsSeveralDestructingTrusted(QualType T, unsigned Depth = 0) {
     return holdsDestructingTrusted(T);
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       T->getAsCXXRecordDecl());
-  if (!CTSD || !(isInStd(CTSD) || CTSD->hasAttr<OwnerAttr>()) || Depth > 8)
+  if (!CTSD || !(isInStd(CTSD) || CTSD->hasAttr<OwnerAttr>()))
     return false;
+  // Too deep to follow: assume it does.
+  if (Depth > 64)
+    return true;
   StringRef N = CTSD->getName();
   bool Single = N == "optional" || N == "unique_ptr" || N == "shared_ptr" ||
                 N == "weak_ptr" || N == "variant" || N == "reference_wrapper";
@@ -1752,8 +1797,11 @@ static bool isFreshMakeShared(const Expr *E) {
 }
 
 static bool typeMentionsJThread(QualType T, unsigned Depth = 0) {
-  if (T.isNull() || Depth > 8)
+  if (T.isNull())
     return false;
+  // Too deep to follow: assume it does.
+  if (Depth > 64)
+    return true;
   T = T.getNonReferenceType().getCanonicalType();
   if (const auto *PT = T->getAs<PointerType>())
     return typeMentionsJThread(PT->getPointeeType(), Depth + 1);
@@ -3360,6 +3408,11 @@ public:
       }
       if (C.getCaptureKind() == LCK_ByRef && C.capturesVariable()) {
         QualType T = C.getCapturedVar()->getType().getNonReferenceType();
+        if (containsBorrow(T)) {
+          ban(S, Loc, "capturing a reference, view or iterator by reference",
+              "capture it by copy, e.g. [sv]");
+          continue;
+        }
         if (!T.isConstQualified() && !T->isScalarType())
           ban(S, Loc, "capturing a non-const object by reference",
               "capture it as const, e.g. [&x = std::as_const(x)], or by "
@@ -4268,10 +4321,10 @@ public:
     if (F &&
         lifetimes::isSafeCXXViewClass(
             dyn_cast<CXXRecordDecl>(F->getParent())) &&
-        !F->getType()->isReferenceType() && containsBorrow(F->getType()) &&
-        !isa_and_nonnull<CXXConstructorDecl>(Fn))
+        !F->getType()->isReferenceType() && containsBorrow(F->getType()))
       ban(S, Loc, "changing what a view class borrows",
-          "build a new one; its borrows are set by its constructor");
+          "build a new one; its borrows are set in its constructor's member "
+          "initializers");
     checkViewElementAssign(LHS, Loc);
   }
 
@@ -7293,6 +7346,51 @@ static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
         return true;
       }
     } P;
+    struct Names : RecursiveASTVisitor<Names> {
+      bool Found = false;
+      bool VisitMemberExpr(MemberExpr *E) {
+        Found |= isa<FieldDecl>(E->getMemberDecl());
+        return true;
+      }
+      bool VisitCXXThisExpr(CXXThisExpr *) {
+        Found = true;
+        return true;
+      }
+      bool VisitDeclRefExpr(DeclRefExpr *E) {
+        Found |= isa<VarDecl>(E->getDecl());
+        return true;
+      }
+    };
+    if (const auto *DI =
+            dyn_cast<CXXDefaultInitExpr>(I->getInit()->IgnoreImplicit());
+        DI && [&] {
+          Names N;
+          N.TraverseStmt(const_cast<Expr *>(DI->getExpr()));
+          return N.Found;
+        }()) {
+      ban(S,
+          I->getSourceLocation().isValid() ? I->getSourceLocation()
+                                           : Ctor->getLocation(),
+          "a default member initializer on a borrow field of a view class",
+          "set it from its own constructor parameter");
+      return;
+    }
+    struct Fields : RecursiveASTVisitor<Fields> {
+      bool Found = false;
+      bool VisitMemberExpr(MemberExpr *E) {
+        if (isa<FieldDecl>(E->getMemberDecl()) &&
+            isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
+          Found = true;
+        return true;
+      }
+    } Fs;
+    Fs.TraverseStmt(I->getInit());
+    if (Fs.Found) {
+      ban(S, I->getSourceLocation(),
+          "a borrow field of a view class set from another field",
+          "set each borrow field from its own constructor parameter");
+      return;
+    }
     P.TraverseStmt(I->getInit());
     for (const ParmVarDecl *PVD : P.Set)
       if (auto [It, New] = Used.try_emplace(PVD, I); !New) {
@@ -7816,9 +7914,22 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "a parameter that is a non-const reference to a reference, "
             "pointer, view or iterator",
             "return the new view or iterator instead");
-    for (const ParmVarDecl *P : FD->parameters())
+    for (const ParmVarDecl *P : FD->parameters()) {
       if (holdsOverlappingWritableViews(P->getType()))
         banOverlappingWritableViews(S, P->getLocation());
+      QualType PT = P->getType(), PObj = PT.getNonReferenceType();
+      // A lambda or std::function parameter is held to the capture rules.
+      const auto *PRD = PObj->getAsCXXRecordDecl();
+      bool Callable = (PRD && PRD->isLambda()) ||
+                      stdRecordName(PObj) == "function" ||
+                      stdRecordName(PObj) == "move_only_function";
+      if (!Callable && ((containsBorrow(PT) && !isTrackedBorrow(PT)) ||
+                        (PT->isReferenceType() && containsBorrow(PObj) &&
+                         !isTrackedBorrow(PObj))))
+        ban(S, P->getLocation(),
+            "a parameter whose type holds a borrow inside a class",
+            "take the reference, view or iterator as a parameter of its own");
+    }
     if (holdsOverlappingWritableViews(FD->getReturnType()))
       banOverlappingWritableViews(S, FD->getLocation());
     if (isMutableBorrowRef(FD->getReturnType()))
