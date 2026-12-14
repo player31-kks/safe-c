@@ -5004,7 +5004,11 @@ public:
     // in its body (lifetimes::isSafeCXXLibraryCallable):
     // - its result may not borrow from what it is given: an in-place
     //   std::transform or std::accumulate assigns the result to the object
-    //   the reference points into.
+    //   the reference points into;
+    // - a callable the library may change between calls (a mutable lambda,
+    //   a non-const operator()) may not keep a borrow in its own state: what
+    //   one call stores dangles when the library changes or frees the
+    //   element before the next call.
     auto CheckContract = [&](unsigned I, const CXXRecordDecl *RD,
                              ArrayRef<const FunctionDecl *> Ops,
                              const FunctionProtoType *FPT) {
@@ -5023,6 +5027,21 @@ public:
             "the library may store the result over the object it borrows "
             "from (an in-place std::transform, std::accumulate); return by "
             "value");
+      bool Changes = llvm::any_of(Ops, [](const FunctionDecl *Op) {
+        const auto *MD = dyn_cast<CXXMethodDecl>(Op);
+        return MD && MD->isInstance() && !MD->isConst();
+      });
+      if (RD && Changes && RD->getDefinition())
+        for (const FieldDecl *F : RD->getDefinition()->fields())
+          if (!F->getType()->isReferenceType() &&
+              containsBorrow(F->getType())) {
+            ban(S, Args[I]->getBeginLoc(),
+                "a mutable callable holding a view or iterator handed to a "
+                "library function",
+                "the library calls it again after changing or freeing what an "
+                "earlier call borrowed; keep an index or an owned copy");
+            break;
+          }
     };
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
