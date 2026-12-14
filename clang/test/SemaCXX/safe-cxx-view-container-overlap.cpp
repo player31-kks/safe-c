@@ -208,3 +208,40 @@ void ok1(std::span<const Node> s) {
 }
 void ok2(std::vector<std::span<int>> v) {}
 void ok3(std::optional<std::span<Node>> v) {}
+
+// Two containers of views, or a container and a view, passed as different
+// arguments: each container's elements are apart, but the callee may grow
+// memory through one argument and read through the other, so the arguments
+// are compared by what their elements borrow, however they are passed.
+void take2(Views x, Views y);
+void take2c(const Views &x, const Views &y);
+void takeSpan(Views x, std::span<Node> y);
+void takeNode(Views x, Node &n);
+void twoA(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
+  Views v1, v2;
+  v1.push_back(std::span<Node>(roots));
+  v2.push_back(std::span<Node>(roots[0].children));
+  take2(v1, v2); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+}
+void twoB(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
+  Views v1, v2;
+  v1.push_back(std::span<Node>(roots));
+  v2.push_back(std::span<Node>(roots[0].children));
+  take2c(v1, v2); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+}
+void twoC(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
+  Views v1;
+  v1.push_back(std::span<Node>(roots));
+  takeSpan(v1, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+}
+void twoD(std::array<Node, 1> &roots) {
+  Views v1;
+  v1.push_back(std::span<Node>(roots));
+  takeNode(v1, roots[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+}
+void twoOk(std::array<Node, 1> &roots, std::vector<Node> &other) {
+  Views v1, v3;
+  v1.push_back(std::span<Node>(roots));
+  v3.push_back(std::span<Node>(other));
+  take2(v1, v3);
+}

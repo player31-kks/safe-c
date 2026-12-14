@@ -1303,6 +1303,16 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (!Library && ParamRoles[P->getFunctionScopeIndex()].Role !=
                             LibraryParamRole::None)
           Kind = K::Other;
+      } else if (holdsSeveralWritableOwningViews(T.getNonReferenceType())) {
+        // A container of writable views writes through its elements however
+        // it is passed (by value, by const reference): its copy or a const
+        // view of it still holds spans the callee can grow memory through.
+        // So it is a mutable argument, compared with every other argument by
+        // what its elements borrow.
+        Kind = K::Mutable;
+        if (T->isReferenceType() && Args[I]->isGLValue() &&
+            L->peelOuterOrigin())
+          L = L->peelOuterOrigin();
       } else if (T->isReferenceType() || T->isPointerType()) {
         Kind = T->getPointeeType().isConstQualified() ||
                        isSafeCXXReadOnlyFormatArg(*FD, *P) ||
