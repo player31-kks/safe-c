@@ -19,6 +19,7 @@
 #include "clang/Analysis/AnyCall.h"
 #include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -1836,6 +1837,183 @@ bool isInPlaceTransform(const FunctionDecl *FD,
   return false;
 }
 
+bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
+                               const CXXBaseSpecifier &B) {
+  if (!isSafeCXXOwnerClass(RD) ||
+      !RD->getASTContext().getSourceManager().isInSystemHeader(
+          RD->getLocation()))
+    return false;
+  return B.getAccessSpecifier() == AS_private ||
+         (B.getAccessSpecifier() == AS_protected && RD->hasAttr<FinalAttr>());
+}
+
+static StringRef stdRecordName(QualType T) {
+  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
+  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+}
+
+static bool
+containsSafeCXXBorrow(QualType T, unsigned Depth,
+                      llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+  // Seen visits each class once, so this only bounds the recursion. A limit
+  // as low as a real nesting (a class template instance holding a vector of
+  // shared_ptr to a class owning a set) refused classes that hold no borrow.
+  if (Depth > 64)
+    return true;
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isMemberPointerType())
+    return true;
+  if (T->isPointerType())
+    return !T->isFunctionPointerType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return containsSafeCXXBorrow(AT->getElementType(), Depth + 1, Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  // A type that contains itself through a template argument (CRTP) is
+  // looked at once.
+  if (!Seen.insert(RD->getCanonicalDecl()).second)
+    return false;
+  if (isGslPointerType(T))
+    return true;
+  StringRef N = stdRecordName(T);
+  // A node handle owns the node it holds.
+  if (N.contains("node_handle"))
+    return false;
+  // Range views (take_view, ref_view, subrange, ...) refer to their range.
+  if (N == "subrange" || N == "ref_view" ||
+      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
+       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+    return true;
+  if (!N.empty() && (N == "reference_wrapper" || N == "initializer_list" ||
+                     N == "move_only_function" || N == "function_ref" ||
+                     N.contains("reference") || isLibraryIteratorType(T)))
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type &&
+          containsSafeCXXBorrow(A.getAsType(), Depth + 1, Seen))
+        return true;
+      if (A.getKind() == TemplateArgument::Pack)
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() == TemplateArgument::Type &&
+              containsSafeCXXBorrow(P.getAsType(), Depth + 1, Seen))
+            return true;
+    }
+  // An owner holds what Owner(T) names, and what its bases hold.
+  if (isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
+    if (const auto *OA = RD->getAttr<OwnerAttr>();
+        OA && OA->getDerefTypeLoc() &&
+        containsSafeCXXBorrow(OA->getDerefType(), Depth + 1, Seen))
+      return true;
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (!isSafeCXXOwnerPrivateBase(RD, B) &&
+          containsSafeCXXBorrow(B.getType(), Depth + 1, Seen))
+        return true;
+  }
+  if (N.empty() && !isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
+    for (const FieldDecl *F : RD->fields())
+      if (containsSafeCXXBorrow(F->getType(), Depth + 1, Seen))
+        return true;
+    for (const CXXBaseSpecifier &B : RD->bases())
+      if (containsSafeCXXBorrow(B.getType(), Depth + 1, Seen))
+        return true;
+  }
+  return false;
+}
+bool containsSafeCXXBorrow(QualType T) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  return containsSafeCXXBorrow(T, 0, Seen);
+}
+
+static bool
+isReadOnlyView(QualType T, unsigned Depth,
+               llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Visiting);
+
+// A view's element type E (span<E>, an iterator's E&, a const T*): reads
+// only if E is const and, when E itself holds a borrow (span<const
+// span<Node>>), that borrow only reads too: a const view still writes what
+// it views.
+static bool
+readsOnlyThrough(QualType E, unsigned Depth,
+                 llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Visiting) {
+  if (!E.isConstQualified())
+    return false;
+  return !containsSafeCXXBorrow(E) ||
+         isReadOnlyView(E.getUnqualifiedType(), Depth + 1, Visiting);
+}
+
+static bool
+isReadOnlyView(QualType T, unsigned Depth,
+               llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Visiting) {
+  if (Depth > 8)
+    return false;
+  if (T->isReferenceType() || T->isPointerType())
+    return readsOnlyThrough(T->getPointeeType(), Depth, Visiting);
+  T = T.getCanonicalType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return isReadOnlyView(AT->getElementType(), Depth + 1, Visiting);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  if (isInStd(RD)) {
+    StringRef N = stdRecordName(T);
+    if (N == "basic_string_view")
+      return true;
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    QualType Arg0 =
+        CTSD && CTSD->getTemplateArgs().size() > 0 &&
+                CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type
+            ? CTSD->getTemplateArgs()[0].getAsType()
+            : QualType();
+    if (N == "span")
+      return !Arg0.isNull() && readsOnlyThrough(Arg0, Depth, Visiting);
+    // An initializer_list's elements are always const.
+    if (N == "initializer_list")
+      return !Arg0.isNull() &&
+             readsOnlyThrough(Arg0.withConst(), Depth, Visiting);
+    if (isLibraryIteratorType(T)) {
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get("reference")))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
+          return isReadOnlyView(TD->getUnderlyingType(), Depth + 1, Visiting);
+      return false;
+    }
+    // An optional, array or vector of views reads only if its element does.
+    if (QualType In = getSafeCXXContainedView(T); !In.isNull())
+      return isReadOnlyView(In, Depth + 1, Visiting);
+    return false;
+  }
+  if (isSafeCXXTrustedClass(RD) || !RD->hasDefinition())
+    return false;
+  const CXXRecordDecl *Def = RD->getDefinition();
+  // A class met again inside itself (a list node's const Node *next) is
+  // judged by the visit already under way.
+  if (!Visiting.insert(Def->getCanonicalDecl()).second)
+    return true;
+  auto ReadsOnly = [&](QualType M) {
+    // An __unsafe class held by value may write through anything it holds,
+    // whatever its fields show.
+    if (const auto *MRD = M->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+        MRD && isSafeCXXTrustedClass(MRD))
+      return false;
+    return !containsSafeCXXBorrow(M) || isReadOnlyView(M, Depth + 1, Visiting);
+  };
+  bool Reads = llvm::all_of(Def->bases(),
+                            [&](const CXXBaseSpecifier &B) {
+                              return ReadsOnly(B.getType());
+                            }) &&
+               llvm::all_of(Def->fields(), [&](const FieldDecl *F) {
+                 return ReadsOnly(F->getType());
+               });
+  Visiting.erase(Def->getCanonicalDecl());
+  return Reads;
+}
+
+bool isSafeCXXReadOnlyView(QualType T) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Visiting;
+  return isReadOnlyView(T.getNonReferenceType(), 0, Visiting);
+}
 } // namespace clang::lifetimes
 
 namespace clang::lifetimes {
