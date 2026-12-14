@@ -8427,7 +8427,8 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
   }
   // Any function could modify it while a caller holds a borrow into it.
   ban(S, VD->getLocation(), "a mutable global or static variable",
-      "pass it as a parameter, or make it const");
+      "pass it as a parameter, make it const, or for a number, bool or "
+      "enum shared across threads use std::atomic<T>");
 }
 
 bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
