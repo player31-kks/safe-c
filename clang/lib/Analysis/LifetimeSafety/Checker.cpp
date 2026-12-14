@@ -643,7 +643,12 @@ public:
         auto IsIter = [&](unsigned X) {
           return Args[X].K == K::Other || Args[X].K == K::RangeEnd;
         };
-        if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output)
+        // A user function's iterators of different ranges are assumed apart
+        // in its body, so they are compared like any other arguments.
+        bool OtherRange = Args[I].Range >= 0 && Args[J].Range >= 0 &&
+                          Args[I].Range != Args[J].Range;
+        if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output &&
+            !OtherRange)
           continue;
         for (LoanID A : Loans(I))
           for (LoanID B : Loans(J))

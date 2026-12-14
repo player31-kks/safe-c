@@ -16,6 +16,13 @@ template <class P> struct __bounded_iter {
   __bounded_iter &operator++();
   bool operator!=(const __bounded_iter &) const;
 };
+template <class I> struct reverse_iterator {
+  using iterator_category = int;
+  decltype(I().operator->()) operator->() const;
+
+protected:
+  I current;
+};
 template <class T> class vector {
   T *p_ = nullptr;
 
@@ -23,6 +30,8 @@ public:
   using iterator = __bounded_iter<T *>;
   iterator begin();
   iterator end();
+  using reverse_iterator = std::reverse_iterator<iterator>;
+  reverse_iterator rbegin();
   T &operator[](unsigned long i);
   void push_back(const T &x);
   void clear();
@@ -75,4 +84,15 @@ unsigned long read_then_clear(AIt a, AIt b) {
   unsigned long n = a->m_vec1.size();
   b->m_vec1.clear();
   return n;
+}
+
+// Iterators of different types (iterator, reverse_iterator) are different
+// ranges: the function body assumes they do not alias, so a call may not pass
+// two into one container. Into different containers is fine.
+using RIt = std::reverse_iterator<AIt>;
+void mixed(AIt a, RIt b);
+void call_mixed(std::vector<A> &v, std::vector<A> &w) {
+  RIt rv = v.rbegin(), rw = w.rbegin();
+  mixed(v.begin(), rv); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  mixed(v.begin(), rw);
 }
