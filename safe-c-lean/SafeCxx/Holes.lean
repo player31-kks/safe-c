@@ -186,4 +186,28 @@ theorem named_lambda_algorithm_other :
 theorem named_lambda_passed_ends_elem :
     check cap [bor 0 (pl v [.own]), bor 1 (pl v), modify ⟨.held 1, []⟩, use 0] = false := by decide +kernel
 
+
+/-! ## Iterator ranges
+
+`f(It a, std::reverse_iterator<It> b)` called as `f(v.begin(), v.rbegin())`: two writable iterators
+into `v`, of different ranges. -/
+
+def itV (r : Nat) : RArg := (⟨true, [ld v [.own]]⟩, some r)
+
+/-- Different ranges overlapping: rejected. -/
+theorem range_other_rejects : callOkR [itV 0, itV 1] = false := by decide +kernel
+/-- One range (`first`, `last`): accepted, and the callee shares their loans. -/
+theorem range_same_accepts : callOkR [itV 0, itV 0] = true := by decide +kernel
+/-- Different ranges into different containers: accepted. -/
+theorem range_other_disjoint : callOkR [itV 0, (⟨true, [ld w [.own]]⟩, some 1)] = true := by decide +kernel
+
+/-- The unsound reading: exempt every pair of iterators, whatever their range. It accepts the call above,
+whose arguments are not exclusive, while the callee's body still assumes different ranges are apart. -/
+def compatAllIters (a b : RArg) : Bool := (a.2.isSome && b.2.isSome) || compat a.1 b.1
+def callOkAllIters : List RArg → Bool
+  | [] => true
+  | a :: as => as.all (compatAllIters a) && callOkAllIters as
+theorem allIters_accepts : callOkAllIters [itV 0, itV 1] = true := by decide +kernel
+theorem allIters_not_excl : compat (itV 0).1 (itV 1).1 = false := by decide +kernel
+
 end SafeCxx

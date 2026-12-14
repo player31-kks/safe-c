@@ -1011,6 +1011,12 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         {L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes, Output});
     Roles.push_back(Role);
   }
+  if (!Library)
+    for (unsigned I = 0; I < Out.size(); ++I)
+      if (Out[I].K == K::Other &&
+          (Roles[I].Role == LibraryParamRole::RangeBegin ||
+           Roles[I].Role == LibraryParamRole::RangeEnd))
+        Out[I].Range = Roles[I].Range;
   // The two ends of each input range (first, last; first2, last2).
   for (unsigned I = 0; I < Out.size(); ++I) {
     if (Out[I].K != K::Other || Roles[I].Role != LibraryParamRole::RangeEnd)

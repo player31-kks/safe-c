@@ -233,6 +233,30 @@ theorem callOk_sound {cap} : ∀ {as : List Arg}, callOk as = true → as.Pairwi
     simp only [compat, Bool.and_eq_true] at this
     exact ⟨excl_of this.1, excl_of this.2⟩
 
+/-- Rule 5 with iterator ranges: every pair of arguments of an accepted call is exclusive (both
+directions), unless both are iterators of one range. -/
+theorem callOkR_sound {cap} : ∀ {as : List RArg}, callOkR as = true →
+    as.Pairwise fun a b => sameRange a b = true ∨ (Excl cap a.1 b.1 ∧ Excl cap b.1 a.1)
+  | [], _ => .nil
+  | a :: as, h => by
+    simp only [callOkR, Bool.and_eq_true, List.all_eq_true] at h
+    refine List.pairwise_cons.2 ⟨fun b hb => ?_, callOkR_sound h.2⟩
+    have := h.1 b hb
+    simp only [compatR, Bool.or_eq_true] at this
+    rcases this with hs | hc
+    · exact .inl hs
+    · simp only [compat, Bool.and_eq_true] at hc
+      exact .inr ⟨excl_of hc.1, excl_of hc.2⟩
+
+/-- The other half: inside the callee, an iterator parameter holds the loans of every argument of its
+range, so the invalidation rule sees a change through any of them. -/
+theorem calleeLoans_range {as : List RArg} {a b : RArg} (hb : b ∈ as) (hs : sameRange a b = true) :
+    ∀ l ∈ b.1.loans, l ∈ calleeLoans as a := by
+  intro l hl
+  have ha : a.2.isSome = true := by simp only [sameRange, Bool.and_eq_true] at hs; exact hs.1
+  simp only [calleeLoans, ha, ite_true, List.mem_flatMap, List.mem_filter]
+  exact ⟨b, ⟨hb, hs⟩, hl⟩
+
 /-! ## Creating borrows (rule 2) -/
 
 theorem ext_sound {cap L c x e} (hx : Conc [e] x) (h : ConcC cap L.els c) : ConcC cap (ext cap L e).els (c ++ x) := by

@@ -444,6 +444,10 @@ public:
     // An in-place transform's output and the input it writes over: they
     // overlap on purpose.
     bool InPlace = false;
+    // A user function's iterator: which of its ranges (its iterator
+    // parameters grouped by container type), or -1. The callee assumes
+    // iterators of different ranges do not alias, so they are compared.
+    int Range = -1;
   };
 
 private:
