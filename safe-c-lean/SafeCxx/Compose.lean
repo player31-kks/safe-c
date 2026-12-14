@@ -636,4 +636,56 @@ theorem program_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) (f : 
     ¬ PBad P Fr.entry (CSt.init G) (P f).body :=
   fun hb => prog_run_sound hP hb entry_ok ⟨fun _ => rfl, fun _ => .nil⟩ (hP f)
 
+/-! ## A lambda passed straight to a library algorithm
+
+`std::for_each(v.begin(), v.end(), [&out](int& e) { out.push_back(e); })`. The lambda runs only during the
+call, so its by-reference captures are borrows for the call's duration only. The call is a call of a function
+whose parameters are the range and one reference per capture, and whose body (the algorithm running the
+lambda on elements of the range) may write through the range and through each capture its kind allows. The
+range `[first, last)` is one argument holding the loans of both ends, so the iterator-range exemption is not
+used. With that, the compiler's rule is the call-site rule with the captures as extra arguments (`alg_step`),
+and `call_bridge` and `program_sound` cover it. -/
+
+/-- A lambda's by-reference captures: each captured place and the kind of what the lambda does through it
+(writes or only reads it; whether what is there may own memory). -/
+structure Lam where
+  caps : List (Ex × ElemKind)
+
+def Lam.args (l : Lam) : List CArg := l.caps.map fun c => .ref c.1
+def Lam.pars (l : Lam) : List Par := l.caps.map fun c => .ref c.2
+
+/-- The rule at `alg(range, lam)`, stated on its own: the range and every capture are valid; each capture is
+compared with the range under rule 5, and so is each pair of captures; the call is a write through the range
+and through every capture that can write (rule 4), and it leaves no borrow behind. -/
+def algStep (cap : Nat) (st : St) (kr : Par) (range : CArg) (l : Lam) : Option St :=
+  match evalArg cap st range kr, evalArgs cap st l.args l.pars with
+  | some R, some Cs => if Cs.all (compat R) && callOk Cs then some (kill st (callKill cap (R :: Cs))) else none
+  | _, _ => none
+
+/-- The reduction: the rule at an algorithm call is the checker's step at a call of the algorithm with the
+captures as extra arguments. -/
+theorem alg_step {cap P st f kr range} {l : Lam} (hf : (P f).params = kr :: l.pars) :
+    stepP cap P st (.call f (range :: l.args)) = algStep cap st kr range l := by
+  simp only [stepP, hf, evalArgs, algStep]
+  cases evalArg cap st range kr <;> cases evalArgs cap st l.args l.pars <;> rfl
+
+/-- So `call_bridge` covers the lambda: at an algorithm call the rule accepts, the callee's frame is right. -/
+theorem alg_bridge {cap} {P : Prog} {a a' F s f kr range bs} {l : Lam} (hF : FrOk F) (hr : Rel cap a (vw F s))
+    (hf : (P f).params = kr :: l.pars) (hs : algStep cap a kr range l = some a')
+    (hb : Binds s (range :: l.args) (P f).params bs) (ht : Typed F (P f).params bs) :
+    FrOk (callFr F (P f).params bs) := by
+  rw [← alg_step hf] at hs
+  obtain ⟨as, hev, hok, -⟩ := stepP_call hs
+  exact call_bridge hF hr hev hb ht hok
+
+/-- The captures are borrows for the call only: after it the caller holds the loans it held before (rule 4
+may have ended some), and none of the lambda's. -/
+theorem alg_keeps_no_borrow {cap st st' kr range} {l : Lam} (hs : algStep cap st kr range l = some st') (r : Nat) :
+    (st'.bor r).map (·.1) = (st.bor r).map (·.1) := by
+  simp only [algStep] at hs; split at hs
+  · split at hs
+    · cases hs; simp [kill]
+    · cases hs
+  · cases hs
+
 end SafeCxx

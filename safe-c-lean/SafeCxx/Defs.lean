@@ -4,8 +4,9 @@ namespace SafeCxx
 /-! ## Paths and loans (rule 1) -/
 
 /-- A path element: a field; `*` (Interior), exactly one step to an element of a library container or
-view; or `**` (AnyDepth), any number of steps, fields and the object itself included. -/
-inductive El | fld (f : Nat) | star | any deriving DecidableEq, Repr
+view; `**` (AnyDepth), any number of steps, fields and the object itself included; or `idx k`, exactly
+element `k` of a library container: the element pass `k` of a range-for over an owning container binds. -/
+inductive El | fld (f : Nat) | star | any | idx (k : Nat) deriving DecidableEq, Repr
 
 inductive Base | var (n : Nat) | param (n : Nat) | this | temp (n : Nat) deriving DecidableEq, Repr
 
@@ -15,13 +16,19 @@ structure Loan where
   els : List El
   deriving DecidableEq, Repr
 
-/-- Rule 3 on the elements: stop at the first `*` or `**` on either side and say overlap. -/
+/-- Rule 3 on the elements: stop at the first `*` or `**` on either side and say overlap. Two element
+steps with pass indices compare their indices: elements of different passes are different elements. -/
 def ov : List El → List El → Bool
   | [], _ => true
   | _ :: _, [] => true
   | .fld f :: p, .fld g :: q => f == g && ov p q
   | .fld _ :: _, .star :: _ => true
   | .fld _ :: _, .any :: _ => true
+  | .fld _ :: _, .idx _ :: _ => true
+  | .idx k :: p, .idx k' :: q => k == k' && ov p q
+  | .idx _ :: _, .fld _ :: _ => true
+  | .idx _ :: _, .star :: _ => true
+  | .idx _ :: _, .any :: _ => true
   | .star :: _, _ :: _ => true
   | .any :: _, _ :: _ => true
 
@@ -32,6 +39,8 @@ def ovElem : List El → List El → Bool
   | .fld f :: p, .fld g :: q => f == g && ovElem p q
   | .fld _ :: p, .star :: q => ovElem p q
   | .fld _ :: p, .any :: q => ovElem p q
+  | .fld _ :: p, .idx _ :: q => ovElem p q
+  | .idx _ :: p, _ :: q => ovElem p q
   | .star :: p, _ :: q => ovElem p q
   | .any :: p, _ :: q => ovElem p q
 
@@ -44,18 +53,26 @@ def hasStar : List El → Bool
   | .fld _ :: p => hasStar p
   | .star :: _ => true
   | .any :: _ => true
+  | .idx _ :: _ => true
 
 /-- Rule 4's second condition: walk the common prefix while the elements are equal and not `**` (a `*`
-equal to a `*` continues the walk); `Q` has a `*` or `**` at or after the point where the walk stops. -/
+equal to a `*` continues the walk); `Q` has a `*` or `**` at or after the point where the walk stops. An
+`idx k` is an element step like `*`: it continues the walk against a `*` or the same `idx k`. -/
 def hit : List El → List El → Bool
   | [], _ => false
   | q@(_ :: _), [] => hasStar q
   | .fld f :: q, .fld g :: p => if f = g then hit q p else hasStar q
   | q@(.fld _ :: _), .star :: _ => hasStar q
   | q@(.fld _ :: _), .any :: _ => hasStar q
+  | q@(.fld _ :: _), .idx _ :: _ => hasStar q
   | .star :: _, .fld _ :: _ => true
   | .star :: q, .star :: p => hit q p
+  | .star :: q, .idx _ :: p => hit q p
   | .star :: _, .any :: _ => true
+  | .idx _ :: _, .fld _ :: _ => true
+  | .idx k :: q, .idx k' :: p => if k = k' then hit q p else true
+  | .idx _ :: q, .star :: p => hit q p
+  | .idx _ :: _, .any :: _ => true
   | .any :: _, _ :: _ => true
 
 /-- The walk if a `**` equal to a `**` continued it too (rule 4 as first stated). Not used by the checker. -/
@@ -65,9 +82,16 @@ def hitStated : List El → List El → Bool
   | .fld f :: q, .fld g :: p => if f = g then hitStated q p else hasStar q
   | q@(.fld _ :: _), .star :: _ => hasStar q
   | q@(.fld _ :: _), .any :: _ => hasStar q
+  | q@(.fld _ :: _), .idx _ :: _ => hasStar q
   | .star :: _, .fld _ :: _ => true
   | .star :: q, .star :: p => hitStated q p
+  | .star :: q, .idx _ :: p => hitStated q p
   | .star :: _, .any :: _ => true
+  | .idx _ :: _, .fld _ :: _ => true
+  | .idx k :: q, .idx k' :: p => if k = k' then hitStated q p else true
+  | .idx _ :: q, .star :: p => hitStated q p
+  | .idx _ :: _, .any :: _ => true
+  | .any :: _, .idx _ :: _ => true
   | .any :: _, .fld _ :: _ => true
   | .any :: _, .star :: _ => true
   | .any :: q, .any :: p => hitStated q p
@@ -84,17 +108,27 @@ def flagStated (cap : Nat) (Q P : Loan) : Bool :=
 def ext (cap : Nat) (L : Loan) (e : El) : Loan :=
   if L.els.length < cap then { L with els := L.els ++ [e] } else L
 
+/-- Access through a view or iterator forgets pass indices: it may reach a sibling of any element step the
+path leaves open, and a sibling of element `k` is not element `k`. -/
+def eraseIdx : List El → List El
+  | [] => []
+  | .idx _ :: p => .star :: eraseIdx p
+  | e :: p => e :: eraseIdx p
+
 /-- `fld f`: `x.f`. `own`: library element access on an owner (`v[i]`, `front`, `begin`, `data`,
 `optional::operator*`, a `string_view` or `span` made from an owner): adds `*`. `call`: any other call whose
 result borrows from the argument (user functions and methods, `std::get`, view-class methods): adds `**`.
-`thru`: library element access through a view or iterator (`sp[i]`, `*it`, `++it`): adds nothing. -/
-inductive Op | fld (f : Nat) | own | call | thru deriving DecidableEq, Repr
+`thru`: library element access through a view or iterator (`sp[i]`, `*it`, `++it`): adds nothing (and
+forgets pass indices). `pass k`: the element pass `k` of a range-for over an owner binds (`for (auto& x : c)`,
+pass `k`): adds `idx k`. -/
+inductive Op | fld (f : Nat) | own | call | thru | pass (k : Nat) deriving DecidableEq, Repr
 
 def Op.apply (cap : Nat) : Op → Loan → Loan
   | .fld f, L => ext cap L (.fld f)
   | .own, L => ext cap L .star
   | .call, L => ext cap L .any
-  | .thru, L => L
+  | .thru, L => { L with els := eraseIdx L.els }
+  | .pass k, L => ext cap L (.idx k)
 
 def applyOps (cap : Nat) : List Op → Loan → Loan
   | [], L => L
@@ -206,6 +240,21 @@ def checkFlow (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) (fun _ =
 def check (cap : Nat) (is : List Ins) : Bool := runA cap (flag cap) multiOk St.init is
 def checkStated (cap : Nat) (is : List Ins) : Bool := runA cap (flagStated cap) multiOk St.init is
 
+/-! ### Range-for
+
+`for (auto& x : c) body` over a container `c` that owns its elements, run for `n` passes, is the straight-line
+program below: the checker sees the loop unrolled. `it` is the loop's iterator (`begin()`, `c.*`). Each pass
+uses it (`it != end`, `*it`), binds `x` to element `k` of `c` (`pass k`, so `c.[k]`) and runs the body of pass
+`k`; the last test uses `it` once more. Anything that may move `c`'s elements (a change to `c`, or to
+something that owns `c`) invalidates `it` (rule 4), so the next use of `it` rejects the loop: modifying `c`
+in the body is rejected without a rule of its own. Loans taken through `x` carry the pass index, so loans of
+different passes do not overlap (rule 3); of the same pass, they do. The compiler, which checks the body once,
+gives up the index (falls back to `*`) where one pass index cannot tell two loans apart: nested loops over `c`,
+two loops over `c` into one container, a borrow of `c` itself. -/
+def rangeFor (it x : Nat) (c : Base) (os : List Op) (n : Nat) (body : Nat → List Ins) : List Ins :=
+  .bor it ⟨.place c, os ++ [.own]⟩ ::
+    ((List.range n).flatMap (fun k => .use it :: .bor x ⟨.place c, os ++ [.pass k]⟩ :: body k) ++ [.use it])
+
 /-! ### Iterator ranges
 
 A user function's iterator parameters are grouped by container type into ranges (`first`, `last`):
@@ -245,6 +294,7 @@ inductive Conc : List El → List CEl → Prop
   | fld {p c f} : Conc p c → Conc (.fld f :: p) (.fld f :: c)
   | star {p c} (k : Nat) : Conc p c → Conc (.star :: p) (.elem k :: c)
   | any {p c} (d : List CEl) : Conc p c → Conc (.any :: p) (d ++ c)
+  | idx {p c} (k : Nat) : Conc p c → Conc (.idx k :: p) (.elem k :: c)
 
 /-- With the depth cap: a path at the cap stands for any deeper path. -/
 def ConcC (cap : Nat) (L : List El) (c : List CEl) : Prop :=
@@ -266,13 +316,14 @@ structure Write (b : Base) (p : List CEl) (h h' : Heap) : Prop where
 
 /-! ## Concrete runs -/
 
-/-- `own`: one element step. `call`: anything inside (`d`). `thru`: a sibling element. -/
+/-- `own`: one element step. `call`: anything inside (`d`). `thru`: a sibling element. `pass k`: element `k`. -/
 inductive OpsC : List Op → List CEl → List CEl → Prop
   | nil {c} : OpsC [] c c
   | fld {os c c' f} : OpsC os (c ++ [.fld f]) c' → OpsC (.fld f :: os) c c'
   | own {os c c'} (k : Nat) : OpsC os (c ++ [.elem k]) c' → OpsC (.own :: os) c c'
   | call {os c c'} (d : List CEl) : OpsC os (c ++ d) c' → OpsC (.call :: os) c c'
   | thru {os c0 c' k} (k' : Nat) : OpsC os (c0 ++ [.elem k']) c' → OpsC (.thru :: os) (c0 ++ [.elem k]) c'
+  | pass {os c c'} (k : Nat) : OpsC os (c ++ [.elem k]) c' → OpsC (.pass k :: os) c c'
 
 inductive All2 {α β} (R : α → β → Prop) : List α → List β → Prop
   | nil : All2 R [] []
