@@ -694,10 +694,348 @@ for (const alg of MALGS)
     }
   }
 
+// --- Family 7: every library path that stores a view into a carrier that may hold several. -------
+// std::vector, deque, array and optional may hold views; inside one value multiOk applies. The store
+// paths are not a hand-written list: they are the public members of each carrier as libc++ declares
+// them (read from an AST dump of the headers this compiler uses) whose parameters can carry an
+// element, the members returning a writable element reference (used as an assignment target), and a
+// fixed list of free functions that swap or write through iterators. Each program makes the carrier
+// hold a view X of r and stores a view Y through one path; the oracle judges what the carrier holds
+// afterwards (Y over r[0].children, over r again, or over another vector).
+type CKind = "seq" | "array" | "optional";
+const CARRIERS: { id: string; kind: CKind; ty: string }[] = [
+  { id: "vector", kind: "seq", ty: "std::vector<V>" },
+  { id: "deque", kind: "seq", ty: "std::deque<V>" },
+  { id: "array", kind: "array", ty: "std::array<V, 2>" },
+  { id: "optional", kind: "optional", ty: "std::optional<V>" },
+];
+const CINCLUDES = ["algorithm", "array", "deque", "iterator", "memory", "optional", "ranges", "span", "string", "string_view", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+const CHEADER = `${CINCLUDES}struct Node { std::vector<Node> children; int value = 42; };
+// Three levels, so freeing r[0].children frees what a view of r[0].children[0].children points to.
+inline std::vector<Node> mk() {
+  std::vector<Node> r(2);
+  for (Node& n : r) { n.children.resize(2); for (Node& c : n.children) c.children.resize(2); }
+  return r;
+}
+`;
+
+// Parameter kinds, from the declared type as libc++ spells it (template parameter names included).
+function pkind(t: string, carrier: string): string {
+  t = t.replace(/\s+/g, " ").trim();
+  if (/^(const value_type &|const_reference|const _Tp &)$/.test(t)) return "cv";
+  if (/^(value_type &&|_Tp &&)$/.test(t)) return "rv";
+  if (t === "_Args &&...") return "args";
+  if (t === "initializer_list<value_type>") return "il";
+  if (t === "initializer_list<_Up>") return "ilu";
+  if (/^_Input\w*$/.test(t)) return "iti";
+  if (/^_(Forward|RA|Bi|RandomAccess)\w*$/.test(t)) return "itf";
+  if (t === "from_range_t") return "fr";
+  if (t === "_Range &&") return "rng";
+  if (t === "size_type") return "n";
+  if (t === "const_iterator") return "pos";
+  if (/allocator|^const _Allocator &$/.test(t)) return "alloc";
+  const self = new RegExp(`^(const )?${carrier}<_Tp[^>]*> (&&|&)$`).exec(t);
+  if (self) return self[1] ? "selfc" : self[2] === "&&" ? "selfr" : "selfl";
+  if (t === "const optional<_Up> &") return "optu";
+  if (t === "optional<_Up> &&") return "optur";
+  if (t === "_Up &&") return "up";
+  if (t === "_InPlaceT" || t === "in_place_t") return "inplace";
+  if (t === "nullopt_t") return "nullopt";
+  if (t === "_Func &&") return "func";
+  return `?${t}`;
+}
+// Kinds through which an element value can arrive.
+const VALUE_KINDS = new Set(["cv", "rv", "args", "il", "ilu", "iti", "itf", "rng", "selfc", "selfr", "selfl", "optu", "optur", "up"]);
+// Members returning a writable element (or an iterator or pointer to one), used as `target = Y`.
+const TARGETS: Record<string, { expr: (rq: string) => string; idx: 0 | 1 }> = {
+  "operator[]": { expr: () => "c[1]", idx: 1 },
+  at: { expr: () => "c.at(1)", idx: 1 },
+  front: { expr: () => "c.front()", idx: 0 },
+  back: { expr: () => "c.back()", idx: 1 },
+  begin: { expr: () => "*c.begin()", idx: 0 },
+  end: { expr: () => "*(c.end() - 1)", idx: 1 },
+  rbegin: { expr: () => "*c.rbegin()", idx: 1 },
+  rend: { expr: () => "*(c.rend() - 1)", idx: 0 },
+  data: { expr: () => "c.data()[1]", idx: 1 },
+  value: { expr: (rq) => (rq === "&&" ? "std::move(c).value()" : "c.value()"), idx: 0 },
+  "operator*": { expr: (rq) => (rq === "&&" ? "*std::move(c)" : "*c"), idx: 0 },
+  "operator->": { expr: () => "*c.operator->()", idx: 0 },
+};
+// Non-const members taking a value that never store it into the carrier.
+const NO_STORE: Record<string, string> = { value_or: "returns a copy", and_then: "returns a new value", transform: "returns a new value", or_else: "returns a new value" };
+
+type Ovl = { name: string; sig: string; kinds: string[]; ctor: boolean; isConst: boolean; refq: string; ret: string };
+async function enumerateCarrier(car: string): Promise<Ovl[]> {
+  const tu = join(OUT, "carrier-enum.cpp");
+  writeFileSync(tu, CINCLUDES);
+  const r = await run([CXX, "-std=c++23", ...sysroot, "-fsyntax-only", "-Xclang", "-ast-dump=json", "-Xclang", `-ast-dump-filter=std::${car}`, tu]);
+  if (r.code !== 0) throw new Error(`AST dump of std::${car} failed:\n${r.err}`);
+  // The filter prints one JSON object per matching declaration, back to back.
+  const objs = r.out.split(/\n}\n(?={)/).map((s, i, a) => JSON.parse(i < a.length - 1 ? s + "\n}" : s));
+  const out: Ovl[] = [];
+  for (const o of objs) {
+    if (o.kind !== "ClassTemplateDecl" || o.name !== car) continue;
+    const def = o.inner?.find((x: any) => x.kind === "CXXRecordDecl" && x.completeDefinition);
+    if (!def) continue;
+    let access = def.tagUsed === "class" ? "private" : "public";
+    for (const m of def.inner ?? []) {
+      if (m.kind === "AccessSpecDecl") { access = m.access; continue; }
+      if (access !== "public") continue;
+      const f = m.kind === "FunctionTemplateDecl" ? m.inner?.find((x: any) => /^CXX(Method|Constructor)Decl$/.test(x.kind)) : m;
+      if (!f || !/^CXX(Method|Constructor)Decl$/.test(f.kind) || f.isImplicit || f.explicitlyDeleted) continue;
+      const qt: string = f.type.qualType;
+      const params: string[] = (f.inner ?? []).filter((x: any) => x.kind === "ParmVarDecl").map((x: any) => x.type.qualType);
+      const tail = qt.slice(qt.lastIndexOf(")") + 1);
+      out.push({
+        name: f.kind === "CXXConstructorDecl" ? "ctor" : f.name,
+        sig: `${f.kind === "CXXConstructorDecl" ? car : f.name}${qt.slice(qt.indexOf("("))}`,
+        kinds: params.map((p) => pkind(p, car)),
+        ctor: f.kind === "CXXConstructorDecl",
+        isConst: /^\s*const\b/.test(tail),
+        refq: /&&/.test(tail) ? "&&" : "",
+        ret: qt.slice(0, qt.indexOf("(")).trim(),
+      });
+    }
+  }
+  return out;
+}
+
+// One store path: statements with @X @Y @YR (Y's source itself) @Z @W, and what the carrier holds after.
+type Lbl = "X" | "Y" | "Z" | "W" | "Q";
+type CPath = { id: string; sigs: string[]; pre: string; stmt: string; post: string; final: Lbl[]; uses: string[] };
+const PRE1: Record<CKind, string> = { seq: "C c; c.push_back(@X);", array: "", optional: "" };
+const preTwo = (k: CKind, idx: 0 | 1) => {
+  const [a, b] = idx === 0 ? ["@Z", "@X"] : ["@X", "@Z"];
+  return k === "seq" ? `C c; c.push_back(${a}); c.push_back(${b});` : k === "array" ? `C c{${a}, ${b}};` : "C c{@Z};";
+};
+const PRE_REPLACE: Record<CKind, string> = { seq: "C c;", array: "C c{@Z, @W};", optional: "C c{@Z};" };
+const DC: Record<CKind, string> = { seq: "C dc; dc.push_back(@Y);", array: "C dc{@Y, @Q};", optional: "C dc{@Y};" };
+const DC_FINAL: Record<CKind, Lbl[]> = { seq: ["Y"], array: ["Y", "Q"], optional: ["Y"] };
+// After a path that replaces everything the carrier holds, X goes back in by a path the value family
+// covers: what remains is the replacement's content next to X.
+const replaced = (k: CKind, p: Lbl[]): { post: string; final: Lbl[] } =>
+  k === "seq" ? { post: "c.push_back(@X);", final: [...p, "X"] } : k === "array" ? { post: "c[1] = @X;", final: [p[0], "X"] } : { post: "", final: p };
+const usesOf = (s: string) => ["yv", "src", "inp", "dc", "du"].filter((n) => new RegExp(`\\b${n}\\b`).test(s));
+
+function storePaths(car: (typeof CARRIERS)[number], o: Ovl): CPath[] {
+  const k = car.kind;
+  const raws = o.kinds.some((x) => x === "args" || x === "up") ? [false, true] : [false];
+  return raws.map((raw) => {
+    const args: string[] = [];
+    for (let i = 0; i < o.kinds.length; i++) {
+      const x = o.kinds[i];
+      if (x === "cv") args.push("yv");
+      else if (x === "rv") args.push("@Y");
+      else if (x === "args" || x === "up") args.push(raw ? "@YR" : "@Y");
+      else if (x === "il" || x === "ilu") args.push("{@Y}");
+      else if (x === "itf" || x === "iti") { args.push(x === "itf" ? "src.begin(), src.end()" : "inp.begin(), inp.end()"); i++; }
+      else if (x === "fr") args.push("std::from_range");
+      else if (x === "rng") args.push("src");
+      else if (x === "n") args.push(o.name === "resize" ? "2" : "1");
+      else if (x === "pos") args.push("c.end()");
+      else if (x === "alloc") args.push("std::allocator<V>()");
+      else if (x === "selfc" || x === "selfl") args.push("dc");
+      else if (x === "selfr") args.push("std::move(dc)");
+      else if (x === "optu") args.push("du");
+      else if (x === "optur") args.push("std::move(du)");
+      else if (x === "inplace") args.push("std::in_place");
+    }
+    const payload: Lbl[] = o.kinds.some((x) => /^self/.test(x)) ? DC_FINAL[k] : ["Y"];
+    let pre = "", post = "", final: Lbl[];
+    let stmt = o.ctor ? `C c(${args.join(", ")});` : o.name === "operator=" ? `c = ${args[0]};` : `c.${o.name}(${args.join(", ")});`;
+    if (o.ctor || k === "optional" || ["operator=", "assign", "assign_range", "swap"].includes(o.name)) {
+      if (!o.ctor) pre = PRE_REPLACE[k];
+      ({ post, final } = replaced(k, payload));
+    } else if (o.name === "fill") {
+      pre = PRE_REPLACE[k];
+      final = ["Y", "Y"];
+    } else if (["push_front", "emplace_front", "prepend_range"].includes(o.name)) {
+      pre = PRE1[k];
+      final = [...payload, "X"];
+    } else {
+      pre = PRE1[k];
+      final = ["X", ...payload];
+    }
+    const id = `${o.name}(${o.kinds.join(",")})${raw ? "[raw]" : ""}`;
+    return { id, sigs: [o.sig], pre, stmt, post, final, uses: usesOf(stmt) };
+  });
+}
+function targetPath(car: (typeof CARRIERS)[number], o: Ovl): CPath {
+  const t = TARGETS[o.name];
+  const idx = car.kind === "optional" ? 0 : t.idx;
+  const final: Lbl[] = car.kind === "optional" ? ["Y"] : idx === 0 ? ["Y", "X"] : ["X", "Y"];
+  return { id: `${o.name}${o.refq}=`, sigs: [o.sig], pre: preTwo(car.kind, idx), stmt: `${t.expr(o.refq)} = @Y;`, post: "", final, uses: [] };
+}
+// Members the AST of the class template does not show (array's are implicit), and free functions.
+// `on` limits a path to carriers where it can apply; plain C++ rejecting it elsewhere is INVALID anyway.
+type Free = { id: string; on: CKind[]; mode: "replace" | "elem" | "one" | "front" | "fillall" | "aggregate"; stmt: string };
+const ALL: CKind[] = ["seq", "array", "optional"], ITER: CKind[] = ["seq", "array"], SEQ: CKind[] = ["seq"];
+const FREE: Free[] = [
+  { id: "implicit:copy-ctor", on: ["array"], mode: "replace", stmt: "C c(dc);" },
+  { id: "implicit:move-ctor", on: ["array"], mode: "replace", stmt: "C c(std::move(dc));" },
+  { id: "implicit:copy-assign", on: ["array"], mode: "replace", stmt: "c = dc;" },
+  { id: "implicit:move-assign", on: ["array"], mode: "replace", stmt: "c = std::move(dc);" },
+  { id: "aggregate", on: ["array"], mode: "aggregate", stmt: "C c{@Y, @X};" },
+  { id: "std::swap(c,d)", on: ALL, mode: "replace", stmt: "std::swap(c, dc);" },
+  { id: "std::ranges::swap(c,d)", on: ALL, mode: "replace", stmt: "std::ranges::swap(c, dc);" },
+  { id: "std::exchange(c,d)", on: ALL, mode: "replace", stmt: "(void)std::exchange(c, dc);" },
+  { id: "std::exchange(c,move(d))", on: ALL, mode: "replace", stmt: "(void)std::exchange(c, std::move(dc));" },
+  { id: "std::swap(elem,y)", on: ALL, mode: "elem", stmt: "std::swap(ELEM, yv);" },
+  { id: "std::ranges::swap(elem,y)", on: ALL, mode: "elem", stmt: "std::ranges::swap(ELEM, yv);" },
+  { id: "std::exchange(elem,Y)", on: ALL, mode: "elem", stmt: "(void)std::exchange(ELEM, @Y);" },
+  { id: "std::iter_swap", on: ITER, mode: "elem", stmt: "std::iter_swap(c.begin() + 1, src.begin());" },
+  { id: "std::ranges::iter_swap", on: ITER, mode: "elem", stmt: "std::ranges::iter_swap(c.begin() + 1, src.begin());" },
+  { id: "std::swap_ranges", on: ITER, mode: "elem", stmt: "std::swap_ranges(c.begin() + 1, c.end(), src.begin());" },
+  { id: "std::fill", on: ITER, mode: "elem", stmt: "std::fill(c.begin() + 1, c.end(), @Y);" },
+  { id: "std::fill_n", on: ITER, mode: "elem", stmt: "std::fill_n(c.begin() + 1, 1, @Y);" },
+  { id: "std::ranges::fill", on: ITER, mode: "elem", stmt: "std::ranges::fill(c.begin() + 1, c.end(), @Y);" },
+  { id: "std::ranges::fill_n", on: ITER, mode: "elem", stmt: "std::ranges::fill_n(c.begin() + 1, 1, @Y);" },
+  { id: "std::copy", on: ITER, mode: "elem", stmt: "std::copy(src.begin(), src.end(), c.begin() + 1);" },
+  { id: "std::copy_n", on: ITER, mode: "elem", stmt: "std::copy_n(src.begin(), 1, c.begin() + 1);" },
+  { id: "std::copy_backward", on: ITER, mode: "elem", stmt: "std::copy_backward(src.begin(), src.end(), c.end());" },
+  { id: "std::move", on: ITER, mode: "elem", stmt: "std::move(src.begin(), src.end(), c.begin() + 1);" },
+  { id: "std::move_backward", on: ITER, mode: "elem", stmt: "std::move_backward(src.begin(), src.end(), c.end());" },
+  { id: "std::ranges::copy", on: ITER, mode: "elem", stmt: "std::ranges::copy(src, c.begin() + 1);" },
+  { id: "std::ranges::copy_n", on: ITER, mode: "elem", stmt: "std::ranges::copy_n(src.begin(), 1, c.begin() + 1);" },
+  { id: "std::ranges::copy_backward", on: ITER, mode: "elem", stmt: "std::ranges::copy_backward(src, c.end());" },
+  { id: "std::ranges::move", on: ITER, mode: "elem", stmt: "std::ranges::move(src, c.begin() + 1);" },
+  { id: "std::ranges::move_backward", on: ITER, mode: "elem", stmt: "std::ranges::move_backward(src, c.end());" },
+  { id: "std::uninitialized_copy", on: ITER, mode: "elem", stmt: "std::uninitialized_copy(src.begin(), src.end(), c.begin() + 1);" },
+  { id: "std::uninitialized_copy_n", on: ITER, mode: "elem", stmt: "std::uninitialized_copy_n(src.begin(), 1, c.begin() + 1);" },
+  { id: "std::uninitialized_move", on: ITER, mode: "elem", stmt: "std::uninitialized_move(src.begin(), src.end(), c.begin() + 1);" },
+  { id: "std::uninitialized_fill", on: ITER, mode: "elem", stmt: "std::uninitialized_fill(c.begin() + 1, c.end(), @Y);" },
+  { id: "std::uninitialized_fill_n", on: ITER, mode: "elem", stmt: "std::uninitialized_fill_n(c.begin() + 1, 1, @Y);" },
+  { id: "std::ranges::uninitialized_copy", on: ITER, mode: "elem", stmt: "std::ranges::uninitialized_copy(src.begin(), src.end(), c.begin() + 1, c.end());" },
+  { id: "std::ranges::uninitialized_fill", on: ITER, mode: "elem", stmt: "std::ranges::uninitialized_fill(c.begin() + 1, c.end(), @Y);" },
+  { id: "std::replace_if", on: ITER, mode: "elem", stmt: "std::replace_if(c.begin() + 1, c.end(), [](const V&) { return true; }, @Y);" },
+  { id: "std::transform", on: ITER, mode: "elem", stmt: "std::transform(src.begin(), src.end(), c.begin() + 1, [](V v) { return v; });" },
+  { id: "std::ranges::transform", on: ITER, mode: "elem", stmt: "std::ranges::transform(src, c.begin() + 1, [](V v) { return v; });" },
+  { id: "std::copy->back_inserter", on: SEQ, mode: "one", stmt: "std::copy(src.begin(), src.end(), std::back_inserter(c));" },
+  { id: "std::ranges::copy->back_inserter", on: SEQ, mode: "one", stmt: "std::ranges::copy(src, std::back_inserter(c));" },
+  { id: "std::fill_n->back_inserter", on: SEQ, mode: "one", stmt: "std::fill_n(std::back_inserter(c), 1, @Y);" },
+  { id: "*back_inserter=", on: SEQ, mode: "one", stmt: "*std::back_inserter(c) = @Y;" },
+  { id: "std::copy->inserter", on: SEQ, mode: "one", stmt: "std::copy(src.begin(), src.end(), std::inserter(c, c.end()));" },
+  { id: "std::copy->front_inserter", on: SEQ, mode: "front", stmt: "std::copy(src.begin(), src.end(), std::front_inserter(c));" },
+  { id: "std::fill(all)", on: ITER, mode: "fillall", stmt: "std::fill(c.begin(), c.end(), @Y);" },
+  { id: "std::ranges::fill(all)", on: ITER, mode: "fillall", stmt: "std::ranges::fill(c, @Y);" },
+];
+function freePath(k: CKind, f: Free): CPath {
+  const stmt = f.stmt.replace("ELEM", k === "optional" ? "*c" : "c[1]");
+  const p = { id: f.id, sigs: [f.id], stmt, uses: usesOf(stmt), pre: "", post: "", final: [] as Lbl[] };
+  if (f.mode === "replace") return { ...p, pre: f.stmt.startsWith("C c") ? "" : PRE_REPLACE[k], ...replaced(k, DC_FINAL[k]) };
+  if (f.mode === "aggregate") return { ...p, final: ["Y", "X"] };
+  if (f.mode === "elem") return { ...p, pre: preTwo(k, 1), final: k === "optional" ? ["Y"] : ["X", "Y"] };
+  if (f.mode === "fillall") return { ...p, pre: preTwo(k, 1), final: ["Y", "Y"] };
+  return { ...p, pre: PRE1[k], final: f.mode === "front" ? ["Y", "X"] : ["X", "Y"] };
+}
+
+// Element types and the three placements of Y. Loans: X over r, Z and W over their own vectors,
+// Y over r[0].children (child), r (same) or another vector (disjoint).
+type CV = { id: string; ty: string; mut: boolean; setup: string; x: string; z: string; w: string; q: string; y: Record<string, [string, string]>; du: (raw: string) => string };
+const span = (e: string): Omit<CV, "id" | "mut" | "du"> => ({
+  ty: `std::span<${e}>`,
+  setup: "std::vector<Node> r = mk(); std::vector<Node> other = mk(); std::vector<Node> z = mk(); std::vector<Node> w = mk(); std::vector<Node> q = mk();",
+  x: "V(r)", z: "V(z)", w: "V(w)", q: "V(q)",
+  y: { child: ["V(r[0].children)", "r[0].children"], same: ["V(r)", "r"], disjoint: ["V(other)", "other"] },
+});
+const CVS: CV[] = [
+  { id: "span(Node)", mut: true, ...span("Node"), du: (s) => `std::optional<std::span<Node, 1>> du{std::span<Node>(${s}).first<1>()};` },
+  { id: "span(const_Node)", mut: false, ...span("const Node"), du: (s) => `std::optional<std::span<Node>> du{std::span<Node>(${s})};` },
+  {
+    id: "string_view", ty: "std::string_view", mut: false,
+    setup: "std::string rs(32, 'a'), os(32, 'b'), zs(32, 'c'), ws(32, 'd'), qs(32, 'e');",
+    x: "V(rs)", z: "V(zs)", w: "V(ws)", q: "V(qs)",
+    y: { child: ["V(rs).substr(1)", "rs"], same: ["V(rs)", "rs"], disjoint: ["V(os)", "os"] },
+    du: (s) => `std::optional<std::string_view> du{V(${s})};`,
+  },
+];
+const LOAN: Record<string, string> = { child: "rc", same: "r", disjoint: "o" };
+const cov = (p: string, q: string) => p === q || (p[0] === "r" && q[0] === "r");
+
+type CMeta = { carrier: string; path: string; sit: string; vty: string; where?: number };
+const cmeta = new Map<string, CMeta>();
+const cpathCounts: Record<string, { members: number; stores: number; targets: number; free: number; skipped: number }> = {};
+async function buildCarrierFamily() {
+  const listing: string[] = [];
+  for (const car of CARRIERS) {
+    const ovls = await enumerateCarrier(car.id);
+    const paths: CPath[] = [];
+    let skipped = 0, stores = 0, targets = 0;
+    for (const o of ovls) {
+      const unknown = o.kinds.filter((x) => x.startsWith("?"));
+      const line = `${car.id}\t${o.sig}`;
+      if (o.isConst) continue;
+      // libc++ internals that happen to be public (reserved names) are not part of the interface.
+      if (o.name.startsWith("__")) { listing.push(`${line}\tinternal (reserved name)`); skipped++; continue; }
+      if (NO_STORE[o.name]) { listing.push(`${line}\tnot a store: ${NO_STORE[o.name]}`); skipped++; continue; }
+      if (o.kinds.some((x) => VALUE_KINDS.has(x))) {
+        if (unknown.length) { listing.push(`${line}\tSKIPPED: unknown parameter ${unknown.join(", ")}`); skipped++; continue; }
+        for (const p of storePaths(car, o)) { paths.push(p); listing.push(`${line}\tstore\t${p.id}`); }
+        stores++;
+      } else if (TARGETS[o.name] && o.kinds.length <= 1) {
+        const p = targetPath(car, o);
+        paths.push(p); listing.push(`${line}\ttarget\t${p.id}`); targets++;
+      } else if (unknown.length) {
+        listing.push(`${line}\tSKIPPED: unknown parameter ${unknown.join(", ")}`); skipped++;
+      }
+    }
+    // Fail closed: a parser that matches nothing must not pass as "no false accepts".
+    if (!stores || !targets) throw new Error(`carrier family: found ${stores} store and ${targets} target members of std::${car.id}; the AST parser no longer matches libc++`);
+    const frees = FREE.filter((f) => f.on.includes(car.kind)).map((f) => freePath(car.kind, f));
+    for (const p of frees) listing.push(`${car.id}\t${p.id}\tfree\t${p.id}`);
+    // Overloads that give the same program are one path.
+    const byStmt = new Map<string, CPath>();
+    for (const p of [...paths, ...frees]) {
+      const key = p.pre + p.stmt + p.post;
+      const q = byStmt.get(key);
+      if (q) q.sigs.push(...p.sigs);
+      else byStmt.set(key, p);
+    }
+    cpathCounts[car.id] = { members: stores + targets, stores, targets, free: frees.length, skipped };
+    for (const p of byStmt.values()) for (const v of CVS) for (const sit of Object.keys(v.y)) addCarrierProg(car, p, v, sit);
+  }
+  writeFileSync(join(OUT, "carrier-paths.txt"), listing.join("\n") + "\n");
+}
+function addCarrierProg(car: (typeof CARRIERS)[number], p: CPath, v: CV, sit: string) {
+  const [y, yr] = v.y[sit];
+  const sub = (s: string) => s.replace(/@YR/g, yr).replace(/@Y/g, y).replace(/@X/g, v.x).replace(/@Z/g, v.z).replace(/@W/g, v.w).replace(/@Q/g, v.q);
+  const loan = (l: Lbl) => (l === "Y" ? LOAN[sit] : l === "X" ? "r" : l.toLowerCase());
+  const els = p.final.map((l) => ({ mut: v.mut, owns: true, loans: [loan(l)] }));
+  const ok = multiOk(els, cov);
+  const decls: string[] = [];
+  if (p.uses.includes("yv")) decls.push("V yv = @Y;");
+  if (p.uses.includes("src") || p.uses.includes("inp")) decls.push("std::array<V, 1> src{@Y};");
+  if (p.uses.includes("inp")) decls.push("auto inp = src | std::views::transform([](V e) { return e; });"); // input iterators
+  if (p.uses.includes("dc")) decls.push(DC[car.kind]);
+  if (p.uses.includes("du")) decls.push(v.du(yr));
+  // ASan use: keep a reference through one of an overlapping pair (the child view if there is one),
+  // free through the other, read what was kept.
+  let use = "";
+  if (!ok && car.kind !== "optional") {
+    let pi = -1, pj = -1;
+    for (let i = 0; i < els.length && pi < 0; i++) for (let j = i + 1; j < els.length; j++) if (cov(els[i].loans[0], els[j].loans[0])) { pi = i; pj = j; break; }
+    const [keep, wr] = els[pi].loans[0] === "rc" ? [pi, pj] : [pj, pi];
+    use = `  { const Node& k = c[${keep}][0].children[0]; c[${wr}][0].children = std::vector<Node>(100); sink = sink + k.value; }\n`;
+  }
+  const head = `${CHEADER}#ifdef BODY\nstatic volatile int sink;\n#endif\nvoid test() {\n  ${v.setup}\n  using V = ${v.ty};\n  using C = ${car.ty};\n` +
+    decls.map((d) => `  ${sub(d)}\n`).join("") + (p.pre ? `  ${sub(p.pre)}\n` : "");
+  const src = `${head}  ${sub(p.stmt)}\n` + (p.post ? `  ${sub(p.post)}\n` : "") + `#ifdef BODY\n${use}#endif\n}\n${MAIN}`;
+  // Operator names in words, so no two paths share a file name.
+  const pid = p.id.replace(/operator\[\]/g, "subscript").replace(/operator\*/g, "deref").replace(/operator->/g, "arrow").replace(/operator=/g, "assign-op")
+    .replace(/^\*back_inserter=$/, "back_inserter-target").replace(/&&=$/, "-rvalue-target").replace(/=$/, "-target");
+  const id = `carrier/${car.id}/${pid}/${v.id}/${sit}`;
+  progs.push({ id, family: "carrier", src, expect: ok ? "accept" : "refuse", why: ok ? "multiOk" : "multiOk: two views in the carrier overlap, one writable" });
+  cmeta.set(id, { carrier: car.id, path: p.id, sit, vty: v.id, where: head.split("\n").length });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Run.
 
 const FAMILY = opt("--family");
+mkdirSync(OUT, { recursive: true });
+const sdk = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim();
+const sysroot = sdk ? ["-isysroot", sdk] : [];
+if (!FAMILY || FAMILY === "carrier") await buildCarrierFamily();
 const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
@@ -705,12 +1043,9 @@ if (LIST) {
   for (const p of msel) console.log(`model\t${p.id}`);
   process.exit(0);
 }
-mkdirSync(OUT, { recursive: true });
 // Spell out & and the template brackets so different ids never share a file.
 const fname = (p: { id: string }, suffix = "") =>
   join(OUT, p.id.replace(/&/g, "R").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
-const sdk = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim();
-const sysroot = sdk ? ["-isysroot", sdk] : [];
 
 async function run(cmd: string[]) {
   const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
@@ -721,13 +1056,15 @@ async function pool<A>(items: A[], fn: (a: A) => Promise<void>) {
   let i = 0;
   await Promise.all(Array.from({ length: JOBS }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
-type Verdict = { got: "accept" | "refuse"; err?: string };
+type Verdict = { got: "accept" | "refuse"; err?: string; line?: number };
 async function verdict(f: string, safe = true, pch: string[] = []): Promise<Verdict> {
   const r = await run([CXX, "-std=c++23", ...sysroot, ...(safe ? ["-fsafe-cxx", ...pch] : []), "-fsyntax-only", f]);
+  const errLine = r.err.split("\n").find((l) => l.includes("error:")) ?? "";
   // The message only: the file path holds family names that would match OVERLAP_RE.
-  const firstErr = (r.err.split("\n").find((l) => l.includes("error:")) ?? "").replace(/^.*?error: /, "").trim();
+  const firstErr = errLine.replace(/^.*?error: /, "").trim();
   if (r.code !== 0 && !firstErr) throw new Error(`compiler failed without an error on ${f}:\n${r.err}`);
-  return { got: r.code === 0 ? "accept" : "refuse", err: firstErr || undefined };
+  const at = errLine.startsWith(f) ? Number(errLine.slice(f.length).split(":")[1]) : undefined;
+  return { got: r.code === 0 ? "accept" : "refuse", err: firstErr || undefined, line: at };
 }
 // Plain C++ with the bodies and main (-DBODY) under ASan: is the accepted program a memory error?
 async function asan(f: string) {
@@ -749,10 +1086,22 @@ const pad = (s: string | number, n: number) => String(s).padEnd(n);
 
 type Res = Prog & Verdict & { asan?: string };
 const results: Res[] = [];
+// Carrier programs that plain C++ also rejects (a path that does not exist for that element type).
+const cinvalid: Res[] = [];
+let cpch: string[] = [];
+if (sel.some((p) => p.family === "carrier")) {
+  if (new Set(sel.map((p) => fname(p))).size !== sel.length) throw new Error("two programs share a file name");
+  const h = join(OUT, "carrier-includes.h");
+  writeFileSync(h, CINCLUDES);
+  const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
+  if (b.code === 0) cpch = ["-include-pch", h + ".pch"];
+}
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
-  results.push({ ...p, ...(await verdict(f)) });
+  const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : [])) };
+  if (p.family === "carrier" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
+  else results.push(r);
 });
 
 // Model pairs. A side that plain C++ also rejects is not a Safe C++ verdict: INVALID.
@@ -784,7 +1133,8 @@ await pool(falseAccepts, async (r) => { r.asan = await asan(fname(r)); });
 
 results.sort((a, b) => a.id.localeCompare(b.id));
 mresults.sort((a, b) => a.id.localeCompare(b.id));
-const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept");
+// Carrier false refusals are listed with where the error is, below.
+const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.family !== "carrier");
 const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
   const g = new Map<string, A[]>();
   for (const x of xs) g.set(key(x), [...(g.get(key(x)) ?? []), x]);
@@ -792,7 +1142,7 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
@@ -812,6 +1162,50 @@ if (falseRefuse.length) {
 // Expected refusals by another rule: say whether that rule is what refused them.
 const banned = results.filter((r) => r.ban && r.got === "refuse" && !OVERLAP_RE.test(r.err ?? ""));
 if (banned.length) console.log(`\nrefused by another rule as expected (${banned.map((b) => b.ban).filter((v, i, a) => a.indexOf(v) === i).join(", ")}): ${banned.length}`);
+
+// Carrier family: one row per carrier and path. A refusal the oracle expects but whose first error is
+// not the overlap rule is a MATCH counted apart (OTHER): some blanket rule hides whether the path
+// itself is checked.
+const cres = results.filter((r) => r.family === "carrier");
+if (cres.length || cinvalid.length) {
+  const ccls = (r: Res) => (r.got === r.expect ? (r.got === "refuse" && !OVERLAP_RE.test(r.err ?? "") ? "OTHER" : "MATCH") : r.got === "accept" ? "FALSE-ACCEPT" : "FALSE-REFUSE");
+  const where = (r: Res) => {
+    const m = cmeta.get(r.id)!;
+    return r.line === undefined ? "in a library header" : r.line < m.where! ? "before the path" : r.line === m.where ? "at the path" : "after the path";
+  };
+  console.log("\ncarrier store paths read from libc++ (free functions are a fixed list):");
+  for (const [c, n] of Object.entries(cpathCounts)) console.log(`  ${pad(c, 10)}${pad(`${n.stores} store members`, 18)}${pad(`${n.targets} element targets`, 20)}${pad(`${n.free} free functions`, 19)}${n.skipped} skipped (see carrier-paths.txt)`);
+  for (const car of CARRIERS) {
+    const rows = new Map<string, { rs: Res[]; inv: number }>();
+    const row = (r: Res) => {
+      const m = cmeta.get(r.id)!;
+      if (m.carrier !== car.id) return undefined;
+      if (!rows.has(m.path)) rows.set(m.path, { rs: [], inv: 0 });
+      return rows.get(m.path)!;
+    };
+    for (const r of cres) row(r)?.rs.push(r);
+    for (const r of cinvalid) { const w = row(r); if (w) w.inv++; }
+    if (!rows.size) continue;
+    console.log(`\n${pad(`carrier ${car.id}: path`, 44)}${pad("match", 7)}${pad("other", 7)}${pad("false-accept", 14)}${pad("false-refuse", 14)}invalid`);
+    for (const [path, { rs, inv }] of [...rows].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const n = (c: string) => rs.filter((r) => ccls(r) === c).length;
+      console.log(`  ${pad(path, 42)}${pad(n("MATCH"), 7)}${pad(n("OTHER"), 7)}${pad(n("FALSE-ACCEPT"), 14)}${pad(n("FALSE-REFUSE"), 14)}${inv}`);
+    }
+  }
+  const other = cres.filter((r) => ccls(r) === "OTHER");
+  if (other.length) {
+    console.log(`\ncarrier OTHER (${other.length}): expected refusal, first error from another rule; by error and where:`);
+    for (const [k, rs] of groupBy(other, (r) => `${where(r)}: ${strip(r.err ?? "")}`)) console.log(`  ${pad(rs.length, 5)}${k}\n         e.g. ${rs[0].id}`);
+  }
+  const cfr = cres.filter((r) => ccls(r) === "FALSE-REFUSE");
+  if (cfr.length) {
+    console.log(`\ncarrier FALSE-REFUSE (${cfr.length}), by first error and where:`);
+    for (const [k, rs] of groupBy(cfr, (r) => `${OVERLAP_RE.test(r.err ?? "") ? "overlap rule" : "another rule"} ${where(r)}: ${strip(r.err ?? "")}`)) {
+      const paths = [...new Set(rs.map((r) => `${cmeta.get(r.id)!.carrier}/${cmeta.get(r.id)!.path}`))];
+      console.log(`  ${pad(rs.length, 5)}${k}\n         paths: ${paths.slice(0, 8).join(" ")}${paths.length > 8 ? ` (+${paths.length - 8})` : ""}`);
+    }
+  }
+}
 
 const libAccepts = mresults.filter((r) => r.cls === "LIB-ACCEPT");
 if (mresults.length) {
