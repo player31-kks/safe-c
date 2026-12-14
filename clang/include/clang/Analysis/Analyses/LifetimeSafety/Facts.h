@@ -452,6 +452,10 @@ public:
     None,
     Exchange,    // one of the two values std::swap or a member swap exchanges
     CopiedValue, // the value push_back/emplace_back/insert copies in
+    Capture,     // a place a lambda given to an algorithm captures by
+                 // non-const reference
+    Inner,       // a borrow held inside another argument: compared only with
+                 // the Capture places
   };
   struct Arg {
     OriginID OID;

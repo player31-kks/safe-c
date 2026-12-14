@@ -644,6 +644,12 @@ public:
         // borrows): two views of one argument.
         if (Args[I].E == Args[J].E)
           continue;
+        // A borrow inside another argument is compared only with what a
+        // lambda changes through its captures.
+        using LA = SafeCXXCallFact::LibraryAlias;
+        if ((Args[I].Alias == LA::Inner && Args[J].Alias != LA::Capture) ||
+            (Args[J].Alias == LA::Inner && Args[I].Alias != LA::Capture))
+          continue;
         if (Partners(I, J) || Args[I].K == K::Position ||
             Args[J].K == K::Position || (Args[I].InPlace && Args[J].InPlace))
           continue;

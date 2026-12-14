@@ -1042,6 +1042,18 @@ static bool isOwnedValueType(QualType T) {
 
 static int copiedValueArg(const FunctionDecl *FD, ArrayRef<const Expr *> Args);
 
+// A capture by non-const reference of an object with an inside (Sema allows
+// one only in a lambda given straight to a standard algorithm).
+static bool isChangingCapture(const LambdaCapture &C) {
+  if (C.getCaptureKind() != LCK_ByRef || !C.capturesVariable())
+    return false;
+  QualType T = C.getCapturedVar()->getType().getNonReferenceType();
+  return !T.isConstQualified() && !T->isScalarType();
+}
+static bool changesCaptures(const LambdaExpr *LE) {
+  return llvm::any_of(LE->captures(), isChangingCapture);
+}
+
 // Library calls whose arguments the standard lets alias in one known way;
 // the checker then allows exactly that way (LifetimeChecker::aliasAllowed).
 static void markLibraryAliases(const FunctionDecl *FD,
@@ -1119,6 +1131,37 @@ static int copiedValueArg(const FunctionDecl *FD,
       !isOwnedValueType(T))
     return -1;
   return Value;
+}
+
+// A lambda given to a standard algorithm that changes what it captures by
+// reference ([algorithms.requirements]: the algorithm calls it only before
+// it returns and keeps no copy, so each capture is a borrow for the call).
+// Each such place is a mutable argument of the call, so it may overlap no
+// other argument, nothing inside one (Inner) and no other capture; the other
+// captures are what the lambda holds, read while it runs.
+void FactsGenerator::addAlgorithmCaptures(
+    const LambdaExpr *LE, llvm::SmallVectorImpl<SafeCXXCallFact::Arg> &Out) {
+  using K = SafeCXXCallFact::ArgKind;
+  auto Init = LE->capture_init_begin();
+  for (const LambdaCapture &C : LE->captures()) {
+    const Expr *E = *Init++;
+    OriginList *L = E ? getOriginsList(*E) : nullptr;
+    if (!L)
+      continue;
+    if (isChangingCapture(C)) {
+      SafeCXXCallFact::Arg A{L->getOuterOriginID(), E, K::Mutable, -1,
+                             false, false, false};
+      A.Alias = SafeCXXCallFact::LibraryAlias::Capture;
+      Out.push_back(A);
+      continue;
+    }
+    // A copy holds what the variable holds, not the variable.
+    if (C.getCaptureKind() == LCK_ByCopy && E->isGLValue())
+      L = L->peelOuterOrigin();
+    for (; L; L = L->peelOuterOrigin())
+      Out.push_back(
+          {L->getOuterOriginID(), E, K::Shared, -1, false, false, false});
+  }
 }
 
 void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
@@ -1217,6 +1260,13 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
     } else {
       QualType T = P->getType();
       const auto *LRD = T.getNonReferenceType()->getAsCXXRecordDecl();
+      if (const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
+          LE && Library && changesCaptures(LE)) {
+        addAlgorithmCaptures(LE, Out);
+        while (Roles.size() < Out.size())
+          Roles.push_back(LibraryParam());
+        continue;
+      }
       if (LRD && LRD->isLambda()) {
         // A lambda's captures are borrows the callee may read while it
         // writes through the other arguments. A named one that captures by
@@ -1353,6 +1403,22 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         Out[I].InPlace = true;
     }
   markLibraryAliases(FD, Args, Out);
+  // Everything the other arguments hold inside them, against the places a
+  // lambda changes through its captures.
+  if (llvm::any_of(Out, [](const SafeCXXCallFact::Arg &A) {
+        return A.Alias == SafeCXXCallFact::LibraryAlias::Capture;
+      }))
+    for (const Expr *A : Args) {
+      if (isa<LambdaExpr>(A->IgnoreImplicit()))
+        continue;
+      OriginList *L = getOriginsList(*A);
+      for (L = L ? L->peelOuterOrigin() : nullptr; L; L = L->peelOuterOrigin()) {
+        SafeCXXCallFact::Arg In{L->getOuterOriginID(), A, K::Shared, -1,
+                                false, false, false};
+        In.Alias = SafeCXXCallFact::LibraryAlias::Inner;
+        Out.push_back(In);
+      }
+    }
   if (Out.size() < 2 && Object < 0)
     return;
   CurrentBlockFacts.push_back(FactMgr.createFact<SafeCXXCallFact>(
@@ -2770,8 +2836,19 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
       // A named lambda handed to an algorithm: each call can write through
       // its captures.
       if (isSafeCXXBorrowingClosure(Target->getAsCXXRecordDecl())) {
-        if (!isa<LambdaExpr>(Args[I]->IgnoreImplicit()))
+        const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
+        if (!LE)
           InvalidateTarget(Args[I]);
+        // One given straight to an algorithm changes only what it captures
+        // by non-const reference (addAlgorithmCaptures).
+        else if (changesCaptures(LE)) {
+          auto Init = LE->capture_init_begin();
+          for (const LambdaCapture &C : LE->captures()) {
+            const Expr *E = *Init++;
+            if (E && isChangingCapture(C))
+              Invalidate(E);
+          }
+        }
       } else if ((isPointerLikeType(Target) || isLibraryIteratorType(Target)) &&
                  !viewIsConst(Target)) {
         StringRef Alg = libraryAlgorithmName(FD);

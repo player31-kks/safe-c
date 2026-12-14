@@ -88,6 +88,15 @@ void over_span(std::span<Node> s) {
     views.push_back(std::span<Node>(n.children));
   visit(views);
 }
+// Changing the pass's own element before viewing it.
+void grow_then_view(std::vector<std::vector<Node>> &g) {
+  Views views;
+  for (auto &row : g) {
+    row.push_back(Node());
+    views.push_back(std::span<Node>(row));
+  }
+  visit(views);
+}
 // Two different parts of the same element.
 void two_fields(std::vector<Node> &nodes) {
   Views views;

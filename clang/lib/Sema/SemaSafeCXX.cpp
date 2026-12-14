@@ -2353,6 +2353,10 @@ public:
 
 private:
   llvm::SmallPtrSet<const LambdaExpr *, 4> AllowedLambdas;
+  // Lambdas passed straight to a standard algorithm (not a wait predicate):
+  // they may change what they capture by reference; the lifetime analysis
+  // checks those places against the call's other arguments.
+  llvm::SmallPtrSet<const LambdaExpr *, 4> AlgorithmLambdas;
   // A condition variable wait's predicate. Waits stand only at the start of
   // a monitor method, where no borrow exists yet, so it may change this.
   llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
@@ -3353,7 +3357,12 @@ public:
               "capture it by copy, e.g. [sv]");
           continue;
         }
-        if (!T.isConstQualified() && !T->isScalarType())
+        // [algorithms.requirements]: an algorithm calls its function
+        // object only before it returns and keeps no copy, so a capture by
+        // reference is a borrow for the call; the lifetime analysis checks
+        // it as a mutable argument of the call (handleAlgorithmCaptures).
+        if (!T.isConstQualified() && !T->isScalarType() &&
+            !AlgorithmLambdas.contains(LE))
           ban(S, Loc, "capturing a non-const object by reference",
               "capture it as const, e.g. [&x = std::as_const(x)], or by "
               "value");
@@ -4758,6 +4767,8 @@ public:
               MD && MD->getParent()->getIdentifier() &&
               isConditionVariable(MD->getParent()))
             CVPredicates.insert(LE);
+          else if (callsArgumentSynchronously(FD))
+            AlgorithmLambdas.insert(LE);
         }
     }
     if (isa<CXXDestructorDecl>(FD) &&

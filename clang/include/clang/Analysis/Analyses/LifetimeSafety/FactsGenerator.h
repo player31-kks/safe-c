@@ -271,6 +271,8 @@ private:
   // visit a distinct element each pass (trackLoopElements).
   llvm::DenseMap<const DeclStmt *, const CXXForRangeStmt *> LoopElementStmts;
   void trackLoopElements(const CXXForRangeStmt &S);
+  void addAlgorithmCaptures(const LambdaExpr *LE,
+                            llvm::SmallVectorImpl<SafeCXXCallFact::Arg> &Out);
   // Facts that set the "all" origin of a value with several lifetime
   // parameters and already set the parameters' own origins.
   llvm::DenseSet<const Fact *> ParamExempt;
