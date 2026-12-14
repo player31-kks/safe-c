@@ -221,7 +221,15 @@ public:
         {"a variable whose destructor may read what it borrows, holding a "
          "borrow of a variable declared after it",
          "on every exit from the scope, an exception's included, the later "
-         "variable is destroyed first; declare what it borrows before it"}};
+         "variable is destroyed first; declare what it borrows before it"},
+        {"a view that overlaps one already in the container",
+         "a function given the container may write through one view while "
+         "it reads another; keep views that overlap in separate containers, "
+         "or store indices"},
+        {"filling a container of views that can write elements owning memory "
+         "other than one view at a time",
+         "one view could land in several elements; add each with push_back, "
+         "insert, emplace_back or v[i] = view"}};
     S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
   }
 

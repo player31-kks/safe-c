@@ -1,0 +1,28 @@
+// expect: a view that overlaps one already in the container
+// The same with the read-only span entering first: the writable span that
+// enters second is compared with it.
+#include <cstdio>
+#include <span>
+#include <vector>
+struct Node {
+  std::vector<Node> children;
+  int value = 42;
+};
+struct [[gsl::Pointer]] Mixed {
+  std::span<Node> w;
+  std::span<const Node> r;
+  Mixed(std::span<Node> w, std::span<const Node> r) : w(w), r(r) {}
+};
+void visit(std::vector<Mixed> v) {
+  v[1].w[0].children.reserve(v[1].w[0].children.capacity() + 1);
+  printf("%d\n", v[0].r[0].value);
+}
+int main() {
+  std::vector<Node> roots(1), other(1);
+  roots[0].children.reserve(65536);
+  roots[0].children.resize(1);
+  std::vector<Mixed> v;
+  v.push_back(Mixed(std::span<Node>(other), std::span<const Node>(roots[0].children)));
+  v.push_back(Mixed(std::span<Node>(roots), std::span<const Node>()));
+  visit(v);
+}

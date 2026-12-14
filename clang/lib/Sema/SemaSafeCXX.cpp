@@ -657,82 +657,15 @@ static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
   });
 }
 
-// A view that can write elements owning memory: some path through it (a
-// reference, pointer, iterator or std::span, a std holder of one, or a field
-// of a checked view class of our own) reaches a non-const object that is not
-// trivially destructible (Node, which holds a vector). Two of them that
-// overlap let a write through one (growing a vector) free what the other
-// reads. Elements that are trivially destructible can be written through two
-// views without freeing anything. An __unsafe view class is trusted code
-// that decides itself what it hands out.
 static bool viewPointsAtConst(QualType T);
-static bool ownsMemory(QualType E) {
-  return E->isDependentType() || E->isIncompleteType() ||
-         E.isDestructedType() != QualType::DK_none;
-}
-static bool isWritableOwningView(QualType V, unsigned Depth = 0) {
-  // Too deep to follow: assume it can write.
-  if (Depth > 8)
-    return true;
-  if (V->isReferenceType() || V->isPointerType()) {
-    QualType E = V->getPointeeType();
-    return !E.isConstQualified() && ownsMemory(E);
-  }
-  V = V.getCanonicalType();
-  const auto *RD = V->getAsCXXRecordDecl();
-  if (!RD)
-    return false;
-  if (isInStd(RD)) {
-    if (stdRecordName(V) == "span") {
-      const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-      if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
-          CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
-        return false;
-      QualType E = CTSD->getTemplateArgs()[0].getAsType();
-      return !E.isConstQualified() && ownsMemory(E);
-    }
-    if (lifetimes::isLibraryIteratorType(V)) {
-      // Writes through its reference type unless that is const.
-      for (const NamedDecl *ND :
-           RD->lookup(&RD->getASTContext().Idents.get("reference")))
-        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND))
-          return isWritableOwningView(TD->getUnderlyingType(), Depth + 1);
-      return true;
-    }
-    // optional<span<Node>>, array<span<Node>, 2>: what they hold.
-    if (QualType In = lifetimes::getSafeCXXContainedView(V); !In.isNull())
-      return isWritableOwningView(In, Depth + 1);
-    return false;
-  }
-  if (lifetimes::isSafeCXXTrustedClass(RD))
-    return false;
-  if (!RD->hasDefinition())
-    return true;
-  const CXXRecordDecl *Def = RD->getDefinition();
-  for (const CXXBaseSpecifier &B : Def->bases())
-    if (isWritableOwningView(B.getType(), Depth + 1))
-      return true;
-  for (const FieldDecl *F : Def->fields())
-    if (isWritableOwningView(F->getType(), Depth + 1))
-      return true;
-  return false;
-}
 
-// A container of several such views (vector<span<Node>>, an array of two
-// spans, a span of them). The checker tracks the container as one borrow and
-// never compares its elements with each other, and a library algorithm may
-// hand two of them to one callback. An optional or a smart pointer holds one
-// view at most.
-static bool holdsOverlappingWritableViews(QualType T) {
-  T = T.getNonReferenceType().getCanonicalType();
-  QualType V = lifetimes::getSafeCXXContainedView(T);
-  if (V.isNull())
-    return false;
-  StringRef N = stdRecordName(T);
-  if (N == "optional" || N == "unique_ptr" || N == "shared_ptr")
-    return false;
-  return isWritableOwningView(V);
-}
+// A container of several views that can write elements owning memory is a
+// multi-borrow value: the borrow checker keeps its elements disjoint by
+// checking every view that enters it (FactsGenerator's
+// checkMultiBorrowEntry). One returned by a call the checker cannot follow is
+// refused. (A global or static holding a view is refused by
+// the rule for statics, so no initializer goes unchecked.)
+using lifetimes::holdsSeveralWritableOwningViews;
 
 static void banOverlappingWritableViews(Sema &S, SourceLocation L) {
   ban(S, L,
@@ -3270,10 +3203,17 @@ public:
       checkListConstructors(IL->getArrayFiller());
   }
 
-  bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *E) {
-    if (holdsOverlappingWritableViews(E->getType()))
-      banOverlappingWritableViews(S, E->getBeginLoc());
-    return true;
+  // A multi-borrow value is built by a checked step (a braced list, a
+  // library call) or returned by a function whose body the checker sees and
+  // holds to the same checks. One returned by a call it cannot follow (a
+  // declaration only, a function pointer) is refused.
+  void checkUnseenMultiBorrow(const CallExpr *CE) {
+    if (!holdsSeveralWritableOwningViews(CE->getType()) || CE->isGLValue())
+      return;
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (!FD ||
+        (!isInStd(FD) && !FD->hasBody() && !FD->isTemplateInstantiation()))
+      banOverlappingWritableViews(S, CE->getBeginLoc());
   }
 
   bool VisitInitListExpr(InitListExpr *E) {
@@ -3521,8 +3461,6 @@ public:
       ban(S, VD->getLocation(),
           "a variable whose type holds a borrow inside a class",
           "keep the reference, view or iterator in a variable of its own");
-    if (holdsOverlappingWritableViews(T))
-      banOverlappingWritableViews(S, VD->getLocation());
     return true;
   }
 
@@ -5425,6 +5363,7 @@ public:
 
   bool VisitCallExpr(CallExpr *CE) {
     checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
+    checkUnseenMultiBorrow(CE);
     noteStdinUse(CE);
     // An immediately called lambda cannot outlive its captures.
     if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
@@ -7915,8 +7854,6 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "pointer, view or iterator",
             "return the new view or iterator instead");
     for (const ParmVarDecl *P : FD->parameters()) {
-      if (holdsOverlappingWritableViews(P->getType()))
-        banOverlappingWritableViews(S, P->getLocation());
       QualType PT = P->getType(), PObj = PT.getNonReferenceType();
       // A lambda or std::function parameter is held to the capture rules.
       const auto *PRD = PObj->getAsCXXRecordDecl();
@@ -7930,8 +7867,6 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
             "a parameter whose type holds a borrow inside a class",
             "take the reference, view or iterator as a parameter of its own");
     }
-    if (holdsOverlappingWritableViews(FD->getReturnType()))
-      banOverlappingWritableViews(S, FD->getLocation());
     if (isMutableBorrowRef(FD->getReturnType()))
       ban(S, FD->getLocation(),
           "returning a non-const reference to a reference, pointer, view or "

@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // An unnamed array of two overlapping spans handed to a library algorithm:
 // the library passes both to the callback, which frees what the other reads.
 #include <algorithm>

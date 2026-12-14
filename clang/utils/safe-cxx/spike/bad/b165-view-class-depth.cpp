@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // A view class nested past the depth limit counted as not writable.
 #include <cstdio>
 #include <span>

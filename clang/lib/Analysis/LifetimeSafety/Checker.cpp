@@ -605,6 +605,10 @@ public:
   void checkSafeCXXCall(const SafeCXXCallFact *F) {
     if (!SemaHelper)
       return;
+    if (F->isViewEntry()) {
+      checkViewEntry(F);
+      return;
+    }
     using K = SafeCXXCallFact::ArgKind;
     llvm::ArrayRef<SafeCXXCallFact::Arg> Args = F->getArgs();
     const LoanManager &LM = FactMgr.getLoanMgr();
@@ -617,12 +621,6 @@ public:
     auto Depth = [&](LoanID L) {
       return LoanManager::interiorDepth(LM.getLoan(L)->getAccessPath());
     };
-    // An iterator a library algorithm writes through counts as a mutable
-    // borrow too; the two ends of one range are one borrow, and a position is
-    // judged by the position rule below.
-    auto IsMut = [&](unsigned I) {
-      return Args[I].K == K::Mutable || Args[I].Writes;
-    };
     auto Partners = [&](unsigned I, unsigned J) {
       return (Args[I].K == K::RangeEnd && Args[I].Partner == (int)J) ||
              (Args[J].K == K::RangeEnd && Args[J].Partner == (int)I);
@@ -634,9 +632,8 @@ public:
         // borrows): two views of one argument.
         if (Args[I].E == Args[J].E)
           continue;
-        if ((!IsMut(I) && !IsMut(J)) || Partners(I, J) ||
-            Args[I].K == K::Position || Args[J].K == K::Position ||
-            (Args[I].InPlace && Args[J].InPlace))
+        if (Partners(I, J) || Args[I].K == K::Position ||
+            Args[J].K == K::Position || (Args[I].InPlace && Args[J].InPlace))
           continue;
         // Positions into one range given together (first, middle, last) are
         // the normal form; only an output iterator must not overlap them.
@@ -650,12 +647,10 @@ public:
         if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output &&
             !OtherRange)
           continue;
-        for (LoanID A : Loans(I))
-          for (LoanID B : Loans(J))
-            if (safeCXXMayOverlap(PathOf(A), PathOf(B))) {
-              SemaHelper->reportSafeCXXCall(Args[J].E, 0);
-              return;
-            }
+        if (borrowsConflict(F, Args[I], Args[J])) {
+          SemaHelper->reportSafeCXXCall(Args[J].E, 0);
+          return;
+        }
       }
     // A position must point into the call's object. Below an element of
     // another container (depth > 0) loans cannot tell the elements apart, so
@@ -694,6 +689,55 @@ public:
       }
       if (!OK)
         SemaHelper->reportSafeCXXCall(Args[I].E, 2);
+    }
+  }
+
+  // Call-site rule 5 (Rust's rule for &mut) on two borrows: they conflict if
+  // either can write (a mutable argument, an iterator an algorithm writes
+  // through, an element of a value whose elements can move memory) and
+  // their loans may overlap. The mutable-argument rule and the multi-borrow
+  // entry check both use it, so they are the same rule.
+  bool borrowsConflict(const Fact *F, const SafeCXXCallFact::Arg &X,
+                       const SafeCXXCallFact::Arg &Y) {
+    auto Writes = [](const SafeCXXCallFact::Arg &A) {
+      return A.K == SafeCXXCallFact::ArgKind::Mutable || A.Writes;
+    };
+    if (!Writes(X) && !Writes(Y))
+      return false;
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    for (LoanID A : LoanPropagation.getLoans(X.OID, F))
+      for (LoanID B : LoanPropagation.getLoans(Y.OID, F))
+        if (safeCXXMayOverlap(safeCXXPath(LM.getLoan(A)->getAccessPath()),
+                              safeCXXPath(LM.getLoan(B)->getAccessPath())))
+          return true;
+    return false;
+  }
+
+  // Borrows entering a multi-borrow value (FactsGenerator's
+  // checkMultiBorrowEntry). Its origin holds every element's loans, so a new
+  // borrow that conflicts with none of them conflicts with no element, in
+  // either direction: a const view entering is compared with elements that
+  // can write, as a writable one is with every element.
+  void checkViewEntry(const SafeCXXCallFact *F) {
+    using E = SafeCXXCallFact::ViewEntry;
+    llvm::ArrayRef<SafeCXXCallFact::Arg> Args = F->getArgs();
+    for (const SafeCXXCallFact::Arg &A : Args)
+      if (A.Entry == E::Fill) {
+        SemaHelper->reportSafeCXXCall(A.E, 11);
+        return;
+      }
+    for (unsigned I = 0; I < Args.size(); ++I) {
+      if (Args[I].Entry != E::Compare && Args[I].Entry != E::Pairwise)
+        continue;
+      for (unsigned J = 0; J < Args.size(); ++J) {
+        bool Against = Args[J].Entry == E::Target ||
+                       (J < I && Args[I].Entry == E::Pairwise &&
+                        Args[J].Entry == E::Pairwise);
+        if (Against && borrowsConflict(F, Args[I], Args[J])) {
+          SemaHelper->reportSafeCXXCall(Args[I].E, 10);
+          return;
+        }
+      }
     }
   }
 

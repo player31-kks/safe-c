@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // The same with a vector<Node>::iterator field.
 #include <vector>
 #include <span>

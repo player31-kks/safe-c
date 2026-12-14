@@ -1,4 +1,4 @@
-// expect: a container of several views that can write elements owning memory
+// expect: a view that overlaps one already in the container
 // A container of overlapping spans returned from a function and used unnamed.
 #include <vector>
 #include <span>
