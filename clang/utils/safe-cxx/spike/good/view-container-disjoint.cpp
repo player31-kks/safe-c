@@ -46,13 +46,13 @@ int main() {
   more.emplace_back(d);
   more.emplace_back(e);
   bool sorted = std::ranges::is_sorted(
-      more, [](std::span<Node> x, std::span<Node> y) {
+      more, [](std::span<const Node> x, std::span<const Node> y) {
         return x[0].value < y[0].value;
       });
 
   std::vector<Node> f(1), g(1);
   std::array<std::span<Node>, 2> arr{std::span<Node>(f), std::span<Node>(g)};
-  std::ranges::sort(arr, [](std::span<Node> x, std::span<Node> y) {
+  std::ranges::sort(arr, [](std::span<const Node> x, std::span<const Node> y) {
     return x.size() < y.size();
   });
 
