@@ -181,6 +181,15 @@ it); write the iterator form. Any other output (`s.begin() + 1`, another contain
   capture a view, a trusted class object or a container of them: a call could give it new borrows the checker does
   not see. Such a lambda may
   also capture `this` in a const method and const reference parameters, which it can only read.
+- A lambda, function or function object the library calls (and your `<`, `==`, `=` and `swap` on types the library
+  sorts, compares or moves) is checked as if the library might pass one object as two arguments:
+  - writing through one parameter while using another is refused; take parameters by value or as views of const
+    (`std::span<const T>`);
+  - where the library assigns the result back over an argument (`std::transform` in place, `std::accumulate`,
+    `std::reduce`, `std::ranges::fold_left`, the scans), returning a reference or view into an argument is refused;
+    return by value. Projections (`std::ranges::sort(v, {}, &P::name)`), `std::max` and `std::min` may return
+    references;
+  - a `mutable` lambda may not keep a view, iterator or container of views from one call to the next; keep an index.
 
 ## View classes
 
@@ -213,6 +222,12 @@ as one value that borrows everything any element borrows:
   it instead.
 - A view class may not hold a span or iterator over views as a field: a field carries one borrow, and those carry two.
 - Assigning a view variable ends references to it (`const std::string_view &r = sv; sv = s;` ends `r`).
+- Two views where one can write into what the other covers may not be in one container (`std::span<Node>` over `r`
+  and over `r[0].children`, or the same `r` twice). Views of separate objects, and read-only views, may. This holds for
+  every way the container gains an element. A container of views passed to a function is compared with the other
+  arguments by what its elements borrow.
+- `std::remove_if`, `std::unique` and `std::erase_if` over a container of writable views are refused: their moves can
+  leave two equal views.
 
 ## Your own containers
 

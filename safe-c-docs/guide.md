@@ -383,7 +383,7 @@ bugs. If you can, please [report it](https://github.com/safe-c-project/safe-c/is
 | Larger ports, each in its own repo with the whole port as one PR | Safe C: [zstd](https://github.com/safe-c-project/zstd-safe) ([diff](https://github.com/safe-c-project/zstd-safe/pull/1)), [md4c](https://github.com/safe-c-project/md4c-safe) ([diff](https://github.com/safe-c-project/md4c-safe/pull/1)), [littlefs](https://github.com/safe-c-project/littlefs-safe-c) ([diff](https://github.com/safe-c-project/littlefs-safe-c/pull/1)), [lz4](https://github.com/safe-c-project/lz4-safe-c) ([diff](https://github.com/safe-c-project/lz4-safe-c/pull/1)). Safe C++: [RE2](https://github.com/safe-c-project/re2-safe) ([diff](https://github.com/safe-c-project/re2-safe/pull/1)), [LevelDB](https://github.com/safe-c-project/leveldb-safe) ([diff](https://github.com/safe-c-project/leveldb-safe/pull/1)), [yaml-cpp](https://github.com/safe-c-project/yaml-cpp-safe) ([diff](https://github.com/safe-c-project/yaml-cpp-safe/pull/1)), [{fmt}](https://github.com/safe-c-project/fmt-safe) ([diff](https://github.com/safe-c-project/fmt-safe/pull/1)), [ninja](https://github.com/safe-c-project/ninja-safe) ([diff](https://github.com/safe-c-project/ninja-safe/pull/1)), [cxxopts](https://github.com/safe-c-project/cxxopts-safe) ([diff](https://github.com/safe-c-project/cxxopts-safe/pull/1)) |
 | Safe C++ proposal (P3390) | 173 examples from the proposal, *Why Safety Profiles Failed* and the std2 tests: no memory error accepted ([comparison](https://github.com/safe-c-project/p3390-vs-fsafe-cxx)) |
 
-Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](../safe-c-lean/SafeCxx)), and every hole found by its rounds and by the API generator is closed and kept as a test (see [Safe C++](#safe-c-1) above).
+Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](../safe-c-lean/SafeCxx)), every hole found by its rounds and by the API generator is closed and kept as a test, and a generated gate checks the compiler against those rules on every change (about 8,500 programs: argument and value overlap, every way libc++ stores a view into a container, and each standard algorithm call against a checked loop doing the same work) (see [Safe C++](#safe-c-1) above).
 
 ## FAQ
 
@@ -539,11 +539,19 @@ The rules, in short:
 - Only the function's declaration is used, never its body, so this works across files. With no
   annotation, a returned borrow is assumed to point into every reference argument; `[[clang::lifetimebound]]`
   narrows that.
-- At a call, an argument can't overlap another argument passed by mutable reference.
+- At a call, an argument can't overlap another argument passed by mutable reference. A container of views counts
+  as everything its elements borrow.
+- A value can't hold two views where one can write into what the other covers, such as a `std::vector` holding
+  `std::span<Node>` over `r` and over `r[0].children`. Read-only views (`std::span<const T>`, `std::string_view`) may
+  overlap.
+- Code the standard library calls back into (a lambda or function passed to an algorithm, and operators like `<`, `==`
+  and `=`) has no checked call site, so it follows one contract: its reference and view parameters may be the same
+  object; where the library stores its result back over an argument (`std::transform` in place, `std::accumulate`),
+  the result can't borrow from the arguments; and a `mutable` one keeps no view or iterator from one call to the next.
 - Using a borrow after it has ended is an error.
 
 This only works if a function can't reach your object some way other than its arguments. So the other ways are closed:
-mutable globals and statics are refused, raw pointer and reference fields are refused (a view class declares its
+mutable globals and statics are refused (except `std::atomic` numbers, bools and enums), raw pointer and reference fields are refused (a view class declares its
 lifetimes), an object shared through `std::shared_ptr` can't be changed (use `std::shared_ptr<const T>`), and a
 thread gets only what it owns, or one exclusive borrow each through `safe::join`.
 
