@@ -1335,6 +1335,15 @@ static bool isWritableParamType(QualType T, QualType Elem = QualType()) {
   }
   return lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T);
 }
+// The function an argument names: f or &f.
+static const FunctionDecl *calledFunction(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (const auto *UO = dyn_cast<UnaryOperator>(E);
+      UO && UO->getOpcode() == UO_AddrOf)
+    E = UO->getSubExpr()->IgnoreParenImpCasts();
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  return DRE ? dyn_cast<FunctionDecl>(DRE->getDecl()) : nullptr;
+}
 static bool isWritableRefParam(const ParmVarDecl *P) {
   return isWritableParamType(P->getType());
 }
@@ -4988,17 +4997,186 @@ public:
     // twice: a comparator, predicate or operation of two parameters, or a
     // projection, cannot take them by writable reference.
     QualType Elem = isInStd(FD) ? libraryElementType(Args) : QualType();
+    // The library calls a callable it is given with no checked call site,
+    // so the contract for a library-callable function is checked here and
+    // in its body (lifetimes::isSafeCXXLibraryCallable). Two parts are
+    // checked here:
+    // - its result may not borrow from what it is given where the library
+    //   assigns the result over an argument (acc = op(acc, x) in
+    //   std::accumulate, *it = f(*it) in an in-place std::transform). A
+    //   reference to a scalar is only copied; elsewhere the result goes to a
+    //   separate output or back to the caller (a projection, std::visit).
+    // - a callable the library may change between calls (a mutable lambda,
+    //   a non-const operator()) may not keep a borrow in its own state if
+    //   what one call stores may be freed before the next: a parameter taken
+    //   by value dies with the call, and an element the callable or the
+    //   algorithm writes may reallocate what it owns.
+    StringRef AlgName = isInStd(FD) ? calledName(FD) : StringRef();
+    static const llvm::StringSet<> AssignsResult = {"accumulate",
+                                                    "reduce",
+                                                    "fold_left",
+                                                    "fold_left_first",
+                                                    "fold_right",
+                                                    "fold_right_last",
+                                                    "inner_product",
+                                                    "transform_reduce",
+                                                    "partial_sum",
+                                                    "inclusive_scan",
+                                                    "exclusive_scan",
+                                                    "transform_inclusive_scan",
+                                                    "transform_exclusive_scan",
+                                                    "adjacent_difference"};
+    bool AccOnly = AlgName == "accumulate" || AlgName == "fold_left" ||
+                   AlgName == "fold_left_first" || AlgName == "inner_product";
+    bool ResultOverArg =
+        AssignsResult.contains(AlgName) ||
+        (AlgName == "transform" &&
+         lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)));
+    // Algorithms that change no element and no argument between calls.
+    static const llvm::StringSet<> KeepsElements = {"for_each",
+                                                    "for_each_n",
+                                                    "find_if",
+                                                    "find_if_not",
+                                                    "count_if",
+                                                    "any_of",
+                                                    "all_of",
+                                                    "none_of",
+                                                    "is_sorted",
+                                                    "is_sorted_until",
+                                                    "max_element",
+                                                    "min_element",
+                                                    "minmax_element",
+                                                    "adjacent_find",
+                                                    "equal",
+                                                    "mismatch",
+                                                    "max",
+                                                    "min",
+                                                    "minmax",
+                                                    "clamp",
+                                                    "lower_bound",
+                                                    "upper_bound",
+                                                    "binary_search",
+                                                    "equal_range",
+                                                    "is_partitioned",
+                                                    "partition_point",
+                                                    "includes",
+                                                    "lexicographical_compare",
+                                                    "find_end",
+                                                    "find_first_of",
+                                                    "search",
+                                                    "search_n",
+                                                    "is_heap",
+                                                    "is_heap_until",
+                                                    "is_permutation",
+                                                    "copy_if",
+                                                    "remove_copy_if",
+                                                    "replace_copy_if",
+                                                    "unique_copy",
+                                                    "merge",
+                                                    "set_union",
+                                                    "set_intersection",
+                                                    "set_difference",
+                                                    "set_symmetric_difference"};
+    bool ChangesElements =
+        !KeepsElements.contains(AlgName) &&
+        !(AlgName == "transform" &&
+          !lifetimes::isInPlaceTransform(FD, Args.drop_front(Shift)));
+    // A value that owns memory a borrow may point into (a std::string, a
+    // Node), as opposed to a scalar or a view, whose targets stay put when
+    // the view is copied or dies. A deduced type is judged by Elem.
+    auto Owns = [&](QualType T) {
+      T = T.getNonReferenceType();
+      if (T->isDependentType() || T->isUndeducedType()) {
+        if (Elem.isNull())
+          return true;
+        T = Elem.getNonReferenceType();
+      }
+      return T->isRecordType() && !lifetimes::isPointerLikeType(T);
+    };
+    auto CheckContract = [&](unsigned I, const CXXRecordDecl *RD,
+                             ArrayRef<const FunctionDecl *> Ops,
+                             const FunctionProtoType *FPT,
+                             const FunctionDecl *Fn) {
+      auto BorrowingResult = [](QualType R) {
+        if (R->isReferenceType()) {
+          QualType P = R.getNonReferenceType();
+          return !P->isScalarType() || P->isPointerType();
+        }
+        return !R->isDependentType() && !R->isUndeducedType() &&
+               containsBorrow(R);
+      };
+      // accumulate and fold_left assign op(acc, x) to acc only: a result that
+      // cannot borrow acc (taken by value, or not among the parameters the
+      // result borrows, [[clang::lifetimebound]] written or inferred) is
+      // copied from x, a different object.
+      auto MayBorrowAcc = [&](const FunctionDecl *Op) {
+        if (!Op || !AccOnly || Op->getNumParams() == 0)
+          return true;
+        const ParmVarDecl *Acc = Op->getParamDecl(0);
+        if (!Acc->getType()->isReferenceType() &&
+            !lifetimes::isPointerLikeType(Acc->getType()) &&
+            !Acc->getType()->isDependentType())
+          return false;
+        Op = Op->getMostRecentDecl();
+        bool Any = llvm::any_of(Op->parameters(), [](const ParmVarDecl *P) {
+          return P->hasAttr<LifetimeBoundAttr>();
+        });
+        return !Any || Op->getParamDecl(0)->hasAttr<LifetimeBoundAttr>();
+      };
+      bool Borrows =
+          FPT && BorrowingResult(FPT->getReturnType()) && MayBorrowAcc(Fn);
+      for (const FunctionDecl *Op : Ops)
+        Borrows |= BorrowingResult(Op->getReturnType()) && MayBorrowAcc(Op);
+      if (Borrows && ResultOverArg &&
+          RoleOf(I).Role != LibraryParamRole::Projection)
+        ban(S, Args[I]->getBeginLoc(),
+            "a callable returning a reference or view handed to a library "
+            "function",
+            "the library may store the result over the object it borrows "
+            "from (an in-place std::transform, std::accumulate); return by "
+            "value");
+      bool Changes = llvm::any_of(Ops, [](const FunctionDecl *Op) {
+        const auto *MD = dyn_cast<CXXMethodDecl>(Op);
+        return MD && MD->isInstance() && !MD->isConst();
+      });
+      if (!RD || !Changes || !RD->getDefinition() ||
+          llvm::none_of(RD->getDefinition()->fields(), [](const FieldDecl *F) {
+            return !F->getType()->isReferenceType() &&
+                   containsBorrow(F->getType());
+          }))
+        return;
+      bool Dangles = llvm::any_of(Ops, [&](const FunctionDecl *Op) {
+        return llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
+          QualType T = P->getType();
+          if (const auto *PE = T->getAs<PackExpansionType>())
+            T = PE->getPattern();
+          // A callable that writes its argument may free what it stored a
+          // view of, even through a view taken by value.
+          if (isWritableParamType(T, Elem))
+            return true;
+          return Owns(T) && (!T->isReferenceType() || ChangesElements);
+        });
+      });
+      if (Dangles)
+        ban(S, Args[I]->getBeginLoc(),
+            "a mutable callable holding a view or iterator handed to a "
+            "library function",
+            "the library calls it again after changing or freeing what an "
+            "earlier call borrowed; keep an index or an owned copy");
+    };
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
         bool Proj = RoleOf(I).Role == LibraryParamRole::Projection;
         QualType T = Args[I]->getType().getNonReferenceType();
         llvm::SmallVector<const FunctionDecl *, 2> Ops;
-        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !isInStd(RD))
+        if (const auto *RD = T->getAsCXXRecordDecl(); RD && !isInStd(RD)) {
           callOperators(RD, Ops);
-        else if (const auto *FPT =
-                     T->isFunctionPointerType()
-                         ? T->getPointeeType()->getAs<FunctionProtoType>()
-                         : T->getAs<FunctionProtoType>()) {
+          CheckContract(I, RD, Ops, nullptr, nullptr);
+        } else if (const auto *FPT =
+                       T->isFunctionPointerType()
+                           ? T->getPointeeType()->getAs<FunctionProtoType>()
+                           : T->getAs<FunctionProtoType>()) {
+          CheckContract(I, nullptr, {}, FPT, calledFunction(Args[I]));
           bool Bad = false;
           for (QualType PT : FPT->param_types())
             Bad |= isWritableParamType(PT, Elem);
@@ -5031,6 +5209,30 @@ public:
             break;
           }
       }
+    // remove_if and unique copy each kept element over an earlier one and
+    // leave the old copy behind, so a container of views that can write
+    // memory-owning elements holds one view twice (erase_if then drops the
+    // copies, but the predicate has run meanwhile).
+    if ((isInStd(FD) && !isa<CXXMethodDecl>(FD)) ||
+        (isa<CXXMethodDecl>(FD) &&
+         cast<CXXMethodDecl>(FD)->getOverloadedOperator() == OO_Call &&
+         isInStd(cast<CXXMethodDecl>(FD)->getParent()))) {
+      StringRef N = calledName(FD);
+      if (N == "remove" || N == "remove_if" || N == "unique" || N == "erase" ||
+          N == "erase_if")
+        for (unsigned I = Shift; I < Args.size(); ++I) {
+          QualType V = lifetimes::getSafeCXXViewSource(
+              Args[I]->getType().getNonReferenceType());
+          if (V.isNull() || !lifetimes::isSafeCXXWritableOwningView(V))
+            continue;
+          ban(S, Args[I]->getBeginLoc(),
+              "removing elements from a container of views that can write "
+              "memory-owning elements",
+              "the library copies a view over another and keeps both; build "
+              "a new container of the views to keep");
+          break;
+        }
+    }
     // Library algorithms write through a raw pointer taken from the output
     // iterator, unchecked: only an iterator that grows its container (or
     // writes to a stream) cannot run past the end.

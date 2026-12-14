@@ -1394,6 +1394,26 @@ bool callableMayWriteArgs(QualType T) {
                                                  ->isFunctionPointerType();
                               });
 }
+bool isSafeCXXLibraryCallable(const FunctionDecl *FD) {
+  if (!FD || isInStlNamespace(FD) ||
+      FD->getASTContext().getSourceManager().isInSystemHeader(
+          FD->getLocation()))
+    return false;
+  switch (FD->getOverloadedOperator()) {
+  case OO_Call:
+  case OO_EqualEqual:
+  case OO_ExclaimEqual:
+  case OO_Less:
+  case OO_Greater:
+  case OO_LessEqual:
+  case OO_GreaterEqual:
+  case OO_Spaceship:
+    return true;
+  default:
+    return FD->getIdentifier() && FD->getName() == "swap";
+  }
+}
+
 bool isStdReferenceCast(const FunctionDecl *FD) {
   if (!FD)
     return false;

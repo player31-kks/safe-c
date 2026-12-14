@@ -4527,6 +4527,45 @@ llvm::SmallVector<Fact *> FactsGenerator::issuePlaceholderLoans() {
         if (Other != O)
           PlaceholderLoanFacts.push_back(FactMgr.createFact<OriginFlowFact>(
               O, Other, /*Kill=*/false));
+  // Safe C++: the library calls a library-callable function with no checked
+  // call site, so it may pass one object as two arguments, or as an argument
+  // and the object called. Each parameter and 'this' gets the others' loans,
+  // as a range's iterators do above.
+  // A function object's own call operator is called on the library's copy,
+  // never on an element, so its 'this' is apart from its arguments; a swap
+  // of two types is never handed one object twice.
+  auto SwapOfTwoTypes = [&] {
+    if (!FD->getIdentifier() || FD->getName() != "swap")
+      return false;
+    llvm::SmallPtrSet<const Type *, 2> Types;
+    for (const ParmVarDecl *PVD : FD->parameters())
+      Types.insert(PVD->getType()
+                       .getNonReferenceType()
+                       .getCanonicalType()
+                       .getUnqualifiedType()
+                       .getTypePtr());
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD); MD && MD->isInstance())
+      Types.insert(
+          AC.getASTContext().getCanonicalTagType(MD->getParent()).getTypePtr());
+    return Types.size() > 1;
+  };
+  if (AC.getASTContext().getLangOpts().SafeCXX &&
+      isSafeCXXLibraryCallable(FD) && !SwapOfTwoTypes()) {
+    llvm::SmallVector<OriginID, 4> Shared;
+    if (auto ThisOrigins = FactMgr.getOriginMgr().getThisOrigins();
+        ThisOrigins && FD->getOverloadedOperator() != OO_Call)
+      Shared.push_back((*ThisOrigins)->getOuterOriginID());
+    // Every level: a const std::span<T>& and a std::span<T> by value reach
+    // one element through different depths of their origin lists.
+    for (const ParmVarDecl *PVD : FD->parameters())
+      for (OriginList *L = getOriginsList(*PVD); L; L = L->peelOuterOrigin())
+        Shared.push_back(L->getOuterOriginID());
+    for (OriginID O : Shared)
+      for (OriginID Other : Shared)
+        if (Other != O)
+          PlaceholderLoanFacts.push_back(
+              FactMgr.createFact<OriginFlowFact>(O, Other, /*Kill=*/false));
+  }
   return PlaceholderLoanFacts;
 }
 
