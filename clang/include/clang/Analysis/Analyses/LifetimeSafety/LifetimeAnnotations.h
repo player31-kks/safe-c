@@ -372,6 +372,14 @@ bool isStdCallableWrapperType(const CXXRecordDecl *RD);
 /// elements may then change them, whatever the algorithm itself does.
 bool callableMayWriteArgs(QualType T);
 
+/// Safe C++: whether the standard library may call \p FD itself, with no
+/// checked call site to keep its arguments apart: a lambda's call operator, a
+/// class's own call or comparison operator, or a swap of our own. The library
+/// may hand it one object twice (nth_element compares an element with
+/// itself), so its reference and view parameters and the object it is called
+/// on are taken as one object.
+bool isSafeCXXLibraryCallable(const FunctionDecl *FD);
+
 /// Returns true for std reference-cast builtins (e.g., std::move). Their result
 /// refers to the same object as the argument, so all origins propagate from
 /// argument to result.
