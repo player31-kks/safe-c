@@ -12,12 +12,14 @@ theorem conc_hasStar {Q q k} (h : Conc Q q) (hk : CEl.elem k ∈ q) : hasStar Q 
   | fld _ ih => exact ih (by simpa using hk)
   | star => rfl
   | any => rfl
+  | idx => rfl
 
 theorem ov_nil_right : ∀ Q, ov Q [] = true
   | [] => rfl
   | .fld _ :: _ => rfl
   | .star :: _ => rfl
   | .any :: _ => rfl
+  | .idx _ :: _ => rfl
 
 theorem ov_star (p B) : ov (.star :: p) B = true := by cases B with | nil => rfl | cons x _ => cases x <;> rfl
 theorem ov_any (p B) : ov (.any :: p) B = true := by cases B with | nil => rfl | cons x _ => cases x <;> rfl
@@ -29,7 +31,16 @@ theorem ov_comm : ∀ A B, ov A B = ov B A
   | .star :: _, .star :: _ | .star :: _, .any :: _ | .any :: _, .star :: _ | .any :: _, .any :: _ => rfl
   | .star :: _, .fld _ :: _ | .fld _ :: _, .star :: _ => rfl
   | .any :: _, .fld _ :: _ | .fld _ :: _, .any :: _ => rfl
+  | .idx _ :: _, .fld _ :: _ | .fld _ :: _, .idx _ :: _ => rfl
+  | .idx _ :: _, .star :: _ | .star :: _, .idx _ :: _ => rfl
+  | .idx _ :: _, .any :: _ | .any :: _, .idx _ :: _ => rfl
   | .fld f :: p, .fld g :: q => by
+    by_cases h : f = g
+    · subst h; simp [ov, ov_comm p q]
+    · have h1 : (f == g) = false := by simp [h]
+      have h2 : (g == f) = false := by simp [Ne.symm h]
+      simp [ov, h1, h2]
+  | .idx f :: p, .idx g :: q => by
     by_cases h : f = g
     · subst h; simp [ov, ov_comm p q]
     · have h1 : (f == g) = false := by simp [h]
@@ -44,7 +55,13 @@ theorem ov_app_left : ∀ A X B, ov (A ++ X) B = true → ov A B = true
   | .any :: _, _, _ :: _, _ => ov_any _ _
   | .fld _ :: _, _, .star :: _, _ => rfl
   | .fld _ :: _, _, .any :: _, _ => rfl
+  | .fld _ :: _, _, .idx _ :: _, _ => rfl
+  | .idx _ :: _, _, .fld _ :: _, _ => rfl
+  | .idx _ :: _, _, .star :: _, _ => rfl
+  | .idx _ :: _, _, .any :: _, _ => rfl
   | .fld f :: A, X, .fld g :: B, h => by
+    simp only [List.cons_append, ov, Bool.and_eq_true] at h ⊢; exact ⟨h.1, ov_app_left A X B h.2⟩
+  | .idx f :: A, X, .idx g :: B, h => by
     simp only [List.cons_append, ov, Bool.and_eq_true] at h ⊢; exact ⟨h.1, ov_app_left A X B h.2⟩
 
 theorem ov_app_right (A B X) (h : ov A (B ++ X) = true) : ov A B = true := by
@@ -60,6 +77,7 @@ theorem under_flag {P p} (hp : Conc P p) : ∀ {Q q}, Conc Q q → UnderBuf p q 
     | .fld _ :: _, hs => exact ⟨rfl, hs⟩
     | .star :: _, _ => exact ⟨rfl, rfl⟩
     | .any :: _, _ => exact ⟨rfl, rfl⟩
+    | .idx _ :: _, _ => exact ⟨rfl, rfl⟩
   | @fld P p f hp ih =>
     intro Q q hq ⟨m, k, n, he⟩
     cases hq with
@@ -71,6 +89,7 @@ theorem under_flag {P p} (hp : Conc P p) : ∀ {Q q}, Conc Q q → UnderBuf p q 
       simp [ov, hit, this.1, this.2]
     | star => simp at he
     | any => exact ⟨rfl, rfl⟩
+    | idx => simp at he
   | @star P p j hp ih =>
     intro Q q hq ⟨m, k, n, he⟩
     cases hq with
@@ -82,6 +101,11 @@ theorem under_flag {P p} (hp : Conc P p) : ∀ {Q q}, Conc Q q → UnderBuf p q 
       have := ih hq ⟨m, k, n, he⟩
       exact ⟨rfl, this.2⟩
     | any => exact ⟨rfl, rfl⟩
+    | @idx Q q k' hq =>
+      simp only [List.cons_append, List.cons.injEq, CEl.elem.injEq] at he
+      obtain ⟨rfl, he⟩ := he
+      have := ih hq ⟨m, k, n, he⟩
+      exact ⟨rfl, this.2⟩
   | @any P p d hp ih =>
     intro Q q hq ⟨m, k, n, he⟩
     have hs := conc_hasStar hq (k := k) (by simp [he])
@@ -90,6 +114,23 @@ theorem under_flag {P p} (hp : Conc P p) : ∀ {Q q}, Conc Q q → UnderBuf p q 
     | fld => exact ⟨rfl, hs⟩
     | star => exact ⟨rfl, rfl⟩
     | any => exact ⟨rfl, rfl⟩
+    | idx => exact ⟨rfl, rfl⟩
+  | @idx P p j hp ih =>
+    intro Q q hq ⟨m, k, n, he⟩
+    cases hq with
+    | nil => simp at he
+    | fld => simp at he
+    | @star Q q k' hq =>
+      simp only [List.cons_append, List.cons.injEq, CEl.elem.injEq] at he
+      obtain ⟨rfl, he⟩ := he
+      have := ih hq ⟨m, k, n, he⟩
+      exact ⟨rfl, this.2⟩
+    | any => exact ⟨rfl, rfl⟩
+    | @idx Q q k' hq =>
+      simp only [List.cons_append, List.cons.injEq, CEl.elem.injEq] at he
+      obtain ⟨rfl, he⟩ := he
+      have := ih hq ⟨m, k, n, he⟩
+      simp [ov, hit, this.1, this.2]
 
 /-- A `P` at the cap stands for `P ++ [**]`; checking against the shorter `P` flags at least as much. -/
 theorem hit_app_any : ∀ Q P, hit Q (P ++ [.any]) = true → hit Q P = true
@@ -97,15 +138,21 @@ theorem hit_app_any : ∀ Q P, hit Q (P ++ [.any]) = true → hit Q P = true
   | .fld _ :: _, [], h => by simpa [hit] using h
   | .star :: _, [], _ => rfl
   | .any :: _, [], _ => rfl
+  | .idx _ :: _, [], _ => rfl
   | .fld f :: q, .fld g :: p, h => by
     by_cases e : f = g
     · subst e; simp only [List.cons_append, hit, ↓reduceIte] at h ⊢; exact hit_app_any q p h
     · simpa [hit, e] using h
-  | .fld _ :: _, .star :: _, h | .fld _ :: _, .any :: _, h => by simpa [hit] using h
+  | .fld _ :: _, .star :: _, h | .fld _ :: _, .any :: _, h | .fld _ :: _, .idx _ :: _, h => by simpa [hit] using h
   | .star :: _, .fld _ :: _, _ | .star :: _, .any :: _, _ => rfl
-  | .star :: q, .star :: p, h => by
+  | .star :: q, .star :: p, h | .star :: q, .idx _ :: p, h | .idx _ :: q, .star :: p, h => by
     simp only [List.cons_append, hit] at h ⊢; exact hit_app_any q p h
-  | .any :: _, .fld _ :: _, _ | .any :: _, .star :: _, _ | .any :: _, .any :: _, _ => rfl
+  | .idx _ :: _, .fld _ :: _, _ | .idx _ :: _, .any :: _, _ => rfl
+  | .idx f :: q, .idx g :: p, h => by
+    by_cases e : f = g
+    · subst e; simp only [List.cons_append, hit, ↓reduceIte] at h ⊢; exact hit_app_any q p h
+    · simp [hit, e]
+  | .any :: _, .fld _ :: _, _ | .any :: _, .star :: _, _ | .any :: _, .any :: _, _ | .any :: _, .idx _ :: _, _ => rfl
 
 /-- If one place is a prefix of the other, their paths may overlap. -/
 theorem ov_of_prefix {A a} (ha : Conc A a) : ∀ {B b}, Conc B b → a <+: b → ov A B = true := by
@@ -121,8 +168,20 @@ theorem ov_of_prefix {A a} (ha : Conc A a) : ∀ {B b}, Conc B b → a <+: b →
       simp [ov, ih hb h]
     | star => rfl
     | any => rfl
+    | idx => rfl
   | star => intros; exact ov_star _ _
   | any => intros; exact ov_any _ _
+  | idx _ _ ih =>
+    intro B b hb h
+    cases hb with
+    | nil => rfl
+    | fld => rfl
+    | idx _ hb =>
+      simp only [List.cons_prefix_cons, CEl.elem.injEq] at h
+      obtain ⟨rfl, h⟩ := h
+      simp [ov, ih hb h]
+    | star => rfl
+    | any => rfl
 
 /-! ## The depth cap -/
 
@@ -132,6 +191,7 @@ theorem conc_app {A a B b} (ha : Conc A a) (hb : Conc B b) : Conc (A ++ B) (a ++
   | fld _ ih => exact .fld ih
   | star k _ ih => exact .star k ih
   | any d _ ih => rw [List.append_assoc]; exact .any d ih
+  | idx k _ ih => exact .idx k ih
 
 theorem conc_one_any (d : List CEl) : Conc [.any] d := by simpa using Conc.any d .nil
 
@@ -149,6 +209,7 @@ theorem conc_any_ext (d : List CEl) : ∀ {A c}, Conc (A ++ [.any]) c → Conc (
     | fld f => cases h with | fld h => exact .fld (ih h)
     | star => cases h with | star k h => exact .star k (ih h)
     | any => cases h with | any d0 h => rw [List.append_assoc]; exact .any d0 (ih h)
+    | idx k => cases h with | idx _ h => exact .idx k (ih h)
 
 theorem concC_elim {cap L c} (h : ConcC cap L c) : ∃ X, Conc (L ++ X) c ∧ (X = [] ∨ X = [.any]) := by
   rcases h with ⟨-, h⟩ | ⟨-, h⟩
@@ -275,8 +336,26 @@ theorem ext_sound {cap L c x e} (hx : Conc [e] x) (h : ConcC cap L.els c) : Conc
     · omega
     · exact .inr ⟨by omega, conc_any_ext x h⟩
 
-/-- Changing which element the last step goes to stays inside the same path: `*` and `**` allow any. -/
-theorem conc_sibling {A c} (h : Conc A c) : ∀ {c0 k} (k' : Nat), c = c0 ++ [.elem k] → Conc A (c0 ++ [.elem k']) := by
+theorem conc_erase {A c} (h : Conc A c) : Conc (eraseIdx A) c := by
+  induction h with
+  | nil => exact .nil
+  | fld _ ih => exact .fld ih
+  | star k _ ih => exact .star k ih
+  | any d _ ih => exact .any d ih
+  | idx k _ ih => exact .star k ih
+
+theorem eraseIdx_append : ∀ A B, eraseIdx (A ++ B) = eraseIdx A ++ eraseIdx B
+  | [], _ => rfl
+  | .fld _ :: A, B | .star :: A, B | .any :: A, B | .idx _ :: A, B => by
+    simp only [List.cons_append, eraseIdx, eraseIdx_append A B]
+
+theorem eraseIdx_length : ∀ A, (eraseIdx A).length = A.length
+  | [] => rfl
+  | .fld _ :: A | .star :: A | .any :: A | .idx _ :: A => by simp [eraseIdx, eraseIdx_length A]
+
+/-- Changing which element the last step goes to stays inside the same path once pass indices are
+forgotten: `*` and `**` allow any element, `idx k` only element `k`. -/
+theorem conc_sibling {A c} (h : Conc A c) : ∀ {c0 k} (k' : Nat), c = c0 ++ [.elem k] → Conc (eraseIdx A) (c0 ++ [.elem k']) := by
   induction h with
   | nil => intro c0 k k' he; simp at he
   | @fld p c f h ih =>
@@ -293,7 +372,18 @@ theorem conc_sibling {A c} (h : Conc A c) : ∀ {c0 k} (k' : Nat), c = c0 ++ [.e
     | nil =>
       simp only [List.nil_append, List.cons.injEq] at he
       obtain ⟨-, rfl⟩ := he
-      exact .star k' h
+      exact .star k' (conc_erase h)
+    | cons x c0 =>
+      simp only [List.cons_append, List.cons.injEq] at he
+      obtain ⟨rfl, he⟩ := he
+      exact .star j (ih k' he)
+  | @idx p c j h ih =>
+    intro c0 k k' he
+    cases c0 with
+    | nil =>
+      simp only [List.nil_append, List.cons.injEq] at he
+      obtain ⟨-, rfl⟩ := he
+      exact .star k' (conc_erase h)
     | cons x c0 =>
       simp only [List.cons_append, List.cons.injEq] at he
       obtain ⟨rfl, he⟩ := he
@@ -302,16 +392,19 @@ theorem conc_sibling {A c} (h : Conc A c) : ∀ {c0 k} (k' : Nat), c = c0 ++ [.e
     intro c0 k k' he
     rcases List.eq_nil_or_concat c with rfl | ⟨L, b, rfl⟩
     · simp only [List.append_nil] at he; subst he
-      simpa using Conc.any (c0 ++ [.elem k']) h
+      have := Conc.any (c0 ++ [.elem k']) (conc_erase h); rw [List.append_nil] at this; exact this
     · simp only [List.concat_eq_append] at h ih he ⊢; rw [← List.append_assoc] at he
       obtain ⟨h1, h2⟩ := List.append_inj' he rfl
       simp only [List.cons.injEq, and_true] at h2; subst h2; subst h1
       rw [List.append_assoc]; exact .any d (ih k' rfl)
 
-theorem concC_sibling {cap A c0 k} (k' : Nat) (h : ConcC cap A (c0 ++ [.elem k])) : ConcC cap A (c0 ++ [.elem k']) := by
+theorem concC_sibling {cap A c0 k} (k' : Nat) (h : ConcC cap A (c0 ++ [.elem k])) :
+    ConcC cap (eraseIdx A) (c0 ++ [.elem k']) := by
   rcases h with ⟨hl, h⟩ | ⟨hl, h⟩
-  · exact .inl ⟨hl, conc_sibling h k' rfl⟩
-  · exact .inr ⟨hl, conc_sibling h k' rfl⟩
+  · exact .inl ⟨by rw [eraseIdx_length]; exact hl, conc_sibling h k' rfl⟩
+  · refine .inr ⟨by rw [eraseIdx_length]; exact hl, ?_⟩
+    have := conc_sibling h k' rfl
+    rwa [eraseIdx_append] at this
 
 theorem apply_base (cap o L) : (Op.apply cap o L).base = L.base := by
   cases o <;> simp only [Op.apply, ext] <;> (try split) <;> rfl
@@ -334,7 +427,11 @@ theorem ops_sound {cap os c c'} (h : OpsC os c c') :
     exact ⟨this.1, this.2.trans (apply_base ..)⟩
   | thru k' _ ih =>
     intro L hL
-    exact ih (L := L) (concC_sibling k' hL)
+    exact ih (L := { L with els := eraseIdx L.els }) (concC_sibling k' hL)
+  | pass k _ ih =>
+    intro L hL
+    have := ih (L := Op.apply cap (.pass k) L) (ext_sound (.idx k .nil) hL)
+    exact ⟨this.1, this.2.trans (apply_base ..)⟩
 
 /-! ## Lists of loans -/
 
@@ -741,5 +838,72 @@ theorem callee_sound_atElems {cap body pb ts es} (hc : check cap body = true) (h
   have hl : (es.map (·.1)).length = ts.length := by simp [hcv.length_eq]
   exact callee_sound_multi hc (atElems_apart (multiOk_apart hok hcv) hcv.length_eq) (hl ▸ atElems_elemsAt pb ts)
     (hl ▸ atElems_standing pb ts) h
+
+/-! ## (g) Range-for: a distinct element each pass
+
+Pass `k` of `for (auto& x : c)` binds `x` to element `k` of `c` (`idx k`, concretely `elem k`). Loans of
+different passes, on a common field prefix, do not overlap (rule 3); the places inside them are apart; so a
+container filled with a view of each pass's element passes the overlap rule, and a function given it is right
+to treat its elements as distinct places (`multiOk_apart`, `call_bridge`). That `idx` steps keep rules 2 to 6
+sound is the same `check_sound` and `program_sound`, now over paths with `idx`. -/
+
+/-- Rule 3 on two loans of different passes, below a common field prefix: no overlap. -/
+theorem ov_pass_ne : ∀ (fs : List Nat) {k k' : Nat} (p q : List El), k ≠ k' →
+    ov (fs.map .fld ++ .idx k :: p) (fs.map .fld ++ .idx k' :: q) = false
+  | [], _, _, p, q, h => by simp [ov, h]
+  | f :: fs, _, _, p, q, h => by simp [ov, ov_pass_ne fs p q h]
+
+/-- Distinct pass indices give apart places: a place inside a loan of pass `k` is neither at nor inside a
+place inside a loan of pass `k'`. -/
+theorem pass_apart {cap} {fs : List Nat} {k k' p q t u} (hkk : k ≠ k') (ht : ConcC cap (fs.map El.fld ++ .idx k :: p) t)
+    (hu : ConcC cap (fs.map El.fld ++ .idx k' :: q) u) : ¬ (t <+: u ∨ u <+: t) := fun h => by
+  have := prefix_ov ht hu h
+  rw [ov_pass_ne fs p q hkk] at this
+  cases this
+
+/-- The elements of a container filled with one view per pass (`views.push_back(std::span(x))`): pass `k`'s
+loan is `c.f….[k].p`. -/
+def passElems (kd : ElemKind) (c : Base) (fs : List Nat) (p : List El) (ks : List Nat) : List (ElemKind × List Loan) :=
+  ks.map fun k => (kd, [⟨c, fs.map .fld ++ .idx k :: p⟩])
+
+/-- (g) Views of the elements of distinct passes pass the overlap rule, whatever their kind. -/
+theorem passes_multiOk (kd : ElemKind) (c : Base) (fs : List Nat) (p : List El) :
+    ∀ {ks : List Nat}, ks.Nodup → multiOk (passElems kd c fs p ks) = true
+  | [], _ => rfl
+  | k :: ks, h => by
+    have ih := passes_multiOk kd c fs p (List.nodup_cons.1 h).2
+    simp only [multiOk, passElems, List.map_map, List.map_cons, callOk, Bool.and_eq_true] at ih ⊢
+    refine ⟨List.all_eq_true.2 fun y hy => ?_, ih⟩
+    simp only [List.mem_map, Function.comp] at hy
+    obtain ⟨k', hk', rfl⟩ := hy
+    have hne : k ≠ k' := fun e => (List.nodup_cons.1 h).1 (e ▸ hk')
+    simp [compat, noOv, mayOv, ov_pass_ne fs p p hne, ov_pass_ne fs p p (Ne.symm hne)]
+
+/-- (g) So, wherever each view points inside its own loans, the views are apart at run time. -/
+theorem passes_apart {cap kd c fs p ks ts} (h : ks.Nodup) (hc : Covers cap (passElems kd c fs p ks) ts) :
+    Apart (passElems kd c fs p ks) ts :=
+  multiOk_apart (passes_multiOk kd c fs p h) hc
+
+/-- (g) A change to `c` itself (which may reallocate, so the element a later pass reaches is no longer
+where the earlier passes' loans point) invalidates the loop's iterator `c.*` (rule 4): the next pass's use of
+it is rejected. -/
+theorem modify_range_kills_iter (cap : Nat) (c : Base) (fs : List Nat) :
+    flag cap ⟨c, fs.map .fld ++ [.star]⟩ ⟨c, fs.map .fld⟩ = true := by
+  have hov : ∀ fs : List Nat, ov (fs.map El.fld ++ [.star]) (fs.map .fld) = true := by
+    intro fs; induction fs with
+    | nil => rfl
+    | cons f fs ih => simp [ov, ih]
+  have hhit : ∀ fs : List Nat, hit (fs.map El.fld ++ [.star]) (fs.map .fld) = true := by
+    intro fs; induction fs with
+    | nil => rfl
+    | cons f fs ih => simp [hit, ih]
+  simp [flag, mayOv, hov, hhit]
+
+/-- (g) Changing element `x` (`x.push_back(1)`, a write at `c.[k]`) does not invalidate the iterator. -/
+theorem modify_elem_keeps_iter (k : Nat) (fs : List Nat) :
+    hit (fs.map .fld ++ [.star]) (fs.map .fld ++ [.idx k]) = false := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => simp [hit, ih]
 
 end SafeCxx

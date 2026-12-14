@@ -390,4 +390,109 @@ theorem callerBody_bad : PBad progPush Fr.entry (CSt.init h0) (callerBody v) := 
       (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [], rfl⟩, fun h => by cases h⟩) .nil
   · exact .use (x := (v, [.elem 0], 0)) (List.mem_singleton.2 rfl) (Or.inr (bump_moved v [.fld 0, .elem 0]))
 
+/-! ## Range-for: a distinct element each pass
+
+`for (auto& row : rows) views.push_back(std::span(row));` with `rows` a `vector<vector<Node>>`, unrolled by
+`rangeFor`: the iterator is borrow 10, `row` borrow 11, the span of pass `k` borrow `20 + k`, and `views` is
+built from the spans after the loop (`multi 30`). -/
+
+def rowsB : Base := .var 9
+def spanRow (k : Nat) : List Ins := [bor (20 + k) ⟨.held 11, [.own]⟩]
+def viewsOf (ids : List Nat) : Ins := multi 30 (ids.map fun i => (i, wk))
+def loopViews (n : Nat) (body : Nat → List Ins) : List Ins := rangeFor 10 11 rowsB [] n body
+
+/-- Accepted: pass `k`'s span is `rows.[k].*`, and spans of different passes do not overlap. -/
+theorem loop_views_ok : check cap (loopViews 3 spanRow ++ [viewsOf [20, 21, 22]]) = true := by decide +kernel
+/-- Without pass indices (`row` as `rows.*`, the compiler before the loop rule) it is rejected. -/
+theorem loop_views_star : check cap [bor 11 (pl rowsB [.own]), bor 20 ⟨.held 11, [.own]⟩,
+    bor 11 (pl rowsB [.own]), bor 21 ⟨.held 11, [.own]⟩, viewsOf [20, 21]] = false := by decide +kernel
+/-- Two views of one pass's element still overlap: `views.push_back(span(row)); views.push_back(span(row));`. -/
+theorem loop_views_twice : check cap (loopViews 2 (fun k => [bor (20 + 2 * k) ⟨.held 11, [.own]⟩,
+    bor (21 + 2 * k) ⟨.held 11, [.own]⟩]) ++ [viewsOf [20, 21, 22, 23]]) = false := by decide +kernel
+/-- Changing the element of the pass before taking its span (`row.push_back(n); views.push_back(span(row));`)
+keeps the iterator and the other passes' spans. -/
+theorem loop_change_row : check cap (loopViews 2 (fun k => modify ⟨.held 11, []⟩ :: spanRow k) ++
+    [viewsOf [20, 21]]) = true := by decide +kernel
+/-- The other order, `views.push_back(span(row)); row.push_back(n);`, moves what the span points to: rejected. -/
+theorem loop_span_then_change : check cap (loopViews 2 (fun k => spanRow k ++ [modify ⟨.held 11, []⟩]) ++
+    [viewsOf [20, 21]]) = false := by decide +kernel
+/-- `rows.push_back({})` in the body may reallocate: it ends the iterator, and the next pass (or the loop's
+last test) uses it. Rejected with one pass or two. -/
+theorem loop_push_rows : check cap (loopViews 2 (fun k => spanRow k ++ [modify (pl rowsB)])) = false := by decide +kernel
+theorem loop_push_rows_one : check cap (loopViews 1 (fun k => spanRow k ++ [modify (pl rowsB)])) = false := by decide +kernel
+/-- Nested loops over `rows`: the inner pass index repeats on every outer pass, and the spans of `y` overlap. -/
+theorem loop_nested : check cap (loopViews 2 (fun k => rangeFor 12 13 rowsB [] 2
+    (fun j => [bor (20 + 2 * k + j) ⟨.held 13, [.own]⟩])) ++ [viewsOf [20, 21, 22, 23]]) = false := by decide +kernel
+/-- Two loops over `rows` into one container: each element is put in twice. -/
+theorem loop_twice : check cap (loopViews 2 spanRow ++
+    rangeFor 12 13 rowsB [] 2 (fun j => [bor (22 + j) ⟨.held 13, [.own]⟩]) ++ [viewsOf [20, 21, 22, 23]]) = false := by
+  decide +kernel
+/-- A view of `rows` itself next to the views of its elements. -/
+theorem loop_whole : check cap (loopViews 2 spanRow ++ [bor 22 (pl rowsB [.own]), viewsOf [20, 21, 22]]) = false := by
+  decide +kernel
+
+/-- The same as a whole program: `main` fills the views in a loop and calls `visit(views)`. Both bodies pass the
+checker, so by `program_sound` no run is bad. -/
+def progLoop : Prog := fun f =>
+  if f = 1 then visitFn else ⟨[], (loopViews 2 spanRow).map .ins ++ [.call 1 [.many [⟨.held 20, []⟩, ⟨.held 21, []⟩]]]⟩
+theorem loop_call_ok (f : Nat) : checkP cap progLoop (progLoop f).body = true := by
+  unfold progLoop; split <;> decide +kernel
+theorem loop_call_safe (f : Nat) (G : Heap) : ¬ PBad progLoop Fr.entry (CSt.init G) (progLoop f).body :=
+  program_sound loop_call_ok f G
+
+/-! ## A lambda passed straight to an algorithm
+
+`std::for_each(v.begin(), v.end(), [&](int& e) { e = 0; c.push_back(1); })`: the algorithm (function 1) writes
+elements of its range, which are `int`s and move nothing (`tk`), and the lambda pushes to its capture. -/
+
+def algBody : List PIns := [.ins (modify (pl (.param 0) [.own])), .ins (modify (pl (.param 1)))]
+def progAlg (l : Lam) : Prog := fun f =>
+  if f = 1 then ⟨.ref tk :: l.pars, algBody⟩ else ⟨[], [.call 1 (.ref (pl v) :: l.args)]⟩
+
+/-- Capturing `v`, the range being walked: rejected (rule 5 between the capture and the range). -/
+theorem alg_capture_range : checkP cap (progAlg ⟨[(pl v, wk)]⟩) (progAlg ⟨[(pl v, wk)]⟩ 0).body = false := by
+  decide +kernel
+/-- Capturing `out`, apart from `v`: accepted, and no run is bad. -/
+theorem alg_capture_out_ok (f : Nat) : checkP cap (progAlg ⟨[(pl w, wk)]⟩) (progAlg ⟨[(pl w, wk)]⟩ f).body = true := by
+  unfold progAlg; split <;> decide +kernel
+theorem alg_capture_out_safe (f : Nat) (G : Heap) :
+    ¬ PBad (progAlg ⟨[(pl w, wk)]⟩) Fr.entry (CSt.init G) (progAlg ⟨[(pl w, wk)]⟩ f).body :=
+  program_sound alg_capture_out_ok f G
+
+/-! Captures must be compared with each other too, not only with the range. `int& e = v[0];
+std::for_each(w.begin(), w.end(), [&](int) { v.push_back(1); (void)e; });`: the lambda captures `v` (written)
+and `e` (read, a loan `v.*`). Its body, checked with each capture as its own reference, is accepted; a rule
+that compares the captures only with the range `w` accepts the call; and the run reads freed memory. -/
+
+def lamVE : Lam := ⟨[(pl v, wk), (⟨.held 0, []⟩, ⟨false, false⟩)]⟩
+def algVEBody : List PIns := [.ins (bor 0 (pl (.param 2))), .ins (modify (pl (.param 1))), .ins (use 0)]
+def progVE : Prog := fun f =>
+  if f = 1 then ⟨.ref tk :: lamVE.pars, algVEBody⟩ else ⟨[], [.ins (bor 0 (pl v [.own])), .call 1 (.ref (pl w) :: lamVE.args)]⟩
+
+/-- The rule as the call-site rule with the captures as extra arguments rejects it; the body passes. -/
+theorem alg_captures_overlap : checkP cap progVE (progVE 0).body = false := by decide +kernel
+theorem alg_captures_body_ok : checkP cap progVE algVEBody = true := by decide +kernel
+
+/-- Captures compared only with the range. -/
+def algStepRangeOnly (cap : Nat) (st : St) (kr : Par) (range : CArg) (l : Lam) : Option St :=
+  match evalArg cap st range kr, evalArgs cap st l.args l.pars with
+  | some R, some Cs => if Cs.all (compat R) then some (kill st (callKill cap (R :: Cs))) else none
+  | _, _ => none
+
+def stE : St := (stepA cap (flag cap) multiOk St.init (bor 0 (pl v [.own]))).getD St.init
+theorem rangeOnly_accepts : (algStepRangeOnly cap stE (.ref tk) (.ref (pl w)) lamVE).isSome = true := by decide +kernel
+theorem alg_rejects : (algStep cap stE (.ref tk) (.ref (pl w)) lamVE).isNone = true := by decide +kernel
+
+theorem algVE_bad : PBad progVE Fr.entry (CSt.init h0) (progVE 0).body := by
+  refine .ins (.bor (cs := [(v, [.elem 0])]) (.place (.own 0 .nil))) ?_
+  refine .callIn (bs := [.ref (w, []), .ref (v, []), .ref (v, [.elem 0])])
+    (.cons (.ref (cs := [(w, [])]) (.place .nil) (List.mem_singleton.2 rfl))
+      (.cons (.ref (cs := [(v, [])]) (.place .nil) (List.mem_singleton.2 rfl))
+        (.cons (.ref (cs := [(v, [.elem 0])]) (.held (.cons ⟨rfl, .nil⟩ .nil)) (List.mem_singleton.2 rfl)) .nil)))
+    (fun _ _ _ _ => ⟨fun _ => rfl, fun h => by cases h⟩) ?_
+  refine .ins (.bor (cs := [(.param 2, [])]) (.place .nil)) ?_
+  refine .ins (.modify (cs := [(.param 1, [])]) (b := .param 1) (p := []) (h' := bump v [.fld 0, .elem 0])
+    (.place .nil) (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [], rfl⟩, fun h => by cases h⟩) ?_
+  exact .use (x := (.param 2, [], 0)) (List.mem_singleton.2 rfl) (Or.inr (bump_moved v [.fld 0, .elem 0]))
+
 end SafeCxx

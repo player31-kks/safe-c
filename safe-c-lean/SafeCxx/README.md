@@ -20,16 +20,19 @@ the proofs assume about the library.
 
 - **Paths (rule 1).** A base (`var`, `param`, `this`, `temp`) and elements: `fld f`; `*` (Interior),
   exactly one step to an element of a library container or view; `**` (AnyDepth), any number of steps,
-  fields and the object itself included.
+  fields and the object itself included; `idx k`, exactly element `k` of a library container (the element
+  pass `k` of a range-for binds).
 - **Creating borrows (rule 2).** From `&x` (path `x`) or from the loans another borrow holds, then: a field
   adds `field f`; library element access on an owner (`v[i]`, `front`, `begin`, `data`, `optional::operator*`,
   a `string_view` or `span` made from an owner) adds `*`; any other call that borrows from an argument (user
   functions and methods, `std::get`, view-class methods) adds `**`; library element access through a view or
-  iterator adds nothing. Paths stop growing at a depth cap; a path at the cap stands for anything deeper.
-- **May overlap (rule 3):** same base, compare element by element, stop at the first `*` or `**` and say overlap.
+  iterator adds nothing (and turns each `idx k` into `*`); the element of range-for pass `k` adds `idx k`.
+  Paths stop growing at a depth cap; a path at the cap stands for anything deeper.
+- **May overlap (rule 3):** same base, compare element by element, stop at the first `*` or `**` and say
+  overlap. Two `idx` steps compare their indices.
 - **Invalidation (rule 4):** walk the common prefix while the elements are equal and are not `**`; `Q` is
-  invalidated if it may overlap `P` and has a `*` or `**` at or after the point where the walk stops, or is
-  at the depth cap.
+  invalidated if it may overlap `P` and has a `*`, `**` or `idx` at or after the point where the walk stops,
+  or is at the depth cap. An `idx k` continues the walk against a `*` or the same `idx k`.
 - **Call exclusivity (rule 5)** and **scope (rule 6)**. Rule 5 includes the exemption the compiler makes for a
   user function's iterator parameters: arguments of one range (grouped by container type) are not compared,
   and the callee gives each of them the loans of the whole range.
@@ -57,6 +60,27 @@ the proofs assume about the library.
   which sees the places reached through its parameter as distinct elements of one container and may rely
   on that. That function is modeled by `σ`, the map from the places it names to the places at run time:
   element `k` of the parameter is the place the value's `k`-th borrow points to.
+- **Range-for** (`rangeFor`). `for (auto& x : c) body` over a container that owns its elements, run for `n`
+  passes, is checked unrolled: the loop's iterator borrows `c.*` (`begin()`); each pass uses it, binds `x` to
+  `c.[k]` (`idx k`) and runs the body of pass `k`; the loop's last test uses the iterator once more. So loans
+  taken through `x` in different passes do not overlap (rule 3), and a container filled with a view of each
+  pass's element passes the overlap rule (`passes_multiOk`). A change to `c` in the body (which may
+  reallocate) invalidates the iterator (rule 4, `modify_range_kills_iter`), and the next pass's use of it is
+  rejected; a change to `x` does not (`modify_elem_keeps_iter`). No new checker rule is needed: `idx` is a
+  path element, and `check_sound` and `program_sound` hold over paths with it. The compiler checks the body
+  once, so it cannot tell two loans apart by one pass index where the index repeats, and falls back to `*`
+  there: nested loops over `c`, two loops over `c` into one container, a borrow of `c` itself. The model,
+  unrolled, sees the repeated index and rejects the same programs (`loop_nested`, `loop_twice`,
+  `loop_whole`). The model uses the index in rules 3, 4 and 5; the compiler only in the overlap check, which
+  is more conservative.
+- **A lambda passed straight to a library algorithm** (`Lam`, `algStep`).
+  `std::for_each(v.begin(), v.end(), [&](int& e) { out.push_back(e); })`: the lambda runs only during the
+  call, so its by-reference captures are borrows for the call only (`alg_keeps_no_borrow`). The call is a call
+  of a function whose parameters are the range and one reference per capture, and whose body (the algorithm
+  running the lambda) may write through the range and through each capture its kind allows. The rule is the
+  call-site rule with the captures as extra arguments (`alg_step`, by definition), so `call_bridge` and
+  `program_sound` cover it (`alg_bridge`). Rule 5 then compares each capture with the range and each pair
+  of captures (finding 9).
 
 ## Calls
 
@@ -113,6 +137,11 @@ compares every element that can move memory with every other element, so the pla
   nothing (`Typed`). How the compiler derives kinds from C++ types is not modeled.
 - **A callee is a checked function.** Every function body passes `checkP`. Library functions are not
   bodies here; they are the `modify` and `bor` steps of the straight-line model.
+- **An algorithm given a lambda is a function of the range and the captures.** The library algorithm does
+  nothing to its range but what the range parameter's kind allows (`for_each` over `int`s writes elements
+  and moves nothing), runs the lambda only during the call, and keeps no copy of it. The range
+  `[first, last)` is one argument holding the loans of both ends, so the iterator-range exemption below is
+  not needed for it.
 - **The iterator-range exemption is not used.** The checker at a call applies rule 5 to every pair of
   arguments (`callOk`, not `callOkR`), so `program_sound` says nothing about a call that relies on the
   exemption. Two iterators of one range may point to the same element, so the callee's picture is not
@@ -137,7 +166,12 @@ The proofs assume, and the heap encodes, that:
   of the range, when both are declared in a system header, are `__unsafe` (trusted like the library), or have
   a body that only returns a member of `*this` or a standard accessor (`v.begin()`) called on one (a
   copy-on-write `begin()` that detaches stays a `modify`); calls in the loop body are unaffected;
-- different bases never share storage.
+- different bases never share storage;
+- a range-for over a container that owns its elements, and that nothing changes during the loop, reaches a
+  different element in each pass. The model names pass `k`'s element `elem k`; only that the elements are
+  different matters, since the heap treats all element indices alike. A change to the container during the
+  loop is rejected (it invalidates the iterator), so the assumption is needed only for loops the checker
+  accepts.
 
 For a function given a value holding several borrows, the proofs also assume:
 
@@ -169,7 +203,7 @@ For a function given a value holding several borrows, the proofs also assume:
 | `callOk_sound` | (b) For a call rule 5 accepts, every pair of arguments has that property in the direction of each mutable one. |
 | `callOkR_sound`, `calleeLoans_range` | (b) With iterator ranges: every pair is exclusive unless both are of one range, and inside the callee each iterator holds the loans of its whole range. |
 | `ops_sound` | Rule 2: the loan built for an expression covers every place the expression may evaluate to (with the cap). |
-| `conc_sibling` | Changing which element the last step goes to stays inside the same path: why access through a view can add nothing. |
+| `conc_sibling` | Changing which element the last step goes to stays inside the same path once pass indices are forgotten: why access through a view can add nothing (and must turn `idx` into `*`). |
 | `check_sound`, `checkFlow_sound` | (d) and the whole checker: no run of an accepted program uses a borrow out of scope or after its memory was freed. Runs include `multi`; this needs only rules 2 to 6. |
 | `endScope_kills`, `bor_dead` | (d) Ending a variable's scope invalidates every loan on it; a borrow of a variable already out of scope is invalid from the start. |
 | `multi_step_ok` | A value holding several borrows that the checker builds passes the overlap rule on its elements' loans. |
@@ -182,6 +216,11 @@ For a function given a value holding several borrows, the proofs also assume:
 | `call_bridge`, `call_faithful` | (f) At a call the caller's checker accepts, the callee's frame is right (`FrOk`): its parameters are as apart as it assumes, and every write it may make is `Faithful`. |
 | `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
 | `program_sound` | (f) If every function body passes the checker, no run of the program, at any call depth, uses a dangling borrow. |
+| `ov_pass_ne`, `pass_apart` | (g) Loans of different range-for passes, below a common field prefix, do not may-overlap, and places inside them are apart. |
+| `passes_multiOk`, `passes_apart` | (g) A container filled with one view per pass passes the overlap rule, whatever the kind, so its elements are `Apart` at run time. |
+| `modify_range_kills_iter`, `modify_elem_keeps_iter` | (g) A change to the container invalidates the loop's iterator; a change to the pass's element does not. |
+| `alg_step` | (h) The rule at a call of an algorithm with a lambda is the checker's call step with the captures as extra arguments. |
+| `alg_bridge`, `alg_keeps_no_borrow` | (h) At an algorithm call the rule accepts, the callee's frame is right (`call_bridge`); after it the caller holds no borrow of the lambda. |
 
 `Holes.lean` checks, with the checker as written: `int& r = v[0]; v.push_back(1); r` (rejected);
 `f(v, v[0])` (rejected); `s.v[0]` then `s.v.push_back` (rejected) and `s.w.push_back` (accepted); `vv[0][0]`
@@ -206,6 +245,18 @@ places no run is bad (`visit_ints_safe`, `visit_const_safe`). With spans of `roo
 Calls: `int& r = v[0]; push(v); r;` with `push` writing through its parameter is rejected
 (`call_ends_elem`) and has a bad run (`callerBody_bad`, so `program_sound` is not vacuous); `push(w)` is
 accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is rejected (`call_overlap`).
+Range-for over `rows`: a span of each pass's `row` into `views` is accepted (`loop_views_ok`), and was
+rejected without pass indices (`loop_views_star`); two spans of one pass's row are rejected
+(`loop_views_twice`); `row.push_back` then its span is accepted (`loop_change_row`), the other order rejected
+(`loop_span_then_change`); `rows.push_back` in the body is rejected with one pass or two (`loop_push_rows`,
+`loop_push_rows_one`); nested loops over `rows`, two loops over `rows` into one container, and a view of
+`rows` next to the views of its rows are rejected (`loop_nested`, `loop_twice`, `loop_whole`). As a whole
+program, filling `views` in a loop and calling `visit(views)` passes the checker and `program_sound` applies
+(`loop_call_safe`). Algorithms: a lambda capturing `v` while `for_each` walks `v` is rejected
+(`alg_capture_range`); one capturing `out` is accepted and no run is bad (`alg_capture_out_safe`). Captures
+compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_back(1); e; })`
+(`rangeOnly_accepts`), whose run reads freed memory (`algVE_bad`); the call-site rule rejects it
+(`alg_captures_overlap`, `alg_rejects`).
 
 ## Where the rules had to be read one way
 
@@ -241,6 +292,19 @@ accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is r
    (`visit_bad_mixed`). A check made only when the element going in can move memory, against the elements
    already there, misses it when the const span goes in second. The model compares every pair where
    either element can move memory (`multiOk` is rule 5 with "can write" read as "can move memory").
+8. **Access through a view or iterator must forget pass indices.** `thru` may move to a sibling element, and
+   a sibling of element `k` is not element `k`: keeping `idx k` there would let two loans look apart that
+   point to one element. `thru` turns every `idx k` into `*` (`conc_sibling`). In the compiler's terms: a loan
+   reached through an iterator or view taken from `x` (not through `x` itself or its sub-places) is not a
+   loan of one pass.
+9. **A lambda's captures must be compared with each other, not only with the range.** The lambda's body sees
+   each capture as its own reference, so two captures that overlap, one of them written, break its picture.
+   `int& e = v[0]; std::for_each(w.begin(), w.end(), [&](int) { v.push_back(1); (void)e; });` has a body that
+   passes the checker, captures that are both apart from the range `w`, and a run that reads freed memory
+   (`algVE_bad`). Rule 5 over all arguments, captures included, rejects it (`alg_captures_overlap`). The
+   compiler passes a lambda as one argument holding the loans of all its captures, which compares captures
+   with the range only; once a lambda may write through a capture, it must also compare the captures with
+   each other where one of them is written (or check the lambda's body knowing what each capture borrows).
 
 ## Not modeled
 
@@ -252,7 +316,8 @@ accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is r
 - Shared ownership (`shared_ptr`, any type whose copies share storage).
 - View classes (user-written view types, view fields, lifetimebound annotations and their checks).
 - `__unsafe` blocks and signatures.
-- Lambdas and captures, coroutines, and borrows stored in objects or globals.
+- Lambdas and captures beyond a lambda passed straight to an algorithm (a named lambda appears only as the
+  view examples in `Holes.lean`), coroutines, and borrows stored in objects or globals.
 - Templates: the model is of one instantiated function.
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
   in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
@@ -262,7 +327,9 @@ accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is r
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
 - Control flow: the checker runs straight-line code. Branches, loops and the join of loan sets are not
-  modeled; an exception into a handler is modeled only as the `endScope` of each variable it leaves.
+  modeled, except a range-for unrolled for a given number of passes (that the compiler's single check of the
+  body accepts only what every unrolling accepts is not proved); an exception into a handler is modeled only
+  as the `endScope` of each variable it leaves.
 - Temporaries' lifetime rules (end of full expression, lifetime extension when bound to a reference): a
   temporary is a base whose `endScope` the program must place.
 - Reassigning a reference or a view (rebinding) beyond replacing a borrow's loans with `bor`.
