@@ -225,6 +225,8 @@ private:
       return D->transfer(In, *F->getAs<KillOriginFact>());
     case Fact::Kind::SafeCXXCall:
       return In;
+    case Fact::Kind::LoopPass:
+      return D->transfer(In, *F->getAs<LoopPassFact>());
     }
     llvm_unreachable("Unknown fact kind");
   }
@@ -241,6 +243,7 @@ public:
   Lattice transfer(Lattice In, const TestPointFact &) { return In; }
   Lattice transfer(Lattice In, const InvalidateOriginFact &) { return In; }
   Lattice transfer(Lattice In, const KillOriginFact &) { return In; }
+  Lattice transfer(Lattice In, const LoopPassFact &) { return In; }
 };
 } // namespace clang::lifetimes::internal
 #endif // LLVM_CLANG_ANALYSIS_ANALYSES_LIFETIMESAFETY_DATAFLOW_H

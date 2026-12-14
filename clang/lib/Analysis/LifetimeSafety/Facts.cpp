@@ -71,6 +71,10 @@ void FactManager::computePersistentOrigins(const CFG &Cfg) {
              F->getAs<SafeCXXCallFact>()->getArgs())
           CheckOrigin(A.OID);
         break;
+      case Fact::Kind::LoopPass:
+        if (!F->getAs<LoopPassFact>()->isRestart())
+          CheckOrigin(F->getAs<LoopPassFact>()->getLoopVarOrigin());
+        break;
       case Fact::Kind::MovedOrigin:
       case Fact::Kind::Expire:
       case Fact::Kind::TestPoint:
@@ -215,6 +219,17 @@ void KillOriginFact::dump(llvm::raw_ostream &OS, const LoanManager &,
                           const LoanPropagationAnalysis *) const {
   OS << "KillOrigin (";
   OM.dump(getKilledOrigin(), OS);
+  OS << ")\n";
+}
+
+void LoopPassFact::dump(llvm::raw_ostream &OS, const LoanManager &,
+                        const OriginManager &OM,
+                        const LoanPropagationAnalysis *) const {
+  OS << "LoopPass (" << getLoop();
+  if (!isRestart()) {
+    OS << ", LoopVar: ";
+    OM.dump(getLoopVarOrigin(), OS);
+  }
   OS << ")\n";
 }
 

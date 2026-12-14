@@ -87,11 +87,18 @@ static SafeCXXPath safeCXXPath(const AccessPath &P) {
   R.Elems.append(P.getElements().begin(), P.getElements().end());
   return R;
 }
-// Whether two paths may name overlapping memory: '*' may be any part.
+// Whether two paths may name overlapping memory: '*' may be any part. A
+// range-for's element this pass ([L]) and in an earlier pass ([L']) are
+// apart; [L] is one element, so two equal [L] steps go on.
 static bool safeCXXMayOverlap(const SafeCXXPath &A, const SafeCXXPath &B) {
   if (A.Base != B.Base)
     return false;
   for (unsigned I = 0; I < std::min(A.Elems.size(), B.Elems.size()); ++I) {
+    if (A.Elems[I].isApartFrom(B.Elems[I]))
+      return false;
+    if (A.Elems[I].isLoopElement() && A.Elems[I] == B.Elems[I] &&
+        A.Elems[I].namesOnePlace())
+      continue;
     if (A.Elems[I].isInterior() || B.Elems[I].isInterior())
       return true;
     if (A.Elems[I] != B.Elems[I])
@@ -104,7 +111,10 @@ static bool safeCXXIsPrefix(const SafeCXXPath &A, const SafeCXXPath &B,
   if (A.Base != B.Base || A.Elems.size() > B.Elems.size() ||
       (Strict && A.Elems.size() == B.Elems.size()))
     return false;
-  return std::equal(A.Elems.begin(), A.Elems.end(), B.Elems.begin());
+  return std::equal(A.Elems.begin(), A.Elems.end(), B.Elems.begin(),
+                    [](const PathElement &X, const PathElement &Y) {
+                      return X == Y && (X.namesOnePlace() || X.isAnyDepth());
+                    });
 }
 // Whether a change to the object at P can invalidate a borrow at Q: Q may
 // overlap P and goes inside something ('*') past where they agree.
@@ -115,9 +125,11 @@ static bool safeCXXInvalidates(const SafeCXXPath &P, const SafeCXXPath &Q,
   if (QSaturated)
     return true;
   unsigned K = 0;
-  // Equal '**' steps may still be different places, so they end the run.
-  while (K < P.Elems.size() && K < Q.Elems.size() && P.Elems[K] == Q.Elems[K] &&
-         !P.Elems[K].isAnyDepth())
+  // Equal '**' steps may still be different depths, so they end the run.
+  // Element steps ('*', [L], [L']) that may be the same element go on: if
+  // they are different elements, the change does not reach Q at all.
+  while (K < P.Elems.size() && K < Q.Elems.size() &&
+         P.Elems[K].mayMatch(Q.Elems[K]) && !P.Elems[K].isAnyDepth())
     ++K;
   for (unsigned I = K; I < Q.Elems.size(); ++I)
     if (Q.Elems[I].isInterior())

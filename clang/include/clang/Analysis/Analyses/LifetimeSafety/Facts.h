@@ -126,6 +126,8 @@ public:
     KillOrigin,
     /// Safe C++: a call whose arguments are checked against each other.
     SafeCXXCall,
+    /// Safe C++: a range-for starts over or starts a pass (LoopPassFact).
+    LoopPass,
   };
 
 private:
@@ -537,6 +539,28 @@ public:
   KillOriginFact(OriginID OID) : Fact(Kind::KillOrigin), OID(OID) {}
 
   OriginID getKilledOrigin() const { return OID; }
+
+  void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
+            const LoanPropagationAnalysis *LPA = nullptr) const override;
+};
+
+/// Safe C++ (FactsGenerator::trackLoopElements). When \p Loop starts over,
+/// every loan's steps of Loop become '*'; at the start of each pass, [L]
+/// becomes [L'], then the loop variable's element loans become [L].
+class LoopPassFact : public Fact {
+  const Stmt *Loop;
+  std::optional<OriginID> LoopVar;
+
+public:
+  static bool classof(const Fact *F) { return F->getKind() == Kind::LoopPass; }
+
+  /// \p LoopVar is empty when the loop starts over.
+  LoopPassFact(const Stmt *Loop, std::optional<OriginID> LoopVar)
+      : Fact(Kind::LoopPass), Loop(Loop), LoopVar(LoopVar) {}
+
+  const Stmt *getLoop() const { return Loop; }
+  bool isRestart() const { return !LoopVar; }
+  OriginID getLoopVarOrigin() const { return *LoopVar; }
 
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
             const LoanPropagationAnalysis *LPA = nullptr) const override;

@@ -212,8 +212,10 @@ void FactsGenerator::run() {
   llvm::SmallVector<Fact *> PlaceholderLoanFacts = issuePlaceholderLoans();
   if (AC.getASTContext().getLangOpts().SafeCXX && AC.getBody()) {
     struct RangeFors : RecursiveASTVisitor<RangeFors> {
+      FactsGenerator &G;
       llvm::SmallPtrSetImpl<const Expr *> &Calls;
-      RangeFors(llvm::SmallPtrSetImpl<const Expr *> &Calls) : Calls(Calls) {}
+      RangeFors(FactsGenerator &G, llvm::SmallPtrSetImpl<const Expr *> &Calls)
+          : G(G), Calls(Calls) {}
       bool TraverseLambdaExpr(LambdaExpr *) { return true; }
       static const CXXMemberCallExpr *accessorCall(const DeclStmt *DS) {
         const auto *VD = DS && DS->isSingleDecl()
@@ -233,9 +235,10 @@ void FactsGenerator::run() {
           Calls.insert(B);
           Calls.insert(E);
         }
+        G.trackLoopElements(*S);
         return true;
       }
-    } V(RangeForAccessorCalls);
+    } V(*this, RangeForAccessorCalls);
     V.TraverseStmt(const_cast<Stmt *>(AC.getBody()));
   }
   // Iterate through the CFG blocks in reverse post-order to ensure that
@@ -334,6 +337,10 @@ void FactsGenerator::registerDropCheck(const VarDecl *VD) {
 }
 
 void FactsGenerator::VisitDeclStmt(const DeclStmt *DS) {
+  const CXXForRangeStmt *Loop = LoopElementStmts.lookup(DS);
+  if (Loop && DS == Loop->getBeginStmt())
+    CurrentBlockFacts.push_back(
+        FactMgr.createFact<LoopPassFact>(Loop, std::nullopt));
   for (const Decl *D : DS->decls())
     if (const auto *VD = dyn_cast<VarDecl>(D))
       registerDropCheck(VD);
@@ -347,6 +354,166 @@ void FactsGenerator::VisitDeclStmt(const DeclStmt *DS) {
         assert(InitList && "VarDecl had origins but InitExpr did not");
         flow(VDList, InitList, /*Kill=*/true);
       }
+  if (Loop && DS == Loop->getLoopVarStmt())
+    if (OriginList *X = getOriginsList(*Loop->getLoopVariable()))
+      CurrentBlockFacts.push_back(
+          FactMgr.createFact<LoopPassFact>(Loop, X->getOuterOriginID()));
+}
+
+// Range-for elements (Safe C++). `for (auto &x : c)` binds x to a different
+// element of c on each pass, so a view of x (or of a part of x) taken in one
+// pass does not overlap one taken in another: views of the groups can be
+// gathered in a loop, as Rust allows with iter_mut.
+// Invariant: a loan whose path has the step [L] (PathElement::LoopElement)
+// names the element loop L visits in its current pass; [L'] names an element
+// it visited in an earlier pass of the same run. [L] and [L'] of one loop are
+// apart (safeCXXMayOverlap, PathElement::isApartFrom); every other test reads
+// both as '*', and two [L'] may be the same element.
+// Established (LoopPassFact, in LoanPropagation): at the begin statement,
+// which runs once each time the loop starts over, every [L] and [L'] becomes
+// '*' (a later run revisits the elements); right after x is bound, every [L]
+// becomes [L'] and x's loans become [L] (c.* becomes c.[L]; a span's target
+// $s becomes $s.[L], an element inside it).
+// Views are taken through x after that, so only views of x or of a part of x
+// get [L]; a view of c, of c[i], or of anything kept from an earlier pass
+// keeps '*' or [L'].
+// Only when the elements are distinct places each pass (else the loop is
+// left as it was, and its views overlap as before):
+// - x is a reference bound to *__begin itself, not to a converted temporary;
+// - c is a local variable, a parameter or a field of *this (through member
+//   accesses), of a std::vector, std::array, std::deque or std::span whose
+//   elements own their memory (no pointer, reference, view or shared owner
+//   anywhere inside, so two elements cannot reach the same memory);
+// - the body never names c's variable (nor `this`, for a field), so the body
+//   does not change c or its elements except through x. A change made
+//   through another name still invalidates the [L] and [L'] loans as it
+//   would '*' ones, since both are '*' to the invalidation test.
+// A class met again (Node holding a vector<Node>) adds nothing new.
+static bool elementOwnsItsMemory(QualType T,
+                                 llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (!Seen.insert(T.getTypePtr()).second)
+    return true;
+  if (T->isDependentType() || T->isIncompleteType() || T->isReferenceType() ||
+      T->isAnyPointerType() || T->isBlockPointerType() ||
+      T->isMemberPointerType() || T->isVariableArrayType())
+    return false;
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T))
+    return elementOwnsItsMemory(AT->getElementType(), Seen);
+  if (T->isScalarType())
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition() || RD->isLambda() || RD->isUnion() ||
+      isGslPointerType(T) || !getSafeCXXViewSource(T).isNull() ||
+      isSafeCXXTrustedClass(RD) || isStdCallableWrapperType(RD))
+    return false;
+  if (isInStlNamespace(RD)) {
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    if (!CTSD || !RD->getIdentifier())
+      return false;
+    StringRef N = RD->getName();
+    // The library's single owners and containers: one object owns what it
+    // reaches. Not shared_ptr or weak_ptr, whose objects have several owners.
+    if (N == "allocator" || N == "char_traits" || N == "default_delete")
+      return true;
+    if (N != "vector" && N != "array" && N != "deque" && N != "optional" &&
+        N != "unique_ptr" && N != "basic_string" && N != "pair" && N != "tuple")
+      return false;
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Pack) {
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() == TemplateArgument::Type &&
+              !elementOwnsItsMemory(P.getAsType(), Seen))
+            return false;
+      } else if (A.getKind() == TemplateArgument::Type &&
+                 !elementOwnsItsMemory(A.getAsType(), Seen)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (!elementOwnsItsMemory(B.getType(), Seen))
+      return false;
+  for (const FieldDecl *FD : RD->fields())
+    if (!elementOwnsItsMemory(FD->getType(), Seen))
+      return false;
+  return true;
+}
+
+void FactsGenerator::trackLoopElements(const CXXForRangeStmt &S) {
+  const VarDecl *X = S.getLoopVariable();
+  const auto *BeginDS = dyn_cast_or_null<DeclStmt>(S.getBeginStmt());
+  const VarDecl *Begin = BeginDS && BeginDS->isSingleDecl()
+                             ? dyn_cast<VarDecl>(BeginDS->getSingleDecl())
+                             : nullptr;
+  if (!X || !Begin || !S.getLoopVarStmt() || !S.getRangeInit() ||
+      !X->getType()->isReferenceType() || !X->getInit())
+    return;
+  // x = *__begin, with no temporary between them.
+  const Expr *Init = X->getInit()->IgnoreParenImpCasts();
+  const Expr *Iter = nullptr;
+  if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(Init);
+      OC && OC->getOperator() == OO_Star && OC->getNumArgs() == 1)
+    Iter = OC->getArg(0);
+  else if (const auto *UO = dyn_cast<UnaryOperator>(Init);
+           UO && UO->getOpcode() == UO_Deref)
+    Iter = UO->getSubExpr();
+  const auto *IterRef =
+      Iter ? dyn_cast<DeclRefExpr>(Iter->IgnoreParenImpCasts()) : nullptr;
+  if (!IterRef || IterRef->getDecl() != Begin || !Init->isGLValue())
+    return;
+  // c's type: a std container or span of elements that own their memory.
+  QualType C = S.getRangeInit()->getType().getNonReferenceType();
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      C.getCanonicalType()->getAsCXXRecordDecl());
+  if (!CTSD || !CTSD->getIdentifier() || !isInStlNamespace(CTSD) ||
+      CTSD->getTemplateArgs().size() == 0 ||
+      CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+    return;
+  StringRef N = CTSD->getName();
+  if (N != "vector" && N != "array" && N != "deque" && N != "span")
+    return;
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  if (!elementOwnsItsMemory(CTSD->getTemplateArgs()[0].getAsType(), Seen))
+    return;
+  // c's place: a local or parameter, or a field of *this, by member access.
+  const Expr *Root = S.getRangeInit()->IgnoreParenImpCasts();
+  while (const auto *ME = dyn_cast<MemberExpr>(Root)) {
+    if (!isa<FieldDecl>(ME->getMemberDecl()))
+      return;
+    Root = ME->getBase()->IgnoreParenImpCasts();
+    if (ME->isArrow() && !isa<CXXThisExpr>(Root))
+      return;
+  }
+  const VarDecl *RootVar = nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Root)) {
+    RootVar = dyn_cast<VarDecl>(DRE->getDecl());
+    if (!RootVar || !RootVar->hasLocalStorage())
+      return;
+  } else if (!isa<CXXThisExpr>(Root)) {
+    return;
+  }
+  // The body does not name c's variable (or this): it changes c only
+  // through x.
+  struct Names : RecursiveASTVisitor<Names> {
+    const VarDecl *Var;
+    bool Found = false;
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      Found |= Var && E->getDecl() == Var;
+      return !Found;
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *) {
+      Found |= !Var;
+      return !Found;
+    }
+  } V;
+  V.Var = RootVar;
+  V.TraverseStmt(const_cast<Stmt *>(S.getBody()));
+  if (V.Found)
+    return;
+  LoopElementStmts[BeginDS] = &S;
+  LoopElementStmts[S.getLoopVarStmt()] = &S;
 }
 
 // X for X.begin(), X.end(), std::begin(X) (and c-, r-, cr- forms).
