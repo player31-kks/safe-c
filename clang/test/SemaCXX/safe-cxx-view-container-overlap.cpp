@@ -131,7 +131,7 @@ void fill_ctor(std::span<Node> s) {
 }
 void fill_ctor_temporary(std::span<Node> s) {
   (void)std::is_sorted(std::vector<std::span<Node>>(2, s), // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; });
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
 }
 void assign_n(Views v, std::span<Node> s) {
   v.assign(2, s); // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
@@ -152,7 +152,7 @@ void braced_temporary(std::array<Node, 1> &roots) {
   (void)std::is_sorted(
       std::array<std::span<Node>, 2>{std::span<Node>(roots),
                                      std::span<Node>(roots[0].children)}, // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
-      [](std::span<Node> a, std::span<Node> b) { return true; });
+      [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
 }
 
 // A value returned by a function whose body the checker cannot see is
@@ -160,7 +160,7 @@ void braced_temporary(std::array<Node, 1> &roots) {
 Views make();
 void unseen() {
   (void)std::is_sorted(make(), // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; });
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
   Views named = make(); // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
   visit(make());        // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
 }
