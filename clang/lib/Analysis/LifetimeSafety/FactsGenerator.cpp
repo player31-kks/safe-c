@@ -1215,9 +1215,15 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         L = L->peelOuterOrigin();
       }
       // A view class's call writes through what it borrows: compare that.
+      // One whose fields only read (a class holding a string_view) cannot.
       if (isSafeCXXViewClass(MD->getParent()) ||
           isSafeCXXBorrowingClosure(MD->getParent())) {
-        Kind = K::Mutable;
+        Kind =
+            isSafeCXXViewClass(MD->getParent()) &&
+                    isSafeCXXReadOnlyView(
+                        AC.getASTContext().getCanonicalTagType(MD->getParent()))
+                ? K::Shared
+                : K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
           L = L->peelOuterOrigin();
       }
