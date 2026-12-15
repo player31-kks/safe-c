@@ -1359,6 +1359,9 @@ static bool isWritableParamType(QualType T, QualType Elem = QualType()) {
       return false;
     T = Elem.getNonReferenceType().getUnqualifiedType();
   }
+  // std::nullptr_t points at nothing, so nothing can be written through it.
+  if (T->isNullPtrType())
+    return false;
   return lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T);
 }
 // The function an argument names: f or &f.
