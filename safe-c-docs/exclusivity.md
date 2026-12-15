@@ -1,19 +1,39 @@
 # Exclusivity and aliasing
 
-How Safe C and Safe C++ stop aliasing bugs without a new reference type, rule by rule next to Rust.
+_How Safe C and Safe C++ stop aliasing bugs without a new reference type._
 
-Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` refer to the same `int`.
-That alone is fine. Writing `v[0] = 7` changes what `r` reads, and `r` still points at a live `int`.
+Exclusivity and aliasing are two of the most important topics in memory safety for languages without a garbage collector, like C, C++ and Rust. This page describes Safe C and Safe C++'s approach, and compares it with Rust and other languages.
 
-It becomes a memory bug when one of them frees, moves or destroys the memory the other points into. `v.push_back(3)` may
-move `v`'s elements to a bigger buffer and free the old one, so `r` now points at freed memory and `r = 5` corrupts
-the heap. The same happens with `v.clear()`, `p.reset()` on a `unique_ptr`, or `opt = std::nullopt`.
+### Aliasing
 
-Rust's answer is exclusivity: while a mutable reference exists, nothing else may use that memory. Safe C++ gets the
-same guarantee from five rules that need no new reference type. Each one below is shown next to the Rust program
-that does the same job, with both compilers' real output.
+Aliasing is when the same memory can be reached two ways, or "aliased". 
 
-Each rule links to the full program in the [Rust Playground](https://play.rust-lang.org) and in the
+For example, `int &r = v[0];` means `r` and `v[0]` refer to the same
+`int`; they are aliased. In and of itself, that is not a problem. Writing `v[0] = 7` changes `r`'s value, and `r` still points to a valid `int`.
+
+But this is not always the case. You can imagine a scenario when one path frees, moves or destroys the memory the alias points to, and the alias is left pointing at freed memory. 
+
+For example, `v.push_back(3)` may move `v`'s elements to a bigger
+buffer and free the old one, so `r` now points at freed memory and `r = 5` corrupts the heap. The same can happen with `v.clear()`, `p.reset()` on a `unique_ptr`, or `opt = std::nullopt`.
+
+How do we fix this?
+
+### Exclusivity
+
+Exclusivity is one way to rule this class of bugs out in the language itself: while a mutable reference to some memory exists, nothing else may use that memory; it is *exclusively* owned by the mutable reference. If nothing else can reach it, nothing else can free it, and it's safe to read and write.
+
+Rust enforces exclusivity through its type system. `&mut T` is a reference type that is exclusive by definition, and the compiler refuses any use of the memory that overlaps it. Swift enforces it too, at `inout` accesses.
+
+Safe C++ doesn't add any changes to the language though. Therefore it can't enforce exclusivity through the type system. So how does it do it?
+
+It uses *dataflow analysis* a common technique in compilers to draw data-driven conclusions based on control flow of the code. Nearly all the warnings you see from your compiler are from dataflow analysis, like unitialized variables warnings.
+
+It requres exclusivity in one place: function calls (rule 3). Otherwise, a borrow simply ends when its memory may be freed or moved (rule 1) based on dataflow analysis. 
+
+The core rules are modeled in Lean, with a proof by induction over calls that together they never let a program use freed or moved memory. The rest are checked by generated tests. [Why the rules add up](#why-the-rules-add-up) says exactly which is which.
+
+Each rule is shown next to an equivalen Rust program, with both compilers' real output, and links to
+the full program in the [Rust Playground](https://play.rust-lang.org) and in the
 [Safe C++ playground](https://safe-c-project.github.io/playground/), so you can see both errors and edit the code.
 
 | Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
@@ -46,7 +66,7 @@ v.push(3);
 ```cpp
 std::vector<int> v = {1, 2};
 int &r = v[0];
-v[1] = 7;        // ok: can't move the buffer
+v[1] = 7;        // ok: can't move the buffer (errors in rust)
 v.push_back(3);  // may free what r points into
 r = 5;
 // error: 'r' points into 'v', which a later
