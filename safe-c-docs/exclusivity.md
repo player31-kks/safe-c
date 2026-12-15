@@ -13,6 +13,17 @@ Rust's answer is exclusivity: while a mutable reference exists, nothing else may
 same guarantee from five rules that need no new reference type. Each one below is shown next to the Rust program
 that does the same job, with both compilers' real output.
 
+Each rule links to the full program in the [Rust Playground](https://play.rust-lang.org) and in the
+[Safe C++ playground](https://safe-c-project.github.io/playground/), so you can see both errors and edit the code.
+
+| Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
+|---|---|---|---|
+| 1. A borrow ends when its source may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | |
+| 2. A returned borrow is tied to its arguments | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked `[[clang::lifetimebound]]` |
+| 3. Arguments can't overlap a mutable one | same answers for every case in the table | | |
+| 4. No other way into your object | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs a view class with a constructor and a method |
+| 5. Functions the library calls back into | a callback can't write through what it's handed | | |
+
 ## 1. A borrow ends when its source may be freed or moved
 
 <table>
@@ -45,6 +56,8 @@ r = 5;
 </td></tr>
 </table>
 
+Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20main()%20%7B%0A%20%20%20%20let%20mut%20v%20%3D%20vec!%5B1%2C%202%5D%3B%0A%20%20%20%20let%20r%20%3D%20%26mut%20v%5B0%5D%3B%0A%20%20%20%20v%5B1%5D%20%3D%207%3B%20%2F%2F%20error%3A%20Rust%20ends%20r%20at%20any%20other%20use%20of%20v%0A%20%20%20%20v.push(3)%3B%0A%20%20%20%20*r%20%3D%205%3B%0A%20%20%20%20println!(%22%7B%3A%3F%7D%22%2C%20v)%3B%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.XY_dqgIxDITv-xQDgj8g_iLCruuLiBzqblaLbippWhHx3aVH8cJcJpP5ZnqO60tsCJtEtXrZGuNY0VnHwxEeBgjaFMX7uHGsWyRUeMzHWDxLA2R1X1Ah7Wb7vEi7-R4V1iU-M53CnwvcxKnjIyyDLtQRK2rLA0XnE0FPhENsW5JsMbnGcPo72Po8XI7Kf4vO3n-VEFy9Yw05hDdAjrH6ct9oEvFSQOACYqAGtlUSfAH5jTQKfwo8zQs)
+
 Rust ends the borrow at any other use of `v`. Safe C++ ends it only at an operation that may free, move or destroy
 what it points into: a non-const method on the object, or passing the object by non-const reference or pointer. A
 const call ends nothing, and a field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a
@@ -65,35 +78,42 @@ has separate thread rules for those (rule 4).
 <tr><td>
 
 ```rust
-fn first<'a>(v: &'a mut Vec<i32>)
-    -> &'a mut i32 { &mut v[0] }
+fn pick<'a>(a: &'a str, _b: &str)
+    -> &'a str { a }
 
-let r = first(&mut v);
-v.push(2);
-*r = 5;
-// error[E0499]: cannot borrow `v` as
-// mutable more than once at a time
+fn dangles(kept: &str) -> &str {
+    let tmp = String::from("tmp");
+    pick(&tmp, kept)
+}
+// error[E0515]: cannot return value
+// referencing local variable `tmp`
 ```
 
 </td><td>
 
 ```cpp
-int &first(std::vector<int> &v
-           [[clang::lifetimebound]]) {
-  return v[0];
+std::string_view pick(const std::string &a,
+                      const std::string &b) {
+  return a;
 }
-int &r = first(v);
-v.push_back(2);
-r = 5;
-// error: 'r' points into 'v', which a later
-// call may move or free before 'r' is used
+std::string_view dangles(const std::string &kept
+                         [[clang::lifetimebound]]) {
+  std::string tmp = "tmp";
+  return pick(tmp, kept);
+}
+// error: stack memory associated with local
+// variable 'tmp' is returned
 ```
 
 </td></tr>
 </table>
 
-Rust needs `'a` in every such signature. In Safe C++, a function whose body is in the same file has it worked out
-from the body. For a declaration with no body, the result is assumed to borrow from every reference argument, which
+Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=%2F%2F%20Rust%20needs%20a%20lifetime%20here%3A%20with%20two%20reference%20parameters%20it%20can't%0A%2F%2F%20tell%20which%20one%20the%20result%20borrows%20from.%20Remove%20%3C'a%3E%20and%20the%20'a%20marks%0A%2F%2F%20to%20see%20error%5BE0106%5D%3A%20missing%20lifetime%20specifier.%0Afn%20pick%3C'a%3E(a%3A%20%26'a%20str%2C%20_b%3A%20%26str)%20-%3E%20%26'a%20str%20%7B%0A%20%20%20%20a%0A%7D%0A%0Afn%20ok(kept%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20tmp%20%3D%20String%3A%3Afrom(%22tmp%22)%3B%0A%20%20%20%20pick(kept%2C%20%26tmp)%20%2F%2F%20fine%3A%20the%20result%20borrows%20only%20from%20kept%0A%7D%0A%0Afn%20dangles(kept%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20tmp%20%3D%20String%3A%3Afrom(%22tmp%22)%3B%0A%20%20%20%20pick(%26tmp%2C%20kept)%20%2F%2F%20error%3A%20the%20result%20borrows%20from%20tmp%0A%7D%0A%0Afn%20main()%20%7B%0A%20%20%20%20println!(%22%7B%7D%20%7B%7D%22%2C%20ok(%22a%22)%2C%20dangles(%22b%22))%3B%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.tZFBTsMwEEX3PsVXKqFERM0-hR6hF6gqZCdusBrPRPaEqiDujhwKRDRix876Hv_3Rl45avqxtXiIEhx1W7X6lTy9OHveKlVV2DE0EYsWx1RDni0MtxcEK2OgCF0i8hQHG8deYDgEPkcw9RccA3votYrS1vWsG4NrTnnDFAWzO9zpEgupKfCmcGVCb9S7uq3kxcKTHQT7fdNr6uq6d0crzlvDI7WHw2ftfF78gEdk4ods80OcbFNTmQaKDVBVODqy9d-bpyeLrq2mrrfxf4XFD-WkcBW2IXBYNJ5kxQ_J1ZHAa0f5LUsnks5KmHQwcyCfcl2so3u1eYH77_3MV5a-7AM)
+
+Without `<'a>`, Rust refuses `pick` itself (`error[E0106]: missing lifetime specifier`): with two reference
+parameters it can't tell which one the result borrows from. In Safe C++, a function whose body is in the same file
+has that worked out from the body, so `pick` needs no annotation, and `pick(kept, tmp)` returning a borrow of `kept`
+compiles in both. For a declaration with no body, the result is assumed to borrow from every reference argument, which
 can refuse valid code but never accepts a dangling one. `[[clang::lifetimebound]]` narrows it, like `'a` does.
 
 Why that's enough: after the call, the caller tracks the result as a borrow of those arguments, so rule 1 applies to
@@ -127,6 +147,8 @@ f(vec[0], vec);
 
 </td></tr>
 </table>
+
+Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20f(x%3A%20%26mut%20i32%2C%20vec%3A%20%26mut%20Vec%3Ci32%3E)%20%7B%0A%20%20%20%20vec.push(*x)%3B%0A%20%20%20%20*x%20%3D%201%3B%0A%7D%0A%0Afn%20main()%20%7B%0A%20%20%20%20let%20mut%20vec%20%3D%20vec!%5B1%5D%3B%0A%20%20%20%20f(%26mut%20vec%5B0%5D%2C%20%26mut%20vec)%3B%20%2F%2F%20error%3A%20vec%5B0%5D%20overlaps%20vec%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Zc3LCoMwEIXh_TzFgYJEkFq33l6klKJxgqGaSIzBIr57Ed11OfPD-W7ayGHpGGVg6a2riYLVHZTQxiNaE8y-y_Mzltr4GlFgGWMjILC8T8vcv9tGfsQaF0CaYmy-GG1g-J7RLkqxw4rJauNnaOMtASsqZAXtRAczNtqIc_JPCyxRYcv2ggAlAsvn45Uc74tj56zLcQbYwG5opvm4CXDsF2eueHg_)
 
 Each function is checked on its own, so inside `f` the compiler assumes `x` and `vec` are separate and lets `f` grow
 `vec` while using `x`. Every caller is then checked to keep that promise. This is the one place Safe C++ enforces
@@ -184,6 +206,8 @@ class [[gsl::Pointer]] Holder { ... };
 </td></tr>
 </table>
 
+Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=use%20std%3A%3Async%3A%3Aatomic%3A%3A%7BAtomicI32%2C%20Ordering%7D%3B%0A%0Astatic%20mut%20COUNTER%3A%20i32%20%3D%200%3B%0Astatic%20HITS%3A%20AtomicI32%20%3D%20AtomicI32%3A%3Anew(0)%3B%0A%0Afn%20main()%20%7B%0A%20%20%20%20COUNTER%20%2B%3D%201%3B%20%2F%2F%20error%3A%20use%20of%20mutable%20static%20is%20unsafe%0A%20%20%20%20HITS.fetch_add(1%2C%20Ordering%3A%3ARelaxed)%3B%20%2F%2F%20fine%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.TY0xCsMwEAT7e8VCmgQXTi0Z_0W2LsmBdALpRIrgvwcsAtlqimXmIrqnHhlLsJJlX4lEDXvpalw9_jbP4FpLdQjI3cKWGM9UtpAgDVoMIaXy5kjNonPDt4jaipdY86fhIcojkYPo9YYP4VebJk84v4MqW6-Ku6eDvg)
+
 - Mutable globals and statics are refused, except `std::atomic` numbers, bools and enums.
 - Raw pointer and reference fields are refused. A view class declares its lifetimes and is tracked as a borrow
   itself, like a Rust struct with a lifetime parameter.
@@ -225,6 +249,8 @@ std::equal(vs.begin(), vs.end(),
 
 </td></tr>
 </table>
+
+Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20main()%20%7B%0A%20%20%20%20let%20mut%20x%20%3D%20%5B1%2C%202%5D%3B%0A%20%20%20%20let%20vs%20%3D%20vec!%5B%26mut%20x%5B..%5D%5D%3B%0A%20%20%20%20%2F%2F%20A%20closure%20given%20to%20an%20iterator%20adaptor%20gets%20shared%20references%2C%0A%20%20%20%20%2F%2F%20and%20zip%20may%20hand%20it%20the%20same%20element%20twice.%0A%20%20%20%20let%20same%20%3D%20vs.iter().zip(vs.iter()).all(%7C(a%2C%20b)%7C%20%7B%0A%20%20%20%20%20%20%20%20a%5B0%5D%20%3D%20b%5B0%5D%3B%20%2F%2F%20error%3A%20a%20is%20behind%20a%20%26%20reference%0A%20%20%20%20%20%20%20%20true%0A%20%20%20%20%7D)%3B%0A%20%20%20%20println!(%22%7B%7D%22%2C%20same)%3B%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bZDdboMwDIXv8xRH6g1IqHS7BMaLoGpKglWiQsLyA52qvvvkMq3dtDv72Mf-7J2xekw9oZHjyXkTh6kVux8xzNI-5wvp6HwrRFkixL6q6CPJEZP8xCBtDz3NiAMhyInAZsTVaNoL5dzI1ezu4kpjbGwhC_xRVI6rAGR3OOINqjscawF4islbRJ-oFjchjI2YpLHZ1s3ppWPD9aXA640t97kbcPN7R4slcMcS9nMKw7uS-pxdcpbKEuS989V2ijxTwOpNlGokLIbWUCMFeoLWzobIAO0D8_GabAl7RScGLXgf2f47-kfV05zzdV8)
 
 When `std::sort` or `std::equal` calls your function, there is no checked call site, so rule 3 can't apply. Instead,
 a lambda or function passed to an algorithm, and operators like `<`, `==` and `=`, follow one contract:
