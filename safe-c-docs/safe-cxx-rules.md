@@ -311,6 +311,7 @@ that covers every variant.
 | A lambda that captures by non-const reference, passed to your own function template (`each(v, [&s](Node &n) { s += n.value; })`) | a range-for loop, a std algorithm (`std::ranges::for_each`), or return the result from the lambda |
 | A reference to an element kept while you change something inside that element (`Node &first = v[0]; v[0].children.push_back(x);`) | keep the index (`first = 0`) and read `v[first]` |
 | Writing a view through an iterator or a library algorithm into a container of views (`std::copy` into `v.begin()`, `*it = sv`) | assign by index on the container's own variable, `v[i] = sv`, or `push_back` |
+| In-place `std::ranges::transform(v, v.begin(), f)` or `std::transform(v.begin(), v.end(), v.begin(), f)` | `for (auto &x : v) x = f(x);` |
 | A writable reference parameter in a function the standard library calls (`[](int &a, int &b)` as a comparator) | take parameters by value or by const reference |
 | `std::vector` and `std::deque` constructors that take an allocator | use the default allocator |
 | `std::exchange(c, d)` on containers of views: the returned container is treated as also borrowing what `d` borrows | use `std::swap` |
