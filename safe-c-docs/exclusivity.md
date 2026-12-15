@@ -256,10 +256,42 @@ deciding which ones are real bugs):
 The model was also written from the rules, not from the compiler source, so it proves the rules are sound,
 not that the compiler implements them exactly. It assumes the standard library does what its specification says.
 
-What Safe C++ gives up is valid code that needs precise lifetimes, such as a class holding two borrows that die at
-different times. That needs `[[clang::lifetime_params]]` or a rewrite. Two mutable references to the same `int`
-(`int &a = v[0]; int &b = v[0];`) are allowed, since writing an `int` can't free anything. It can still be a logic
-bug, as in any C++. Clang doesn't assume C++ references don't alias, so it can't miscompile it.
+## What it refuses
+
+When the checker can't prove a program safe, it refuses it, so some safe programs are refused. That comes with
+soundness without lifetime annotations: Rust asks you to write lifetimes up front and accepts more, while Safe C++
+infers them and refuses when inference isn't enough. Common cases:
+
+- a class holding two borrows that die at different times (needs `[[clang::lifetime_params]]` or a rewrite),
+- a function declared in another file that returns a borrow from one of two arguments (needs
+  `[[clang::lifetimebound]]`),
+- a writable reference parameter in a function the standard library calls (take it by value or by const reference).
+
+Every refusal names a rewrite. The ones we know of are listed in
+[known over-strict refusals](safe-cxx-rules.md#known-over-strict-refusals), and the generated tests count the rest
+(349 of the 2,840 library-member programs today), so each change that loosens a rule shows up as a number.
+
+Two mutable references to the same `int` (`int &a = v[0]; int &b = v[0];`) are allowed, since writing an `int` can't
+free anything. It can still be a logic bug, as in any C++. Clang doesn't assume C++ references don't alias, so it
+can't miscompile it.
+
+## Other languages that work this way
+
+Safe C++ doesn't make exclusivity a property of a reference type, as Rust's `&mut` does. It ends borrows at
+operations that may free memory and checks exclusivity at calls. Other languages do the same:
+
+- **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md))
+  on accesses, mostly at `inout` arguments, with no lifetime annotations in ordinary code. `swap(&a[0], &a[1])` is
+  refused at the call, as rule 3 refuses `g(v[0], v[1])`.
+- **Hylo** (formerly Val) uses mutable value semantics: references aren't first-class values, a borrow is tied to a call or a scope,
+  and `inout` arguments must not overlap. There are no lifetime annotations.
+- **SPARK** (Ada) checks at every call that a parameter that can be written doesn't alias another parameter, and its
+  pointer ownership rules borrow by scope without lifetime annotations.
+- **Fortran** has forbidden a call from passing the same memory to two dummy arguments when one is written, since
+  Fortran 77, but compilers don't check it. Rule 3 is that rule, checked.
+
+C++ differs from these in having references, pointers, iterators and views as ordinary values. That's why Safe C++
+adds dataflow tracking inside each function (rule 1), and why it restricts where a borrow can be stored (rule 4).
 
 ## Safe C
 
