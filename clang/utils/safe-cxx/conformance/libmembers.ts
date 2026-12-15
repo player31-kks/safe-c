@@ -354,8 +354,11 @@ const LEFT_OUT: Record<string, string> = { forward_list: "not on the Safe C++ li
 // Refusals of calls the standard says keep the borrow: the checker treats every non-const member
 // outside its accessor list as freeing the whole container. Listed so a new over-strict member shows.
 export const LIBMEMBERS_KNOWN: [RegExp, string][] = [
-  [/^(list|map|set|unordered_map|unordered_set)\/(push_\w+|emplace\w*|insert\w*|prepend_range|append_range|try_emplace|splice|merge|sort|reverse|rehash|reserve|max_load_factor|resize)\(/, "node container: insert, splice, sort and rehash keep references"],
-  [/^deque\/(push_\w+|emplace_(front|back)|prepend_range|append_range|resize)\(/, "deque: insert at an end keeps references"],
+  // keepsSafeCXXElementReferences accepts these for a reference, span or string_view; what is left:
+  [/^(list|map|set|unordered_map|unordered_set|deque)\/(push_\w+|emplace\w*|insert\w*|prepend_range|append_range|try_emplace|merge|sort|reverse|rehash|reserve|max_load_factor)\(.*\/loop$/, "insert keeps references, but a range-for loop's iterator is still refused"],
+  [/^list\/(sort|merge)\(.*_Comp\)/, "sort or merge with a comparison, which is taken as changing the elements"],
+  [/^(list|deque)\/resize\(/, "resize keeps references when it grows"],
+  [/^(list|map|set|unordered_map|unordered_set)\/(insert|emplace\w*|try_emplace|insert_range|splice)\((const_iterator|node_type)/, "another rule: a node container iterator argument"],
   [/^(vector|deque|list)\/(pop_back|pop_front|resize|unique|erase|remove)\(/, "erases an element other than the borrowed one"],
   [/^vector\/reserve\(/, "reserve below capacity does nothing"],
   [/\/swap\(/, "swap keeps references (they follow the elements)"],
@@ -388,6 +391,9 @@ export function libMemberPrograms(snapshotPath: string): { progs: LibProg[]; und
       const close = b.via === "loop" ? "  }\n  return 0;\n" : "";
       progs.push({ id: `libmembers/${id}/(control)/${bid}`, src: wrap(`char test() {\n  ${sp.setup}\n  ${sp.args}\n  ${b.decl}\n  return ${b.use};\n${close}}\n`), expect: "accept", why: "no call" });
     }
+    // Overloads that differ only in template parameters (variant::emplace<I> and emplace<T>) print
+    // alike: number the later ones so each program has its own id and file.
+    const tags = new Map<string, number>();
     for (const m of api[id].map(toMember)) {
       members++;
       const hasSize = m.params.some((p) => /^(size_type|difference_type|ptrdiff_t)$/.test(p.type));
@@ -396,7 +402,10 @@ export function libMemberPrograms(snapshotPath: string): { progs: LibProg[]; und
         const a = buildArgs(id, sp, m, big);
         if ("skip" in a) { skip(a.skip); break; }
         const call = `${m.refq === "&&" ? (m.isConst ? "std::move(std::as_const(c))" : "std::move(c)") : m.isConst ? "std::as_const(c)" : "c"}.${m.name}(${a.text.join(", ")})`;
-        const tag = `${m.name}(${m.params.map((p) => p.type.replace(/\s+/g, ""))})${m.isConst ? "c" : ""}${m.refq}${big ? "/n100" : ""}`;
+        let tag = `${m.name}(${m.params.map((p) => p.type.replace(/\s+/g, ""))})${m.isConst ? "c" : ""}${m.refq}${big ? "/n100" : ""}`;
+        const seen = tags.get(tag) ?? 0;
+        tags.set(tag, seen + 1);
+        if (seen) tag += `#${seen + 1}`;
         for (const [bid, b] of borrows) {
           const std = stdRule(id, sp, m, a, b, big);
           if (std.v === "?") { undecided++; continue; }

@@ -164,6 +164,18 @@ bool isInvalidationMethod(const CXXMethodDecl &MD);
 // invalidates borrows into the object.
 bool isSafeCXXElementAccessor(const CXXMethodDecl &MD);
 
+// Safe C++: the one table of non-const standard container members that the
+// standard says destroy, move and assign no element, so a reference, span or
+// string_view of an element stays valid (inserting into list, map,
+// unordered_*; at a deque end; unordered rehash). Iterators are not covered:
+// some of these calls invalidate them.
+bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD);
+
+// Safe C++: whether a borrow of type \p T holds only addresses of elements
+// (a reference, a pointer, std::span, std::basic_string_view), never an
+// iterator, so it survives a call keepsSafeCXXElementReferences accepts.
+bool isSafeCXXElementAddressType(const Type *T);
+
 // Safe C++: true if \p D, or a class or namespace around it, is __unsafe
 // ([[clang::suppress("safe-c")]] or ("safe-cxx")), looking through template
 // instantiations to their pattern.

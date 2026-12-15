@@ -401,6 +401,10 @@ class InvalidateOriginFact : public Fact {
   // Safe C++: a modifying call leaves the object itself in place, so only
   // borrows of its interior (`v.*`, `v.field.*`) are invalidated.
   bool InteriorOnly;
+  // Safe C++: the call destroys and moves no element
+  // (keepsSafeCXXElementReferences), so only iterators and other borrows that
+  // are not plain element addresses are invalidated.
+  bool KeepsElementReferences;
 
 public:
   static bool classof(const Fact *F) {
@@ -408,11 +412,14 @@ public:
   }
 
   InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr,
-                       bool InteriorOnly = false)
+                       bool InteriorOnly = false,
+                       bool KeepsElementReferences = false)
       : Fact(Kind::InvalidateOrigin), OID(OID),
-        InvalidationExpr(InvalidationExpr), InteriorOnly(InteriorOnly) {}
+        InvalidationExpr(InvalidationExpr), InteriorOnly(InteriorOnly),
+        KeepsElementReferences(KeepsElementReferences) {}
 
   bool isInteriorOnly() const { return InteriorOnly; }
+  bool keepsElementReferences() const { return KeepsElementReferences; }
   OriginID getInvalidatedOrigin() const { return OID; }
   const Expr *getInvalidationExpr() const { return InvalidationExpr; }
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,

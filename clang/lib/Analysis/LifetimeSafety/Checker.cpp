@@ -862,6 +862,13 @@ public:
     LiveOriginSet Origins = LiveOrigins.getLiveOriginsAt(IOF);
     for (const LivenessMap &Live : {Origins.Persistent, Origins.BlockLocal})
       for (auto &[OID, LiveInfo] : Live) {
+        // The borrow is judged by what holds it, not by the loan: one loan
+        // into a deque is both the iterator it came from and the reference
+        // *it gave, and only the iterator dies at push_back.
+        if (IOF->keepsElementReferences() &&
+            isSafeCXXElementAddressType(
+                FactMgr.getOriginMgr().getOrigin(OID).Ty))
+          continue;
         LoanSet HeldLoans = LoanPropagation.getLoans(OID, IOF);
         for (LoanID LiveLoanID : HeldLoans)
           if (IsInvalidated(FactMgr.getLoanMgr().getLoan(LiveLoanID))) {

@@ -1452,8 +1452,9 @@ if (LIST) {
   process.exit(0);
 }
 // Spell out & and the template brackets so different ids never share a file.
+// '+' is spelled out: operator= and operator+= must not share a file.
 const fname = (p: { id: string }, suffix = "") =>
-  join(OUT, p.id.replace(/&/g, "R").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
+  join(OUT, p.id.replace(/&/g, "R").replace(/\+/g, "P").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
 
 async function run(cmd: string[]) {
   const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
@@ -1688,4 +1689,7 @@ if (ainvalid.length) {
   console.log(`\nalgoinputs programs that are not valid C++ (${ainvalid.length}):`);
   for (const r of ainvalid) console.log(`  ${r.id}`);
 }
-if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length)) process.exit(1);
+// libmembers lists every over-strict refusal it expects (LIBMEMBERS_KNOWN), so any other one is a
+// regression of a member the checker used to accept.
+const lmRefuse = falseRefuse.filter((r) => r.family === "libmembers");
+if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length)) process.exit(1);
