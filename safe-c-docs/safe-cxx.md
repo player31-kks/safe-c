@@ -57,7 +57,7 @@ are defined in an unchecked file goes through its vtable and is not checked at l
 
 ## The model
 
-Ownership needs no new syntax:
+Ownership needs no new syntax. [Exclusivity and aliasing](exclusivity.md) shows each borrow rule next to Rust and why they add up.
 
 - **Owners**: values, `std::unique_ptr`, containers, `std::string`, `std::optional`, `std::variant`, `std::function`,
   `std::any`.
