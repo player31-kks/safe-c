@@ -1814,6 +1814,55 @@ static bool isUncheckedStdIterator(QualType T) {
   return true;
 }
 
+// The iterator type of a range argument: a C array's element pointer, or
+// what the class's begin() returns for an argument of that constness.
+static QualType rangeIteratorType(ASTContext &Ctx, QualType T) {
+  QualType Obj = T.getNonReferenceType();
+  if (const ArrayType *AT = Ctx.getAsArrayType(Obj))
+    return Ctx.getPointerType(AT->getElementType());
+  const auto *RD = Obj->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition())
+    return QualType();
+  DeclarationName Begin = &Ctx.Idents.get("begin");
+  bool Const = Obj.isConstQualified();
+  QualType Found;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{RD->getDefinition()};
+  while (!Work.empty() && Found.isNull()) {
+    const CXXRecordDecl *C = Work.pop_back_val();
+    for (const NamedDecl *ND : C->lookup(Begin)) {
+      const auto *MD = dyn_cast<CXXMethodDecl>(ND);
+      if (!MD || MD->isStatic() || MD->getNumParams() != 0 ||
+          (Const && !MD->isConst()))
+        continue;
+      // A non-const object calls the non-const overload when there is one.
+      if (Found.isNull() || MD->isConst() == Const)
+        Found = MD->getReturnType();
+    }
+    for (const CXXBaseSpecifier &B : C->bases())
+      if (const auto *BR = B.getType()->getAsCXXRecordDecl();
+          BR && BR->hasDefinition())
+        Work.push_back(BR->getDefinition());
+  }
+  return Found;
+}
+
+// Whether a value of R holds a value of type It: is one, or a library class
+// (in_found_result, pair, subrange) has one among its type arguments.
+static bool resultHoldsType(QualType R, QualType It, unsigned Depth = 0) {
+  R = R.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (R == It.getCanonicalType().getUnqualifiedType())
+    return true;
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      R->getAsCXXRecordDecl());
+  if (!CTSD || !isInStd(CTSD) || Depth > 4)
+    return false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+    if (A.getKind() == TemplateArgument::Type &&
+        resultHoldsType(A.getAsType(), It, Depth + 1))
+      return true;
+  return false;
+}
+
 // std functions that create or end object lifetimes by hand.
 static bool isRawLifetimeFunction(const FunctionDecl *FD) {
   if (!isInStd(FD) || !FD->getIdentifier())
@@ -5570,6 +5619,31 @@ public:
           "alternative it documents, or call it from an __unsafe function");
   }
 
+  // A library algorithm hands back an iterator into a range argument
+  // (std::ranges::find, lower_bound, max_element; std::begin). Where that
+  // range's iterator is a raw pointer (std::initializer_list, a C array),
+  // nothing checks it: a search that finds nothing returns end(), and *it
+  // reads past the array. Bounded iterators (vector, string, array, span)
+  // trap instead, and node containers' iterators are refused where used.
+  // A result thrown away is harmless.
+  void checkUncheckedIteratorResult(const CallExpr *CE, const FunctionDecl *FD,
+                                    unsigned Shift) {
+    if (!isInStd(FD) || HarmlessTemps.contains(CE))
+      return;
+    for (unsigned I = Shift; I < CE->getNumArgs(); ++I) {
+      QualType It = rangeIteratorType(S.Context, CE->getArg(I)->getType());
+      if (It.isNull() || !It->isPointerType() ||
+          !resultHoldsType(CE->getType(), It))
+        continue;
+      ban(S, CE->getBeginLoc(),
+          "an iterator result of a library algorithm over a range whose "
+          "iterator is a raw pointer",
+          "nothing checks it against the end; convert the range to std::span "
+          "or std::vector, or use std::ranges::contains or an index loop");
+      return;
+    }
+  }
+
   bool VisitCallExpr(CallExpr *CE) {
     checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
     checkUnseenMultiBorrow(CE);
@@ -5684,6 +5758,7 @@ public:
       if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
           MD && MD->isImplicitObjectMemberFunction())
         Shift = 1;
+    checkUncheckedIteratorResult(CE, FD, Shift);
     SmallVector<const Expr *, 4> Args(CE->arguments());
     CurCall = CE;
     checkTrustedTargets(CE, FD, Args);
