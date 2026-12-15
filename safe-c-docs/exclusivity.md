@@ -50,6 +50,10 @@ what it points into: a non-const method on the object, or passing the object by 
 const call ends nothing, and a field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a
 reference, pointer, iterator or view, tracked by path: a variable, then fields, then elements (`s.v[0]`).
 
+A few container calls end only iterators, because the standard says they move and free no element: inserting into
+`std::list`, `std::map`, `std::set` and the unordered containers, pushing at either end of a `std::deque`, and an
+unordered `rehash`. A reference, pointer, span or string_view into an element stays alive across them.
+
 Why that's enough: the only way a borrow can dangle is if its memory goes away. Writing an `int` through `v[1]` can't
 make memory go away, so allowing it can't cause a memory error. Rust also refuses it to rule out data races. Safe C++
 has separate thread rules for those (rule 4).
