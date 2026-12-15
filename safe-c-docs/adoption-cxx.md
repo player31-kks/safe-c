@@ -85,6 +85,39 @@ std::string_view g(const std::string& name) {
 It's the same idea as `struct Entry<'key, 'val>` in Rust. The compiler also checks that the body of `make`
 really matches its annotation.
 
+**Calling a method uses the whole object.** Below, `b` changes, so `v` may dangle while `k` is still fine:
+
+```cpp
+struct [[clang::lifetime_params(key, val)]] Entry {
+  [[clang::lifetime(key)]] std::string_view k;
+  [[clang::lifetime(val)]] std::string_view v;
+  size_t key_size() const { return k.size(); }
+  [[clang::lifetimes(return = key)]] std::string_view key() const { return k; }
+};
+
+size_t f1(std::string& a, std::string& b) {
+  Entry e = make(a, b);   // k points into a, v points into b
+  b += "x";               // may move b's buffer, so v may dangle
+  return e.k.size();      // fine: reading k only needs a
+}
+
+size_t f2(std::string& a, std::string& b) {
+  Entry e = make(a, b);
+  b += "x";
+  return e.key_size();    // error: a method call uses all of e, including v
+}
+
+size_t g(std::string& a, std::string& b) {
+  Entry e = make(a, b);
+  std::string_view k = e.key();  // key() returns only the 'key' lifetime: k points into a
+  b += "x";
+  return k.size();               // fine
+}
+```
+
+To call a method after one source changes, get what you need first, like `g` does. Rust refuses `f1` too.
+[Try it in the playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.pVPRjpswEHz3V4zupIaoKFH7COXe-hWnKDKwEMvGPtmGKz3l3ytj0uMIlaqWJ2s9np2dWR6FrlRfE745b4Vun9jjqnIeBL0-MXY84rv2dsTFqNrBvxqEG5eC6xrEqwuMJlRc48UI7SG0N-CoRdOQJe0R-Q7MedtXHs_PleK6zTIlGvKio_MLt7xziaQxxcDV_nSaW74x3MMDLkCcr7NsoRUy34TPjHfwIcCd-ElnD0njORyTPSqjnccbLPneashDrOe4brG7ZMYV-KMsGjdoA981n-yV0Tg3O5di-FAoD2yjraQRxQTmCgXK_enEomkdl5TEdgstnwJ2o1ruc8ZmF5ovyfrFCjslEtsQitiKp4EEwF-MwoASnws8_HgIL5bf8YiOj-jMQCh3DmUf9ieFMximm5rrVhHDzUI6vGdzY2iEpgyWeC10Cwmj1QhNVDtwdn0f9Ou_D7oc4YOY3yuUz2LIWmMzcHTkL6ZGxZVC78ghHEwDShF_uiB2WOhr_0ve_QaiiAInbSGmaSWjdBdN8hfCTtK4w23HsnWa25OvQljmGdJgV_YL).
+
 If your class only holds one view, `[[gsl::Pointer]]` is enough. `std::vector`, `std::optional`,
 `std::array`, `std::deque` and `std::span` of these classes are checked too. Not supported yet: maps and
 sets of views, containers of containers of views, and saying one lifetime outlives another.
