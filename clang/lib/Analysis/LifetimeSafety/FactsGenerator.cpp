@@ -830,19 +830,44 @@ static StringRef libraryAlgorithmName(const FunctionDecl *FD) {
   return getLibraryCallName(FD);
 }
 
-// Library algorithms that change the elements of their input range in place.
-// Every other algorithm only reads its inputs and writes only through its
-// output iterator (result).
-static bool algorithmWritesInputs(StringRef N) {
+// Library calls known to leave the elements of their input ranges as they
+// were: [alg.nonmodifying], the sorted-range and heap queries, the folds, and
+// the algorithms that read one range and write another only through an output
+// iterator or output range (which has a role of its own). Every other library
+// algorithm, free or a std::ranges object, is taken to change or move from its
+// inputs, so one missing here (std::move(first, last, out), move_backward,
+// shift_left, uninitialized_move) ends borrows into its input elements.
+static bool algorithmOnlyReadsInputs(StringRef N) {
   static const llvm::StringSet<> Names = {
-      "sort",          "stable_sort", "partial_sort",     "nth_element",
-      "reverse",       "rotate",      "shuffle",          "fill",
-      "fill_n",        "generate",    "generate_n",       "for_each",
-      "for_each_n",    "replace",     "replace_if",       "remove",
-      "remove_if",     "unique",      "partition",        "stable_partition",
-      "swap_ranges",   "iota",        "next_permutation", "prev_permutation",
-      "make_heap",     "push_heap",   "pop_heap",         "sort_heap",
-      "inplace_merge", "iter_swap",   "transform"};
+      // Iterator and range access: they move iterators, not elements.
+      "begin", "end", "cbegin", "cend", "rbegin", "rend", "crbegin", "crend",
+      "size", "ssize", "empty", "data", "next", "prev", "distance", "advance",
+      "as_const",
+      // Non-modifying sequence operations.
+      "all_of", "any_of", "none_of", "find", "find_if", "find_if_not",
+      "find_last", "find_last_if", "find_last_if_not", "find_end",
+      "find_first_of", "adjacent_find", "count", "count_if", "mismatch",
+      "equal", "is_permutation", "search", "search_n", "starts_with",
+      "ends_with", "contains", "contains_subrange",
+      // Queries on sorted ranges and heaps, and comparisons.
+      "is_sorted", "is_sorted_until", "is_partitioned", "partition_point",
+      "lower_bound", "upper_bound", "equal_range", "binary_search", "includes",
+      "is_heap", "is_heap_until", "min_element", "max_element",
+      "minmax_element", "lexicographical_compare",
+      "lexicographical_compare_three_way", "min", "max", "minmax", "clamp",
+      // Folds.
+      "fold_left", "fold_left_first", "fold_right", "fold_right_last",
+      "fold_left_with_iter", "fold_left_first_with_iter", "accumulate",
+      "reduce", "transform_reduce", "inner_product",
+      // Read the input, write through the output only.
+      "copy", "copy_n", "copy_if", "copy_backward", "reverse_copy",
+      "rotate_copy", "remove_copy", "remove_copy_if", "replace_copy",
+      "replace_copy_if", "unique_copy", "partition_copy", "partial_sort_copy",
+      "merge", "set_union", "set_intersection", "set_difference",
+      "set_symmetric_difference", "partial_sum", "adjacent_difference",
+      "exclusive_scan", "inclusive_scan", "transform_exclusive_scan",
+      "transform_inclusive_scan", "sample", "uninitialized_copy",
+      "uninitialized_copy_n"};
   return Names.contains(N);
 }
 
@@ -854,7 +879,10 @@ static bool algorithmWritesInputs(const FunctionDecl *FD,
   StringRef N = libraryAlgorithmName(FD);
   if (N.empty())
     return false;
-  if (algorithmWritesInputs(N))
+  // std::move(x) and std::forward<T>(x) only cast; std::move(first, last,
+  // out) moves from every element of its input.
+  bool Cast = (N == "move" || N == "forward") && FD->getNumParams() == 1;
+  if (!Cast && !algorithmOnlyReadsInputs(N))
     return true;
   // The object of std::ranges::all_of(...) is no callable it is given.
   for (unsigned I = 0; I < Args.size(); ++I)
@@ -4099,8 +4127,11 @@ static bool byValueParamMayLend(QualType T,
                                 unsigned Depth = 0) {
   const auto *RD = T->getAsCXXRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || RD->isEmpty() || Depth > 8)
+  if (!RD || RD->isEmpty())
     return false;
+  // Too deep to follow: assume it may lend.
+  if (Depth > 8)
+    return true;
   // Only references, or a view class's views: they lend what they refer to,
   // which their origins carry.
   if (isSafeCXXViewClass(RD) && !viewHasPlainFields(RD))

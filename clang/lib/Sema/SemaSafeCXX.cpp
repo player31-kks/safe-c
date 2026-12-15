@@ -6259,8 +6259,11 @@ static std::string smartMaker(QualType T) {
 // tuple, array, variant and expected hold in place. A moved-from vector or
 // map is empty, so its elements need no care.
 static bool holdsNonnullMember(QualType T, unsigned Depth = 0) {
-  if (T.isNull() || Depth > 8)
+  if (T.isNull())
     return false;
+  // Too deep to follow: assume it holds one.
+  if (Depth > 8)
+    return true;
   T = T.getNonReferenceType().getCanonicalType();
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType().getCanonicalType();
