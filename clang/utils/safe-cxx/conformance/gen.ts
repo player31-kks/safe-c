@@ -1028,6 +1028,206 @@ function addCarrierProg(car: (typeof CARRIERS)[number], p: CPath, v: CV, sit: st
   cmeta.set(id, { carrier: car.id, path: p.id, sit, vty: v.id, where: head.split("\n").length });
 }
 
+// --- Family 8: a borrow into an input element held across every library algorithm. ------------
+// Oracle: the standard's effect on the input ranges. An algorithm that modifies its inputs or moves
+// from them ([alg.modifying.operations], [alg.sorting] permutations, [specialized.algorithms]
+// uninitialized_move) may replace or free an element's buffer (a moved-from std::string may keep or
+// free it: counted as freed), so a borrow into an element that is used after the call must be
+// refused. One that only reads its inputs (and writes through an output iterator or output range
+// that is another vector) leaves the borrow valid. The names come from libc++'s own headers, so a
+// new algorithm without a row here fails the run instead of going untested.
+type AlgEff = "reads" | "writes";
+// std: call with iterators; rg: the std::ranges form. `second` is the effect on w when the call
+// names it as a second input (default reads).
+type AlgRow = { std?: string; rg?: string; eff: AlgEff; second?: AlgEff };
+const A_PRED = "[](const std::string& s) { return s.empty(); }";
+const A_WRITE = "[](std::string& s) { s = std::string(200, 'y'); }";
+const A_GEN = "[] { return std::string(200, 'y'); }";
+const A_ID = "[](const std::string& s) { return s; }";
+const A_CAT = "[](const std::string& a, const std::string& b) { return a + b; }";
+const ALGO_ROWS: Record<string, AlgRow> = {
+  // Read their inputs.
+  adjacent_find: { eff: "reads", std: "std::adjacent_find(v.begin(), v.end())", rg: "std::ranges::adjacent_find(v)" },
+  all_of: { eff: "reads", std: `std::all_of(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::all_of(v, ${A_PRED})` },
+  any_of: { eff: "reads", std: `std::any_of(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::any_of(v, ${A_PRED})` },
+  none_of: { eff: "reads", std: `std::none_of(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::none_of(v, ${A_PRED})` },
+  binary_search: { eff: "reads", std: "std::binary_search(v.begin(), v.end(), s0)", rg: "std::ranges::binary_search(v, s0)" },
+  clamp: { eff: "reads", std: "std::clamp(v[0], w[0], w[1])", rg: "std::ranges::clamp(v[0], w[0], w[1])" },
+  contains: { eff: "reads", rg: "std::ranges::contains(v, s0)" },
+  contains_subrange: { eff: "reads", rg: "std::ranges::contains_subrange(v, w)" },
+  copy: { eff: "reads", std: "std::copy(v.begin(), v.end(), std::back_inserter(out))", rg: "std::ranges::copy(v, std::back_inserter(out))" },
+  copy_backward: { eff: "reads", std: "std::copy_backward(v.begin(), v.end(), out.end())", rg: "std::ranges::copy_backward(v, out.end())" },
+  copy_if: { eff: "reads", std: `std::copy_if(v.begin(), v.end(), std::back_inserter(out), ${A_PRED})`, rg: `std::ranges::copy_if(v, std::back_inserter(out), ${A_PRED})` },
+  copy_n: { eff: "reads", std: "std::copy_n(v.begin(), 2, std::back_inserter(out))", rg: "std::ranges::copy_n(v.begin(), 2, std::back_inserter(out))" },
+  count: { eff: "reads", std: "std::count(v.begin(), v.end(), s0)", rg: "std::ranges::count(v, s0)" },
+  count_if: { eff: "reads", std: `std::count_if(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::count_if(v, ${A_PRED})` },
+  ends_with: { eff: "reads", rg: "std::ranges::ends_with(v, w)" },
+  equal: { eff: "reads", std: "std::equal(v.begin(), v.end(), w.begin())", rg: "std::ranges::equal(v, w)" },
+  equal_range: { eff: "reads", std: "std::equal_range(v.begin(), v.end(), s0)", rg: "std::ranges::equal_range(v, s0)" },
+  find: { eff: "reads", std: "std::find(v.begin(), v.end(), s0)", rg: "std::ranges::find(v, s0)" },
+  find_end: { eff: "reads", std: "std::find_end(v.begin(), v.end(), w.begin(), w.end())", rg: "std::ranges::find_end(v, w)" },
+  find_first_of: { eff: "reads", std: "std::find_first_of(v.begin(), v.end(), w.begin(), w.end())", rg: "std::ranges::find_first_of(v, w)" },
+  find_if: { eff: "reads", std: `std::find_if(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::find_if(v, ${A_PRED})` },
+  find_if_not: { eff: "reads", std: `std::find_if_not(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::find_if_not(v, ${A_PRED})` },
+  find_last: { eff: "reads", rg: "std::ranges::find_last(v, s0)" },
+  fold: { eff: "reads", rg: "std::ranges::fold_left(v, std::string(), std::plus<>())" },
+  includes: { eff: "reads", std: "std::includes(v.begin(), v.end(), w.begin(), w.end())", rg: "std::ranges::includes(v, w)" },
+  is_heap: { eff: "reads", std: "std::is_heap(v.begin(), v.end())", rg: "std::ranges::is_heap(v)" },
+  is_heap_until: { eff: "reads", std: "std::is_heap_until(v.begin(), v.end())", rg: "std::ranges::is_heap_until(v)" },
+  is_partitioned: { eff: "reads", std: `std::is_partitioned(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::is_partitioned(v, ${A_PRED})` },
+  is_permutation: { eff: "reads", std: "std::is_permutation(v.begin(), v.end(), w.begin())", rg: "std::ranges::is_permutation(v, w)" },
+  is_sorted: { eff: "reads", std: "std::is_sorted(v.begin(), v.end())", rg: "std::ranges::is_sorted(v)" },
+  is_sorted_until: { eff: "reads", std: "std::is_sorted_until(v.begin(), v.end())", rg: "std::ranges::is_sorted_until(v)" },
+  lexicographical_compare: { eff: "reads", std: "std::lexicographical_compare(v.begin(), v.end(), w.begin(), w.end())", rg: "std::ranges::lexicographical_compare(v, w)" },
+  lexicographical_compare_three_way: { eff: "reads", std: "std::lexicographical_compare_three_way(v.begin(), v.end(), w.begin(), w.end())" },
+  lower_bound: { eff: "reads", std: "std::lower_bound(v.begin(), v.end(), s0)", rg: "std::ranges::lower_bound(v, s0)" },
+  upper_bound: { eff: "reads", std: "std::upper_bound(v.begin(), v.end(), s0)", rg: "std::ranges::upper_bound(v, s0)" },
+  max: { eff: "reads", std: "std::max(v[0], w[0])", rg: "std::ranges::max(v)" },
+  max_element: { eff: "reads", std: "std::max_element(v.begin(), v.end())", rg: "std::ranges::max_element(v)" },
+  min: { eff: "reads", std: "std::min(v[0], w[0])", rg: "std::ranges::min(v)" },
+  min_element: { eff: "reads", std: "std::min_element(v.begin(), v.end())", rg: "std::ranges::min_element(v)" },
+  minmax: { eff: "reads", std: "std::minmax(v[0], w[0])", rg: "std::ranges::minmax(v)" },
+  minmax_element: { eff: "reads", std: "std::minmax_element(v.begin(), v.end())", rg: "std::ranges::minmax_element(v)" },
+  merge: { eff: "reads", std: "std::merge(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(out))", rg: "std::ranges::merge(v, w, std::back_inserter(out))" },
+  mismatch: { eff: "reads", std: "std::mismatch(v.begin(), v.end(), w.begin())", rg: "std::ranges::mismatch(v, w)" },
+  partial_sort_copy: { eff: "reads", std: "std::partial_sort_copy(v.begin(), v.end(), out.begin(), out.end())", rg: "std::ranges::partial_sort_copy(v, out)" },
+  partition_copy: { eff: "reads", std: `std::partition_copy(v.begin(), v.end(), std::back_inserter(out), std::back_inserter(out2), ${A_PRED})`, rg: `std::ranges::partition_copy(v, std::back_inserter(out), std::back_inserter(out2), ${A_PRED})` },
+  partition_point: { eff: "reads", std: `std::partition_point(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::partition_point(v, ${A_PRED})` },
+  remove_copy: { eff: "reads", std: "std::remove_copy(v.begin(), v.end(), std::back_inserter(out), s0)", rg: "std::ranges::remove_copy(v, std::back_inserter(out), s0)" },
+  remove_copy_if: { eff: "reads", std: `std::remove_copy_if(v.begin(), v.end(), std::back_inserter(out), ${A_PRED})`, rg: `std::ranges::remove_copy_if(v, std::back_inserter(out), ${A_PRED})` },
+  replace_copy: { eff: "reads", std: "std::replace_copy(v.begin(), v.end(), std::back_inserter(out), s0, s1)", rg: "std::ranges::replace_copy(v, std::back_inserter(out), s0, s1)" },
+  replace_copy_if: { eff: "reads", std: `std::replace_copy_if(v.begin(), v.end(), std::back_inserter(out), ${A_PRED}, s1)`, rg: `std::ranges::replace_copy_if(v, std::back_inserter(out), ${A_PRED}, s1)` },
+  reverse_copy: { eff: "reads", std: "std::reverse_copy(v.begin(), v.end(), std::back_inserter(out))", rg: "std::ranges::reverse_copy(v, std::back_inserter(out))" },
+  rotate_copy: { eff: "reads", std: "std::rotate_copy(v.begin(), v.begin() + 1, v.end(), std::back_inserter(out))", rg: "std::ranges::rotate_copy(v, v.begin() + 1, std::back_inserter(out))" },
+  sample: { eff: "reads", std: "std::sample(v.begin(), v.end(), std::back_inserter(out), 2, g)", rg: "std::ranges::sample(v, std::back_inserter(out), 2, g)" },
+  search: { eff: "reads", std: "std::search(v.begin(), v.end(), w.begin(), w.end())", rg: "std::ranges::search(v, w)" },
+  search_n: { eff: "reads", std: "std::search_n(v.begin(), v.end(), 2, s0)", rg: "std::ranges::search_n(v, 2, s0)" },
+  set_difference: { eff: "reads", std: "std::set_difference(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(out))", rg: "std::ranges::set_difference(v, w, std::back_inserter(out))" },
+  set_intersection: { eff: "reads", std: "std::set_intersection(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(out))", rg: "std::ranges::set_intersection(v, w, std::back_inserter(out))" },
+  set_symmetric_difference: { eff: "reads", std: "std::set_symmetric_difference(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(out))", rg: "std::ranges::set_symmetric_difference(v, w, std::back_inserter(out))" },
+  set_union: { eff: "reads", std: "std::set_union(v.begin(), v.end(), w.begin(), w.end(), std::back_inserter(out))", rg: "std::ranges::set_union(v, w, std::back_inserter(out))" },
+  starts_with: { eff: "reads", rg: "std::ranges::starts_with(v, w)" },
+  // transform into another vector reads its input; in place it writes (transform-inplace below).
+  transform: { eff: "reads", std: `std::transform(v.begin(), v.end(), std::back_inserter(out), ${A_ID})`, rg: `std::ranges::transform(v, std::back_inserter(out), ${A_ID})` },
+  unique_copy: { eff: "reads", std: "std::unique_copy(v.begin(), v.end(), std::back_inserter(out))", rg: "std::ranges::unique_copy(v, std::back_inserter(out))" },
+  accumulate: { eff: "reads", std: "std::accumulate(v.begin(), v.end(), std::string())" },
+  adjacent_difference: { eff: "reads", std: `std::adjacent_difference(v.begin(), v.end(), std::back_inserter(out), ${A_CAT})` },
+  exclusive_scan: { eff: "reads", std: "std::exclusive_scan(v.begin(), v.end(), std::back_inserter(out), std::string())" },
+  inclusive_scan: { eff: "reads", std: "std::inclusive_scan(v.begin(), v.end(), std::back_inserter(out))" },
+  inner_product: { eff: "reads", std: "std::inner_product(v.begin(), v.end(), w.begin(), std::string(), std::plus<>(), std::plus<>())" },
+  partial_sum: { eff: "reads", std: "std::partial_sum(v.begin(), v.end(), std::back_inserter(out))" },
+  reduce: { eff: "reads", std: "std::reduce(v.begin(), v.end(), std::string())" },
+  transform_exclusive_scan: { eff: "reads", std: `std::transform_exclusive_scan(v.begin(), v.end(), std::back_inserter(out), std::string(), std::plus<>(), ${A_ID})` },
+  transform_inclusive_scan: { eff: "reads", std: `std::transform_inclusive_scan(v.begin(), v.end(), std::back_inserter(out), std::plus<>(), ${A_ID})` },
+  transform_reduce: { eff: "reads", std: `std::transform_reduce(v.begin(), v.end(), std::string(), std::plus<>(), ${A_ID})` },
+  uninitialized_copy: { eff: "reads", std: "std::uninitialized_copy(v.begin(), v.end(), raw.begin())", rg: "std::ranges::uninitialized_copy(v, raw)" },
+  uninitialized_copy_n: { eff: "reads", std: "std::uninitialized_copy_n(v.begin(), 2, raw.begin())", rg: "std::ranges::uninitialized_copy_n(v.begin(), 2, raw.begin(), raw.end())" },
+  // Modify or move from their inputs.
+  fill: { eff: "writes", std: "std::fill(v.begin(), v.end(), s1)", rg: "std::ranges::fill(v, s1)" },
+  fill_n: { eff: "writes", std: "std::fill_n(v.begin(), 2, s1)", rg: "std::ranges::fill_n(v.begin(), 2, s1)" },
+  for_each: { eff: "writes", std: `std::for_each(v.begin(), v.end(), ${A_WRITE})`, rg: `std::ranges::for_each(v, ${A_WRITE})` },
+  for_each_n: { eff: "writes", std: `std::for_each_n(v.begin(), 2, ${A_WRITE})`, rg: `std::ranges::for_each_n(v.begin(), 2, ${A_WRITE})` },
+  generate: { eff: "writes", std: `std::generate(v.begin(), v.end(), ${A_GEN})`, rg: `std::ranges::generate(v, ${A_GEN})` },
+  generate_n: { eff: "writes", std: `std::generate_n(v.begin(), 2, ${A_GEN})`, rg: `std::ranges::generate_n(v.begin(), 2, ${A_GEN})` },
+  inplace_merge: { eff: "writes", std: "std::inplace_merge(v.begin(), v.begin() + 2, v.end())", rg: "std::ranges::inplace_merge(v, v.begin() + 2)" },
+  iter_swap: { eff: "writes", std: "std::iter_swap(v.begin(), w.begin())", second: "writes" },
+  make_heap: { eff: "writes", std: "std::make_heap(v.begin(), v.end())", rg: "std::ranges::make_heap(v)" },
+  move: { eff: "writes", std: "std::move(v.begin(), v.end(), std::back_inserter(out))", rg: "std::ranges::move(v, std::back_inserter(out))" },
+  move_backward: { eff: "writes", std: "std::move_backward(v.begin(), v.end(), out.end())", rg: "std::ranges::move_backward(v, out.end())" },
+  next_permutation: { eff: "writes", std: "std::next_permutation(v.begin(), v.end())", rg: "std::ranges::next_permutation(v)" },
+  nth_element: { eff: "writes", std: "std::nth_element(v.begin(), v.begin() + 1, v.end())", rg: "std::ranges::nth_element(v, v.begin() + 1)" },
+  partial_sort: { eff: "writes", std: "std::partial_sort(v.begin(), v.begin() + 2, v.end())", rg: "std::ranges::partial_sort(v, v.begin() + 2)" },
+  partition: { eff: "writes", std: `std::partition(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::partition(v, ${A_PRED})` },
+  pop_heap: { eff: "writes", std: "std::pop_heap(v.begin(), v.end())", rg: "std::ranges::pop_heap(v)" },
+  prev_permutation: { eff: "writes", std: "std::prev_permutation(v.begin(), v.end())", rg: "std::ranges::prev_permutation(v)" },
+  push_heap: { eff: "writes", std: "std::push_heap(v.begin(), v.end())", rg: "std::ranges::push_heap(v)" },
+  remove: { eff: "writes", std: "std::remove(v.begin(), v.end(), s0)", rg: "std::ranges::remove(v, s0)" },
+  remove_if: { eff: "writes", std: `std::remove_if(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::remove_if(v, ${A_PRED})` },
+  replace: { eff: "writes", std: "std::replace(v.begin(), v.end(), s0, s1)", rg: "std::ranges::replace(v, s0, s1)" },
+  replace_if: { eff: "writes", std: `std::replace_if(v.begin(), v.end(), ${A_PRED}, s1)`, rg: `std::ranges::replace_if(v, ${A_PRED}, s1)` },
+  reverse: { eff: "writes", std: "std::reverse(v.begin(), v.end())", rg: "std::ranges::reverse(v)" },
+  rotate: { eff: "writes", std: "std::rotate(v.begin(), v.begin() + 1, v.end())", rg: "std::ranges::rotate(v, v.begin() + 1)" },
+  shift_left: { eff: "writes", std: "std::shift_left(v.begin(), v.end(), 1)" },
+  shift_right: { eff: "writes", std: "std::shift_right(v.begin(), v.end(), 1)" },
+  shuffle: { eff: "writes", std: "std::shuffle(v.begin(), v.end(), g)", rg: "std::ranges::shuffle(v, g)" },
+  sort: { eff: "writes", std: "std::sort(v.begin(), v.end())", rg: "std::ranges::sort(v)" },
+  sort_heap: { eff: "writes", std: "std::sort_heap(v.begin(), v.end())", rg: "std::ranges::sort_heap(v)" },
+  stable_partition: { eff: "writes", std: `std::stable_partition(v.begin(), v.end(), ${A_PRED})`, rg: `std::ranges::stable_partition(v, ${A_PRED})` },
+  stable_sort: { eff: "writes", std: "std::stable_sort(v.begin(), v.end())", rg: "std::ranges::stable_sort(v)" },
+  swap_ranges: { eff: "writes", std: "std::swap_ranges(v.begin(), v.end(), w.begin())", rg: "std::ranges::swap_ranges(v, w)", second: "writes" },
+  "transform-inplace": { eff: "writes", std: `std::transform(v.begin(), v.end(), v.begin(), ${A_ID})`, rg: `std::ranges::transform(v, v.begin(), ${A_ID})` },
+  unique: { eff: "writes", std: "std::unique(v.begin(), v.end())", rg: "std::ranges::unique(v)" },
+  uninitialized_fill: { eff: "writes", std: "std::uninitialized_fill(v.begin(), v.end(), s1)", rg: "std::ranges::uninitialized_fill(v, s1)" },
+  uninitialized_fill_n: { eff: "writes", std: "std::uninitialized_fill_n(v.begin(), 2, s1)", rg: "std::ranges::uninitialized_fill_n(v.begin(), 2, s1)" },
+  uninitialized_move: { eff: "writes", std: "std::uninitialized_move(v.begin(), v.end(), raw.begin())", rg: "std::ranges::uninitialized_move(v, raw)" },
+  uninitialized_move_n: { eff: "writes", std: "std::uninitialized_move_n(v.begin(), 2, raw.begin())", rg: "std::ranges::uninitialized_move_n(v.begin(), 2, raw.begin(), raw.end())" },
+  destroy: { eff: "writes", std: "std::destroy(v.begin(), v.end())", rg: "std::ranges::destroy(v)" },
+  destroy_n: { eff: "writes", std: "std::destroy_n(v.begin(), 2)", rg: "std::ranges::destroy_n(v.begin(), 2)" },
+  uninitialized_default_construct: { eff: "writes", std: "std::uninitialized_default_construct(v.begin(), v.end())", rg: "std::ranges::uninitialized_default_construct(v)" },
+  uninitialized_value_construct: { eff: "writes", std: "std::uninitialized_value_construct(v.begin(), v.end())", rg: "std::ranges::uninitialized_value_construct(v)" },
+};
+// libc++ headers under __algorithm and __numeric that hold no algorithm of the standard's.
+const ALG_NOT: Record<string, string> = Object.fromEntries([
+  ...["comp_ref_type", "comp", "copy_move_common", "find_segment_if", "for_each_n_segment", "for_each_segment", "half_positive", "in_found_result", "in_fun_result", "in_in_out_result", "in_in_result", "in_out_out_result", "in_out_result", "iterator_operations", "make_projected", "min_max_result", "out_value_result", "radix_sort", "sift_down", "simd_utils", "specialized_algorithms", "three_way_comp_ref_type", "uniform_random_bit_generator_adaptor", "unwrap_iter", "unwrap_range", "iterator_concept", "pstl", "pstl_frontend_dispatch", "gcd_lcm", "midpoint", "saturation_arithmetic"].map((n) => [n, "libc++ helper or no range input"]),
+  // iota writes its range, but needs ++ on the element: no std::string form.
+  ["iota", "no std::string form"]],
+);
+// <memory>'s specialized algorithms ([specialized.algorithms]): libc++ keeps them in two headers.
+const MEMORY_ALGS = ["uninitialized_copy", "uninitialized_copy_n", "uninitialized_fill", "uninitialized_fill_n", "uninitialized_move", "uninitialized_move_n", "uninitialized_default_construct", "uninitialized_value_construct", "destroy", "destroy_n"];
+async function algorithmNames(): Promise<string[]> {
+  const sdkInc = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim() + "/usr/include/c++/v1";
+  const names = new Set<string>(MEMORY_ALGS);
+  for (const dir of ["__algorithm", "__numeric"]) {
+    const ls = (await Bun.$`ls ${sdkInc}/${dir}`.quiet().nothrow().text()).split("\n").filter((f) => f.endsWith(".h"));
+    for (const f of ls) {
+      const n = f.replace(/\.h$/, "").replace(/^ranges_/, "");
+      if (!n.startsWith("pstl")) names.add(n);
+    }
+  }
+  return [...names].sort();
+}
+const ALGO_HEADER = ["algorithm", "functional", "iterator", "memory", "numeric", "random", "ranges", "string", "string_view", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+// Each borrow points into an element's heap buffer, which a write or move to the element may free.
+const BORROWS: Record<string, [string, string]> = {
+  view: ["std::string_view b = SRC[0];", "b[0]"],
+  // std::as_const: writing a std::string through [] is refused on its own.
+  "char&": ["const char& b = std::as_const(SRC)[0][0];", "b"],
+  iter: ["auto b = SRC[0].cbegin();", "*b"],
+};
+// Only the variables a call names: a type another rule bans (std::mt19937) would refuse every program.
+const decls = (call: string) =>
+  [["out", "std::vector<std::string> out(8);"], ["out2", "std::vector<std::string> out2;"], ["raw", "std::vector<std::string> raw(8);"], ["s0", "std::string s0 = \"a\";"], ["s1", "std::string s1(200, 'y');"], ["g", "std::mt19937 g;"]]
+    .filter(([n]) => new RegExp("\\b" + n + "\\b").test(call)).map(([, d]) => "  " + d + "\n").join("");
+async function buildAlgoInputsFamily() {
+  const names = await algorithmNames();
+  const unknown = names.filter((n) => !ALGO_ROWS[n] && !ALG_NOT[n]);
+  if (names.length < 80) throw new Error(`algoinputs: found ${names.length} algorithm headers in libc++; the listing no longer matches`);
+  if (unknown.length) throw new Error(`algoinputs: unclassified libc++ algorithms: ${unknown.join(", ")}`);
+  for (const [name, row] of Object.entries(ALGO_ROWS))
+    for (const [form, call] of [["std", row.std], ["ranges", row.rg]] as const) {
+      if (!call) continue;
+      const usesW = /\bw\b/.test(call);
+      const datas: [string, string, AlgEff | "none"][] = [["same", "v", row.eff], ["disjoint", "keep", "none"]];
+      if (usesW) datas.push(["second", "w", row.second ?? "reads"]);
+      for (const [did, src, eff] of datas)
+        for (const [bid, [decl, use]] of Object.entries(BORROWS)) {
+          if (did === "disjoint" && bid !== "view") continue;
+          const body =
+            `  std::vector<std::string> v = mk(), w = mk(), keep = mk();\n` + decls(call) +
+            `  ${decl.replace("SRC", src)}\n  ${call};\n  return ${use};\n`;
+          const src2 = ALGO_HEADER + `std::vector<std::string> mk() { return std::vector<std::string>(4, std::string(100, 'x')); }\n` +
+            `char test() {\n${body}}\n#ifdef BODY\nint main() { return test() == 0; }\n#endif\n`;
+          progs.push({
+            id: `algoinputs/${name}/${form}/${bid}/${did}`,
+            family: "algoinputs",
+            src: src2,
+            expect: eff === "writes" ? "refuse" : "accept",
+            why: eff === "writes" ? "the call modifies or moves from the borrowed element" : "the call leaves the borrowed element as it was",
+          });
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Family constcall: a callable stored in a holder whose operator() is const (std::function) and
 // called through it. The oracle is Rust's Fn: the holder may take a target only if a const call of
@@ -1232,6 +1432,7 @@ const sdk = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim()
 const sysroot = sdk ? ["-isysroot", sdk] : [];
 if (!FAMILY || FAMILY === "carrier") await buildCarrierFamily();
 if (!FAMILY || FAMILY === "iterret") await buildIterretFamily();
+if (!FAMILY || FAMILY === "algoinputs") await buildAlgoInputsFamily();
 const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
@@ -1284,6 +1485,7 @@ type Res = Prog & Verdict & { asan?: string };
 const results: Res[] = [];
 // Carrier programs that plain C++ also rejects (a path that does not exist for that element type).
 const cinvalid: Res[] = [];
+const ainvalid: Res[] = [];
 let cpch: string[] = [];
 if (sel.some((p) => p.family === "carrier")) {
   if (new Set(sel.map((p) => fname(p))).size !== sel.length) throw new Error("two programs share a file name");
@@ -1301,6 +1503,8 @@ await pool(sel, async (p) => {
   writeFileSync(f, p.src);
   const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : p.family === "iterret" ? ipch : [])) };
   if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
+  // An algoinputs program is meant to be valid C++: one that is not would pass as a refusal.
+  else if (p.family === "algoinputs" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") ainvalid.push(r);
   else results.push(r);
 });
 
@@ -1342,7 +1546,7 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "algoinputs", "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
@@ -1453,4 +1657,8 @@ if (mresults.length) {
 writeFileSync(join(OUT, "results.json"), JSON.stringify(results.map(({ src, ...r }) => r), null, 1));
 writeFileSync(join(OUT, "model-results.json"), JSON.stringify(mresults.map(({ lib, model, ...r }) => ({ ...r, libErr: lib.err, modelErr: model.err })), null, 1));
 console.log(`\nprograms, results.json and model-results.json in ${OUT}`);
-if (CHECK && (falseAccepts.length || libAccepts.length)) process.exit(1);
+if (ainvalid.length) {
+  console.log(`\nalgoinputs programs that are not valid C++ (${ainvalid.length}):`);
+  for (const r of ainvalid) console.log(`  ${r.id}`);
+}
+if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length)) process.exit(1);
