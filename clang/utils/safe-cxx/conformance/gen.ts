@@ -1029,6 +1029,88 @@ function addCarrierProg(car: (typeof CARRIERS)[number], p: CPath, v: CV, sit: st
 }
 
 // ---------------------------------------------------------------------------------------------
+// Family constcall: a callable stored in a holder whose operator() is const (std::function) and
+// called through it. The oracle is Rust's Fn: the holder may take a target only if a const call of
+// the target can change nothing it holds, that is its operator() is const and nothing it holds is
+// writable through const (no captured non-const reference, no mutable member). Refused iff the
+// target can write through const. Each program keeps a borrow into the target's own state across a
+// call that reaches the same target again by some const path, and the inner call grows the state
+// when the target can write, so a false accept is a use after free under ASan.
+const CC_HOLDERS = ["std::function"];
+type CcTarget = { id: string; writes: boolean; pre: (st: string, init: string) => string; expr: (params: string, body: string, st: string, init: string) => string; post: (params: string, body: string) => string };
+const CC_TARGETS: CcTarget[] = [
+  { id: "mutable-lambda", writes: true, pre: () => "", expr: (ps, b, _st, init) => `[st = ${init}](${ps}, int d) mutable -> int { ${b} }`, post: () => "" },
+  { id: "value-lambda", writes: false, pre: () => "", expr: (ps, b, _st, init) => `[st = ${init}](${ps}, int d) -> int { ${b} }`, post: () => "" },
+  { id: "ref-capture-lambda", writes: true, pre: (st, init) => `${st} x = ${init};`, expr: (ps, b) => `[&x](${ps}, int d) -> int { auto &st = x; ${b} }`, post: () => "" },
+  { id: "functor-nonconst", writes: true, pre: () => "", expr: () => "Fn()", post: (ps, b) => `int Fn::operator()(${ps}, int d) { ${b} }\n` },
+  { id: "functor-const", writes: false, pre: () => "", expr: () => "Fn()", post: (ps, b) => `int Fn::operator()(${ps}, int d) const { ${b} }\n` },
+];
+// The borrow kept across the re-entering call, over the target's own state `st`.
+const CC_BORROWS: { id: string; st: string; init: string; grow: string; keep: (re: string) => string }[] = [
+  { id: "element-ref", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `const int &r = st[0]; ${re} sink += r;` },
+  { id: "iterator", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `auto it = st.cbegin(); ${re} sink += *it;` },
+  { id: "range-for", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `for (const int &e : st) { ${re} sink += e; break; }` },
+  { id: "string-view", st: "std::string", init: `std::string(40, 'n')`, grow: "st.assign(1000, 'x'); st.shrink_to_fit();", keep: (re) => `std::string_view sv = st; ${re} sink += sv[0];` },
+];
+// How the target reaches itself again. `holder` declares H (and helpers) over the holder type F,
+// `params` is the target's leading parameter list, `drive` builds H from the target TARGET and runs it.
+const CC_PATHS: { id: string; holder: (F: string) => string; params: string; reenter: string; drive: string }[] = [
+  {
+    id: "const-self-param",
+    holder: (F) => `struct H { ${F}<int(const H &, int)> f; };\n`,
+    params: "const H &self",
+    reenter: "self.f(self, 1);",
+    drive: "H h{TARGET};\n  return h.f(h, 0);",
+  },
+  {
+    id: "shared-const-capture",
+    holder: (F) => `struct H { ${F}<int(const ${F}<void()> &, int)> f; };\n`,
+    params: "const std::function<void()> &cb",
+    reenter: "cb();",
+    drive: "auto sp = std::make_shared<const H>(H{TARGET});\n  std::function<void()> again = [sp] { (void)sp->f([] {}, 1); };\n  return sp->f(again, 0);",
+  },
+  {
+    id: "const-method",
+    holder: (F) => `class H {\npublic:\n  explicit H(${F}<int(const H &, int)> f) : f_(std::move(f)) {}\n  int fire(int d) const { return f_(*this, d); }\nprivate:\n  ${F}<int(const H &, int)> f_;\n};\n`,
+    params: "const H &b",
+    reenter: "(void)b.fire(1);",
+    drive: "H h{TARGET};\n  return h.fire(0);",
+  },
+  {
+    id: "local-destructor",
+    holder: (F) =>
+      `struct H { ${F}<int(const std::shared_ptr<const H> &, int)> f; };\n` +
+      `class Again {\npublic:\n  explicit Again(const std::shared_ptr<const H> &n) { n_.push_back(n); }\n  ~Again() {\n    for (const std::shared_ptr<const H> &n : n_)\n      if (n) (void)n->f(n, 1);\n  }\nprivate:\n  std::vector<std::shared_ptr<const H>> n_;\n};\n`,
+    params: "const std::shared_ptr<const H> &self",
+    reenter: "{ Again a(self); }",
+    drive: "auto sp = std::make_shared<const H>(H{TARGET});\n  return sp->f(sp, 0);",
+  },
+];
+const CC_HEADER = ["cstdio", "functional", "memory", "string", "string_view", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+for (const F of CC_HOLDERS)
+  for (const t of CC_TARGETS)
+    for (const b of CC_BORROWS)
+      for (const p of CC_PATHS) {
+        // The inner call grows the state only where the target can write; the outer one keeps a
+        // borrow across the call that re-enters.
+        const body = `if (d > 0) { ${t.writes ? b.grow : ""} return 0; } int sink = 0; ${b.keep(p.reenter)} return sink;`;
+        const fn = t.id.startsWith("functor") ? `struct Fn {\n  ${b.st} st = ${b.init};\n  int operator()(${p.params}, int d)${t.writes ? "" : " const"};\n};\n` : "";
+        const target = t.expr(p.params, body, b.st, b.init);
+        const pre = t.pre(b.st, b.init);
+        const src =
+          CC_HEADER + p.holder(F) + fn + t.post(p.params, body) +
+          `int test() {\n  ${pre}\n  ${p.drive.replace("TARGET", target)}\n}\n` +
+          `int main() { std::printf("%d\\n", test()); return 0; }\n`;
+        progs.push({
+          id: `constcall/${F.replace("std::", "")}/${t.id}/${b.id}/${p.id}`,
+          family: "constcall",
+          src,
+          expect: t.writes ? "refuse" : "accept",
+          why: t.writes ? "Fn: target can write through a const call" : "Fn: const call writes nothing",
+        });
+      }
+
+// ---------------------------------------------------------------------------------------------
 // Run.
 
 const FAMILY = opt("--family");
@@ -1096,11 +1178,14 @@ if (sel.some((p) => p.family === "carrier")) {
   const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
   if (b.code === 0) cpch = ["-include-pch", h + ".pch"];
 }
+// Families whose shapes plain C++ may reject (a path or an iterator operation that does not exist
+// for that type): those are INVALID, not verdicts.
+const INVALID_FAMILIES = new Set(["carrier", "constcall"]);
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
   const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : [])) };
-  if (p.family === "carrier" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
+  if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
   else results.push(r);
 });
 
@@ -1142,11 +1227,15 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
   }
+}
+for (const fam of ["constcall"]) {
+  const inv = cinvalid.filter((r) => r.family === fam).length;
+  if (inv) console.log(`${fam}: ${inv} programs plain C++ also rejects (INVALID, left out)`);
 }
 if (falseAccepts.length) {
   console.log(`\nFALSE-ACCEPT (${falseAccepts.length}):`);
@@ -1167,7 +1256,7 @@ if (banned.length) console.log(`\nrefused by another rule as expected (${banned.
 // not the overlap rule is a MATCH counted apart (OTHER): some blanket rule hides whether the path
 // itself is checked.
 const cres = results.filter((r) => r.family === "carrier");
-if (cres.length || cinvalid.length) {
+if (cres.length || cinvalid.some((r) => r.family === "carrier")) {
   const ccls = (r: Res) => (r.got === r.expect ? (r.got === "refuse" && !OVERLAP_RE.test(r.err ?? "") ? "OTHER" : "MATCH") : r.got === "accept" ? "FALSE-ACCEPT" : "FALSE-REFUSE");
   const where = (r: Res) => {
     const m = cmeta.get(r.id)!;
@@ -1184,7 +1273,7 @@ if (cres.length || cinvalid.length) {
       return rows.get(m.path)!;
     };
     for (const r of cres) row(r)?.rs.push(r);
-    for (const r of cinvalid) { const w = row(r); if (w) w.inv++; }
+    for (const r of cinvalid) { const w = r.family === "carrier" ? row(r) : undefined; if (w) w.inv++; }
     if (!rows.size) continue;
     console.log(`\n${pad(`carrier ${car.id}: path`, 44)}${pad("match", 7)}${pad("other", 7)}${pad("false-accept", 14)}${pad("false-refuse", 14)}invalid`);
     for (const [path, { rs, inv }] of [...rows].sort((a, b) => a[0].localeCompare(b[0]))) {
