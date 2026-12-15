@@ -3984,16 +3984,22 @@ public:
               Args[I]->IgnoreParenImpCasts()->getType()))
         continue;
       bool Changes;
-      if (I < Shift)
+      const Expr *Named = Args[I];
+      if (I < Shift) {
         Changes = MD && MD->isInstance() && !MD->isConst();
-      else {
+        // *std::move(o) and std::move(o).value() hand out the element *o
+        // does; the assignment to it is checked on o
+        // (getSafeCXXElementContainer).
+        if (MD && lifetimes::isSafeCXXElementAccessor(*MD))
+          Named = lifetimes::ignoreStdReferenceCasts(Named);
+      } else {
         if (I - Shift >= FD->getNumParams())
           continue;
         QualType P = FD->getParamDecl(I - Shift)->getType();
         Changes = P->isLValueReferenceType() &&
                   !P.getNonReferenceType().isConstQualified();
       }
-      if (Changes && !namesContainerVariable(Args[I]))
+      if (Changes && !namesContainerVariable(Named))
         ban(S, Args[I]->getBeginLoc(),
             "changing a container of views other than through its variable",
             "call the method on the variable that holds the container");
