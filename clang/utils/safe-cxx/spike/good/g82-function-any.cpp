@@ -7,7 +7,9 @@
 using namespace std::literals;
 struct Counter {
   int n = 0;
-  int operator()(int a) { return n += a; }
+  // const: std::function runs its target from a const operator(), so a
+  // target that changes its own state is refused (as Rust's Fn).
+  int operator()(int a) const { return n + a; }
 };
 int main() {
   std::vector<std::function<int(const std::string &)>> fs;

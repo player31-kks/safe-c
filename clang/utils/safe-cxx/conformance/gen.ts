@@ -1029,6 +1029,201 @@ function addCarrierProg(car: (typeof CARRIERS)[number], p: CPath, v: CV, sit: st
 }
 
 // ---------------------------------------------------------------------------------------------
+// Family constcall: a callable stored in a holder whose operator() is const (std::function) and
+// called through it. The oracle is Rust's Fn: the holder may take a target only if a const call of
+// the target can change nothing it holds, that is its operator() is const and nothing it holds is
+// writable through const (no captured non-const reference, no mutable member). Refused iff the
+// target can write through const. Each program keeps a borrow into the target's own state across a
+// call that reaches the same target again by some const path, and the inner call grows the state
+// when the target can write, so a false accept is a use after free under ASan.
+const CC_HOLDERS = ["std::function"];
+type CcTarget = { id: string; writes: boolean; pre: (st: string, init: string) => string; expr: (params: string, body: string, st: string, init: string) => string; post: (params: string, body: string) => string };
+const CC_TARGETS: CcTarget[] = [
+  { id: "mutable-lambda", writes: true, pre: () => "", expr: (ps, b, _st, init) => `[st = ${init}](${ps}, int d) mutable -> int { ${b} }`, post: () => "" },
+  { id: "value-lambda", writes: false, pre: () => "", expr: (ps, b, _st, init) => `[st = ${init}](${ps}, int d) -> int { ${b} }`, post: () => "" },
+  { id: "ref-capture-lambda", writes: true, pre: (st, init) => `${st} x = ${init};`, expr: (ps, b) => `[&x](${ps}, int d) -> int { auto &st = x; ${b} }`, post: () => "" },
+  { id: "functor-nonconst", writes: true, pre: () => "", expr: () => "Fn()", post: (ps, b) => `int Fn::operator()(${ps}, int d) { ${b} }\n` },
+  { id: "functor-const", writes: false, pre: () => "", expr: () => "Fn()", post: (ps, b) => `int Fn::operator()(${ps}, int d) const { ${b} }\n` },
+];
+// The borrow kept across the re-entering call, over the target's own state `st`.
+const CC_BORROWS: { id: string; st: string; init: string; grow: string; keep: (re: string) => string }[] = [
+  { id: "element-ref", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `const int &r = st[0]; ${re} sink += r;` },
+  { id: "iterator", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `auto it = st.cbegin(); ${re} sink += *it;` },
+  { id: "range-for", st: "std::vector<int>", init: "std::vector<int>(4, 1)", grow: "st.assign(1000, 2); st.shrink_to_fit();", keep: (re) => `for (const int &e : st) { ${re} sink += e; break; }` },
+  { id: "string-view", st: "std::string", init: `std::string(40, 'n')`, grow: "st.assign(1000, 'x'); st.shrink_to_fit();", keep: (re) => `std::string_view sv = st; ${re} sink += sv[0];` },
+];
+// How the target reaches itself again. `holder` declares H (and helpers) over the holder type F,
+// `params` is the target's leading parameter list, `drive` builds H from the target TARGET and runs it.
+const CC_PATHS: { id: string; holder: (F: string) => string; params: string; reenter: string; drive: string }[] = [
+  {
+    id: "const-self-param",
+    holder: (F) => `struct H { ${F}<int(const H &, int)> f; };\n`,
+    params: "const H &self",
+    reenter: "self.f(self, 1);",
+    drive: "H h{TARGET};\n  return h.f(h, 0);",
+  },
+  {
+    id: "shared-const-capture",
+    holder: (F) => `struct H { ${F}<int(const ${F}<void()> &, int)> f; };\n`,
+    params: "const std::function<void()> &cb",
+    reenter: "cb();",
+    drive: "auto sp = std::make_shared<const H>(H{TARGET});\n  std::function<void()> again = [sp] { (void)sp->f([] {}, 1); };\n  return sp->f(again, 0);",
+  },
+  {
+    id: "const-method",
+    holder: (F) => `class H {\npublic:\n  explicit H(${F}<int(const H &, int)> f) : f_(std::move(f)) {}\n  int fire(int d) const { return f_(*this, d); }\nprivate:\n  ${F}<int(const H &, int)> f_;\n};\n`,
+    params: "const H &b",
+    reenter: "(void)b.fire(1);",
+    drive: "H h{TARGET};\n  return h.fire(0);",
+  },
+  {
+    id: "local-destructor",
+    holder: (F) =>
+      `struct H { ${F}<int(const std::shared_ptr<const H> &, int)> f; };\n` +
+      `class Again {\npublic:\n  explicit Again(const std::shared_ptr<const H> &n) { n_.push_back(n); }\n  ~Again() {\n    for (const std::shared_ptr<const H> &n : n_)\n      if (n) (void)n->f(n, 1);\n  }\nprivate:\n  std::vector<std::shared_ptr<const H>> n_;\n};\n`,
+    params: "const std::shared_ptr<const H> &self",
+    reenter: "{ Again a(self); }",
+    drive: "auto sp = std::make_shared<const H>(H{TARGET});\n  return sp->f(sp, 0);",
+  },
+];
+const CC_HEADER = ["cstdio", "functional", "memory", "string", "string_view", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+for (const F of CC_HOLDERS)
+  for (const t of CC_TARGETS)
+    for (const b of CC_BORROWS)
+      for (const p of CC_PATHS) {
+        // The inner call grows the state only where the target can write; the outer one keeps a
+        // borrow across the call that re-enters.
+        const body = `if (d > 0) { ${t.writes ? b.grow : ""} return 0; } int sink = 0; ${b.keep(p.reenter)} return sink;`;
+        const fn = t.id.startsWith("functor") ? `struct Fn {\n  ${b.st} st = ${b.init};\n  int operator()(${p.params}, int d)${t.writes ? "" : " const"};\n};\n` : "";
+        const target = t.expr(p.params, body, b.st, b.init);
+        const pre = t.pre(b.st, b.init);
+        const src =
+          CC_HEADER + p.holder(F) + fn + t.post(p.params, body) +
+          `int test() {\n  ${pre}\n  ${p.drive.replace("TARGET", target)}\n}\n` +
+          `int main() { std::printf("%d\\n", test()); return 0; }\n`;
+        progs.push({
+          id: `constcall/${F.replace("std::", "")}/${t.id}/${b.id}/${p.id}`,
+          family: "constcall",
+          src,
+          expect: t.writes ? "refuse" : "accept",
+          why: t.writes ? "Fn: target can write through a const call" : "Fn: const call writes nothing",
+        });
+      }
+
+// ---------------------------------------------------------------------------------------------
+// Family iterret: an algorithm that returns an iterator into its range argument hands back end()
+// when it finds nothing. The oracle: a use of that iterator (*, ->, [], ++ then *) is refused iff the
+// range's iterator is unchecked, that is a raw pointer or a library iterator that is not one of
+// libc++'s bounded iterators. The range types are every type on the Safe C++ library list (read from
+// SemaSafeCXX.cpp) that has begin(); each one's iterator type is read from the compiler (-fsafe-cxx,
+// so the bounded-iterator macros are on). Programs plain C++ rejects (it[0] on a list iterator) are
+// INVALID and left out. A few accepted ones are built without -fsafe-cxx but with the same
+// hardening macros and run, to see that the bounded iterator really traps at end().
+const BOUNDED_ITERS = ["__bounded_iter", "__static_bounded_iter", "__capacity_aware_iterator"];
+const IR_INCLUDES = ["algorithm", "array", "deque", "initializer_list", "list", "map", "optional", "ranges", "set", "span", "string", "string_view", "unordered_map", "unordered_set", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
+const IR_HEADER = `struct P { int a = 0; auto operator<=>(const P &) const = default; };
+template <class T> void sink(const T &) {}
+`;
+type IrRange = { id: string; ty: string; it: string; unchecked: boolean; make: string; elem: "P" | "pair" | "char" | "int" };
+type IrAlg = { id: string; it: string };
+const IR_ALGS: IrAlg[] = [];
+for (const [id, e] of [
+  ["find", "find(r, k)"], ["find_if", "find_if(r, [](const E &e) { return e == E{}; })"], ["find_if_not", "find_if_not(r, [](const E &) { return true; })"],
+  ["adjacent_find", "adjacent_find(r)"], ["lower_bound", "lower_bound(r, k)"], ["upper_bound", "upper_bound(r, k)"],
+  ["partition_point", "partition_point(r, [](const E &) { return true; })"], ["is_sorted_until", "is_sorted_until(r)"], ["is_heap_until", "is_heap_until(r)"],
+  ["min_element", "min_element(r)"], ["max_element", "max_element(r)"], ["minmax_element", "minmax_element(r).max"], ["mismatch", "mismatch(r, q).in1"],
+  ["find_first_of", "find_first_of(r, q)"], ["search", "search(r, q).begin()"], ["find_end", "find_end(r, q).begin()"], ["equal_range", "equal_range(r, k).begin()"],
+  ["search_n", "search_n(r, 2, k).begin()"], ["find_last", "find_last(r, k).begin()"],
+] as const)
+  IR_ALGS.push({ id: `ranges::${id}`, it: `std::ranges::${e}` });
+for (const [id, e] of [
+  ["find", "find(B, N, k)"], ["find_if", "find_if(B, N, [](const E &e) { return e == E{}; })"], ["adjacent_find", "adjacent_find(B, N)"],
+  ["lower_bound", "lower_bound(B, N, k)"], ["upper_bound", "upper_bound(B, N, k)"], ["partition_point", "partition_point(B, N, [](const E &) { return true; })"],
+  ["is_sorted_until", "is_sorted_until(B, N)"], ["min_element", "min_element(B, N)"], ["max_element", "max_element(B, N)"], ["minmax_element", "minmax_element(B, N).second"],
+  ["mismatch", "mismatch(B, N, B2, N2).first"], ["find_first_of", "find_first_of(B, N, B2, N2)"], ["search", "search(B, N, B2, N2)"], ["find_end", "find_end(B, N, B2, N2)"],
+  ["equal_range", "equal_range(B, N, k).first"], ["search_n", "search_n(B, N, 2, k)"],
+] as const)
+  IR_ALGS.push({ id: `std::${id}`, it: `std::${e.replace(/\bB\b/g, "std::begin(r)").replace(/\bN\b/g, "std::end(r)").replace(/\bB2\b/g, "std::begin(q)").replace(/\bN2\b/g, "std::end(q)")}` });
+const IR_USES: { id: string; use: (r: IrRange) => string | null }[] = [
+  { id: "deref", use: () => "sink(*it);" },
+  { id: "arrow", use: (r) => (r.elem === "P" ? "sink(it->a);" : r.elem === "pair" ? "sink(it->first);" : null) },
+  { id: "subscript", use: () => "sink(it[0]);" },
+  { id: "inc-deref", use: () => "++it; sink(*it);" },
+];
+const irSrc = (r: IrRange, a: IrAlg, use: string) =>
+  `${IR_INCLUDES}${IR_HEADER}int main() {\n  ${r.make}\n  using E = std::ranges::range_value_t<decltype(r)>;\n  const E k{};\n  std::array<E, 1> q{k};\n  auto it = ${a.it};\n  ${use}\n  return 0;\n}\n`;
+const irRanges: IrRange[] = [];
+let irPch: string[] = [];
+async function buildIterretFamily() {
+  // The library list: every name isAllowedStdType accepts. Fail closed if the parse finds none.
+  const sema = await Bun.file(join(ROOT, "clang/lib/Sema/SemaSafeCXX.cpp")).text();
+  const block = /static bool isAllowedStdType\(StringRef N\) \{([\s\S]*?)\n\}/.exec(sema)?.[1] ?? "";
+  const names = [...new Set([...block.matchAll(/"(\w+)"/g)].map((m) => m[1]))];
+  if (names.length < 20) throw new Error(`iterret: read only ${names.length} names from isAllowedStdType`);
+  const h = join(OUT, "iterret-includes.h");
+  writeFileSync(h, IR_INCLUDES);
+  const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
+  const pch = b.code === 0 ? ["-include-pch", h + ".pch"] : ["-include", h];
+  if (b.code === 0) irPch = pch;
+  // Spellings to try per name, first that names a range wins; the element decides how to fill it.
+  const spellings = (n: string): [string, IrRange["elem"]][] => [[`std::${n}<P, 3>`, "P"], [`std::${n}<P>`, "P"], [`std::${n}<int, int>`, "pair"], [`std::${n}<char>`, "char"], [`std::${n}<int>`, "int"]];
+  const found: (IrRange | null)[] = new Array(names.length).fill(null);
+  await pool(names.map((n, i) => [n, i] as const), async ([n, i]) => {
+    for (const [ty, elem] of spellings(n)) {
+      const f = join(OUT, `iterret-probe-${n}-${elem}.cpp`);
+      writeFileSync(f, `${IR_HEADER}template <class> struct Show;\nusing R = ${ty};\nShow<decltype(std::declval<R &>().begin())> s;\n`);
+      const r = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", ...pch, "-fsyntax-only", f]);
+      const m = /implicit instantiation of undefined template 'Show<(.+)>'/.exec(r.err);
+      // Only the Show error: a spelling the library rejects (unordered_set<P> without a hash) is not a range.
+      if (!m || !/^1 error generated/m.test(r.err)) continue;
+      const it = m[1];
+      const outer = it.replace(/^(const )?(std::)?(__1::)?/, "").split("<")[0];
+      const unchecked = /\*\s*$/.test(it) && !it.includes("<") ? true : !BOUNDED_ITERS.includes(outer);
+      const lit = (k: number) => (elem === "P" ? `P{${k}}` : elem === "pair" ? `{${k}, ${k}}` : elem === "char" ? `'${"abc"[k - 1]}'` : `${k}`);
+      const make =
+        n === "span" ? `std::array<P, 3> backing{P{1}, P{2}, P{3}};\n  ${ty} r(backing);`
+        : n === "basic_string_view" ? `${ty} r("abc");`
+        : `${ty} r{${lit(1)}, ${lit(2)}, ${lit(3)}};`;
+      found[i] = { id: n, ty, it, unchecked, make, elem };
+      break;
+    }
+  });
+  for (const r of found) if (r) irRanges.push(r);
+  if (!irRanges.some((r) => r.unchecked) || !irRanges.some((r) => !r.unchecked)) throw new Error(`iterret: ranges found: ${irRanges.map((r) => r.id).join(" ") || "none"}`);
+  for (const r of irRanges)
+    for (const a of IR_ALGS)
+      for (const u of IR_USES) {
+        const use = u.use(r);
+        if (!use) continue;
+        progs.push({
+          id: `iterret/${r.id}/${a.id}/${u.id}`,
+          family: "iterret",
+          src: irSrc(r, a, use),
+          expect: r.unchecked ? "refuse" : "accept",
+          why: r.unchecked ? `unchecked iterator ${r.it}` : `bounded iterator ${r.it}`,
+        });
+      }
+}
+// Build an accepted iterret program as plain C++ with the hardening macros -fsafe-cxx sets
+// (read from InitPreprocessor.cpp) and run it: a bounded iterator at end() must stop the program.
+async function iterretTraps(rs: { id: string; src?: string }[]) {
+  const ipp = await Bun.file(join(ROOT, "clang/lib/Frontend/InitPreprocessor.cpp")).text();
+  const macros = [...ipp.matchAll(/\{"(_LIBCPP_[A-Z_]+)", "([A-Z_0-9]+)"\}/g)].map((m) => `-D${m[1]}=${m[2]}`);
+  if (!macros.length) throw new Error("iterret: no hardening macros read from InitPreprocessor.cpp");
+  const out: string[] = [];
+  for (const r of rs) {
+    const f = join(OUT, `iterret-trap-${r.id.replace(/[^A-Za-z0-9_]+/g, "_")}.cpp`);
+    writeFileSync(f, r.src!);
+    const exe = f.replace(/\.cpp$/, ".exe");
+    const b = await run([CXX, "-std=c++23", ...sysroot, ...macros, "-O0", f, "-o", exe]);
+    if (b.code !== 0) { out.push(`${r.id}: build failed`); continue; }
+    const x = await run([exe]);
+    out.push(`${r.id}: ${x.code === 0 ? "RAN PAST END" : `stopped (exit ${x.code})`}`);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Run.
 
 const FAMILY = opt("--family");
@@ -1036,6 +1231,7 @@ mkdirSync(OUT, { recursive: true });
 const sdk = (await Bun.$`xcrun --show-sdk-path`.quiet().nothrow().text()).trim();
 const sysroot = sdk ? ["-isysroot", sdk] : [];
 if (!FAMILY || FAMILY === "carrier") await buildCarrierFamily();
+if (!FAMILY || FAMILY === "iterret") await buildIterretFamily();
 const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
@@ -1096,11 +1292,15 @@ if (sel.some((p) => p.family === "carrier")) {
   const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
   if (b.code === 0) cpch = ["-include-pch", h + ".pch"];
 }
+// Families whose shapes plain C++ may reject (a path or an iterator operation that does not exist
+// for that type): those are INVALID, not verdicts.
+const INVALID_FAMILIES = new Set(["carrier", "iterret", "constcall"]);
+const ipch = irPch;
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
-  const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : [])) };
-  if (p.family === "carrier" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
+  const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : p.family === "iterret" ? ipch : [])) };
+  if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
   else results.push(r);
 });
 
@@ -1142,11 +1342,25 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
   }
+}
+for (const fam of ["constcall", "iterret"]) {
+  const inv = cinvalid.filter((r) => r.family === fam).length;
+  if (inv) console.log(`${fam}: ${inv} programs plain C++ also rejects (INVALID, left out)`);
+}
+if (irRanges.length && results.some((r) => r.family === "iterret")) {
+  console.log("\niterret ranges from the library list (iterator type as the compiler sees it):");
+  for (const r of irRanges) console.log(`  ${pad(r.ty, 34)}${pad(r.unchecked ? "unchecked" : "bounded", 11)}${r.it}`);
+  // One accepted find-then-deref per bounded range, built with the hardening macros and run.
+  const trapRs = irRanges.filter((r) => !r.unchecked).map((r) => results.find((x) => x.id === `iterret/${r.id}/ranges::find/deref` && x.got === "accept")).filter((x) => x !== undefined);
+  const traps = await iterretTraps(trapRs);
+  console.log("\niterret: accepted *std::ranges::find(r, absent) run as plain C++ with the hardening macros:");
+  for (const t of traps) console.log(`  ${t}`);
+  if (traps.some((t) => !t.includes("stopped"))) falseAccepts.push(...trapRs.filter((r) => traps.some((t) => t.startsWith(r.id) && !t.includes("stopped"))));
 }
 if (falseAccepts.length) {
   console.log(`\nFALSE-ACCEPT (${falseAccepts.length}):`);
@@ -1167,7 +1381,7 @@ if (banned.length) console.log(`\nrefused by another rule as expected (${banned.
 // not the overlap rule is a MATCH counted apart (OTHER): some blanket rule hides whether the path
 // itself is checked.
 const cres = results.filter((r) => r.family === "carrier");
-if (cres.length || cinvalid.length) {
+if (cres.length || cinvalid.some((r) => r.family === "carrier")) {
   const ccls = (r: Res) => (r.got === r.expect ? (r.got === "refuse" && !OVERLAP_RE.test(r.err ?? "") ? "OTHER" : "MATCH") : r.got === "accept" ? "FALSE-ACCEPT" : "FALSE-REFUSE");
   const where = (r: Res) => {
     const m = cmeta.get(r.id)!;
@@ -1184,7 +1398,7 @@ if (cres.length || cinvalid.length) {
       return rows.get(m.path)!;
     };
     for (const r of cres) row(r)?.rs.push(r);
-    for (const r of cinvalid) { const w = row(r); if (w) w.inv++; }
+    for (const r of cinvalid) { const w = r.family === "carrier" ? row(r) : undefined; if (w) w.inv++; }
     if (!rows.size) continue;
     console.log(`\n${pad(`carrier ${car.id}: path`, 44)}${pad("match", 7)}${pad("other", 7)}${pad("false-accept", 14)}${pad("false-refuse", 14)}invalid`);
     for (const [path, { rs, inv }] of [...rows].sort((a, b) => a[0].localeCompare(b[0]))) {
