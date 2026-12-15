@@ -369,10 +369,6 @@ or not a test covers it. The bounds checks stay in the build you ship. ASan is s
 
 ## Evidence
 
-We've tried hard to break Safe C: fuzzing, NIST's Juliet suite and real CVEs. Every hole we
-found is closed and kept as a test, and we can no longer write a program that gets past the compiler with one of these
-bugs. If you can, please [report it](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
-
 | Test | Result |
 |---|---|
 | Real CVEs (Magma benchmark), written as Safe C ([tests](../clang/utils/safe-c/cve)) | 21 of 21 bugs blocked, fixed versions run |
