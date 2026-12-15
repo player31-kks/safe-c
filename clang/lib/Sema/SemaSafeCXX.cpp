@@ -1408,6 +1408,117 @@ static bool hasAliasUnsafeCallableArg(QualType T) {
   return false;
 }
 
+static bool allTypeArgs(ArrayRef<TemplateArgument> Args,
+                        llvm::function_ref<bool(QualType)> F);
+
+// A library class that stores a callable whose type it erases and runs it
+// from a const operator(): std::function, and any other such holder (its
+// type argument is a call signature R(Args...)). The const is a promise the
+// stored callable has to keep, since a caller holding a borrow into what
+// the holder reaches sees only a const call.
+static bool runsTargetThroughConst(const CXXRecordDecl *RD) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(RD);
+  // A library internal (libc++'s __value_func) is reached only through the
+  // public holder, which is checked.
+  if (!CTSD || !isInStd(CTSD) || !CTSD->hasDefinition() ||
+      !CTSD->getIdentifier() || isReservedName(CTSD->getName()))
+    return false;
+  if (!llvm::any_of(CTSD->getTemplateArgs().asArray(),
+                    [](const TemplateArgument &A) {
+                      return A.getKind() == TemplateArgument::Type &&
+                             A.getAsType()->isFunctionProtoType();
+                    }))
+    return false;
+  llvm::SmallVector<const FunctionDecl *, 2> Ops;
+  callOperators(CTSD, Ops);
+  return llvm::any_of(Ops, [](const FunctionDecl *Op) {
+    return cast<CXXMethodDecl>(Op)->isConst();
+  });
+}
+
+// Whether something reached through a const T can still be written: a
+// mutable field, a non-const pointer or reference, a view of non-const
+// elements, an __unsafe class (its methods are not checked). Owning library
+// types hold what their type arguments say they hold.
+static bool writableThroughConst(QualType T,
+                                 llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  T = T.getCanonicalType();
+  if (T->isReferenceType() || T->isPointerType())
+    return !T->getPointeeType().isConstQualified() &&
+           !T->getPointeeType()->isFunctionType();
+  if (const auto *AT = dyn_cast<ArrayType>(T.getTypePtr()))
+    return writableThroughConst(AT->getElementType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !Seen.insert(T.getTypePtr()).second)
+    return false;
+  if (isTrustedClass(RD))
+    return true;
+  if (isInStd(RD)) {
+    // A held std::function was itself checked when its target went in.
+    if (runsTargetThroughConst(RD))
+      return false;
+    // A pointer-like class hands out its object through const methods (a
+    // const shared_ptr<T> or unique_ptr<T> gives T&, a span<T> gives T&;
+    // weak_ptr<T>::lock() gives a shared_ptr<T>). A write to a number or
+    // enum there moves or frees nothing, so only a class object counts.
+    if (RD->hasDefinition())
+      for (const CXXMethodDecl *MD : RD->getDefinition()->methods()) {
+        if (!MD->isConst() || MD->getAccess() != AS_public ||
+            (MD->getIdentifier() && isReservedName(MD->getName())))
+          continue;
+        QualType R = MD->getReturnType();
+        if ((R->isReferenceType() || R->isPointerType()) &&
+            !R->getPointeeType().isConstQualified() &&
+            R->getPointeeType()->isRecordType())
+          return true;
+        if (R->isRecordType() &&
+            R->getAsCXXRecordDecl()->getCanonicalDecl() !=
+                RD->getCanonicalDecl() &&
+            writableThroughConst(R, Seen))
+          return true;
+      }
+    const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+    return CTSD &&
+           !allTypeArgs(CTSD->getTemplateArgs().asArray(), [&](QualType A) {
+             return !writableThroughConst(A, Seen);
+           });
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (writableThroughConst(B.getType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (F->isMutable() || writableThroughConst(F->getType(), Seen))
+      return true;
+  return false;
+}
+
+// A callable that may go into such a holder: like Rust's Fn, a const call of
+// it changes nothing it holds. Each call operator is const and nothing it
+// holds is writable through const. A mutable lambda or a functor with a
+// non-const operator() would let the holder's const call change the
+// callable's own state while a borrow into that state is live in an outer
+// call of the same callable (it reaches itself again through a const
+// reference to the holder).
+static bool canWriteThroughConstCall(QualType T) {
+  T = T.getNonReferenceType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false; // a function or function pointer holds nothing
+  if (runsTargetThroughConst(RD))
+    return false;
+  llvm::SmallVector<const FunctionDecl *, 2> Ops;
+  callOperators(RD, Ops);
+  if (llvm::any_of(Ops, [](const FunctionDecl *Op) {
+        return !cast<CXXMethodDecl>(Op)->isConst();
+      }))
+    return true;
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return writableThroughConst(T, Seen);
+}
+
 // Threads. A thread takes only what it owns (Send); what several threads
 // reach is read-only, atomic, or a monitor (Sync), as in Rust.
 
@@ -8571,6 +8682,66 @@ void clang::SafeCXXCheckContractRedecls(Sema &S) {
   Vis.TraverseDecl(S.getASTContext().getTranslationUnitDecl());
 }
 
+// The constructors and assignments of a holder like std::function that the
+// program used, each with the callable type it was given. They are read from
+// the library's instantiations, so a target that goes in through
+// emplace_back, make_shared or an aggregate is seen as one passed directly.
+static void checkConstCallTargets(Sema &S, const CXXRecordDecl *RD) {
+  if (!RD)
+    return;
+  for (const Decl *D : RD->decls()) {
+    const auto *FTD = dyn_cast<FunctionTemplateDecl>(D);
+    if (!FTD)
+      continue;
+    const FunctionDecl *TD = FTD->getTemplatedDecl();
+    if (!isa<CXXConstructorDecl>(TD) && TD->getOverloadedOperator() != OO_Equal)
+      continue;
+    for (const FunctionDecl *Spec : FTD->specializations()) {
+      if (!Spec->isUsed())
+        continue;
+      const TemplateArgumentList *TA = Spec->getTemplateSpecializationArgs();
+      if (!TA || !TA->size() || TA->get(0).getKind() != TemplateArgument::Type)
+        continue;
+      QualType T = TA->get(0).getAsType().getNonReferenceType();
+      const auto *L = T->getAsCXXRecordDecl();
+      // A lambda written in an __unsafe body is that body's business.
+      if (L && L->isLambda() && isSuppressed(L) &&
+          !isTrusted(S, Spec->getPointOfInstantiation()))
+        continue;
+      if (!canWriteThroughConstCall(T))
+        continue;
+      ban(S, Spec->getPointOfInstantiation(),
+          ("a std::" + RD->getName() +
+           " target that can change its own state when called through const")
+              .str(),
+          "make the lambda non-mutable and capture by value or const "
+          "reference, or pass the callable as a template parameter");
+    }
+  }
+}
+
+static void checkConstCallHolders(Sema &S, const NamespaceDecl *NS,
+                                  llvm::SmallPtrSetImpl<const Decl *> &Seen) {
+  if (!Seen.insert(NS).second)
+    return;
+  for (const Decl *D : NS->decls()) {
+    if (const auto *Inner = dyn_cast<NamespaceDecl>(D)) {
+      checkConstCallHolders(S, Inner, Seen);
+      continue;
+    }
+    const auto *CTD = dyn_cast<ClassTemplateDecl>(D);
+    // std::function's primary template is only declared; its
+    // specializations come from a partial specialization. Visit each
+    // template once, whichever declaration comes first.
+    if (!CTD || !Seen.insert(CTD->getCanonicalDecl()).second)
+      continue;
+    for (const ClassTemplateSpecializationDecl *CS :
+         CTD->getCanonicalDecl()->specializations())
+      if (runsTargetThroughConst(CS))
+        checkConstCallTargets(S, CS->getDefinition());
+  }
+}
+
 void clang::SafeCXXCheckErasedStores(Sema &S) {
   NamespaceDecl *Std = S.getStdNamespace();
   if (!Std)
@@ -8626,6 +8797,12 @@ void clang::SafeCXXCheckErasedStores(Sema &S) {
       }
     }
   };
+  // Every holder that runs its target from a const operator() (found by
+  // that property, wherever the library declares it): what goes in must not
+  // change itself when called through const.
+  llvm::SmallPtrSet<const Decl *, 16> SeenDC;
+  for (const NamespaceDecl *N : Std->redecls())
+    checkConstCallHolders(S, N, SeenDC);
   for (StringRef Name : {"any", "function", "shared_ptr"}) {
     LookupResult R(S, &S.Context.Idents.get(Name), SourceLocation(),
                    Sema::LookupOrdinaryName);

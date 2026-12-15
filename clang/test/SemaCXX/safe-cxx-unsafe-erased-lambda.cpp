@@ -27,7 +27,7 @@ __unsafe void run_unsafe(int &n) {
 }
 
 void run_checked(int &n) {
-  post([&n]() { n = 1; }); // expected-error {{a lambda that borrows and may outlive the call}} expected-error 2 {{a std::function holding a reference, view, iterator or a lambda that borrows is not allowed in Safe C++}}
+  post([&n]() { n = 1; }); // expected-error {{a lambda that borrows and may outlive the call}} expected-error 2 {{a std::function holding a reference, view, iterator or a lambda that borrows is not allowed in Safe C++}} expected-error {{a std::function target that can change its own state when called through const}}
 }
 
 template <class F> void store(F f) {
