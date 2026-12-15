@@ -3696,9 +3696,15 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
     return;
   // A container the library builds: from other containers' elements (a
   // copy, a range) whose own views are disjoint, compared with each other,
-  // never from one view (vector(n, v) holds it n times).
+  // never from one view (vector(n, v) holds it n times). std::exchange(c, d)
+  // returns c's old value whole ([utility.exchange]), built from no other
+  // argument; d enters c, checked above as a swap's arguments are.
+  bool OldValueOfFirst =
+      FD->getIdentifier() && FD->getName() == "exchange" && Args.size() == 2;
   if (!Call->isGLValue() && holdsSeveralWritableOwningViews(Call->getType()))
     CheckEntry(nullptr, [&](unsigned J) {
+      if (OldValueOfFirst && J != 0)
+        return VE::None;
       VE K = EntryOf(J, /*OneElement=*/false, /*Lends=*/false);
       return K == VE::Compare && !isLibraryIteratorType(
                                      Args[J]->getType().getNonReferenceType())
