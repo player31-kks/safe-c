@@ -442,6 +442,13 @@ code that uses your container is checked: holding a reference into it across a `
 `operator[]` has to check bounds. This also works with no C++ standard library at all (`-nostdinc++`). See
 [Your own containers](safe-cxx-rules.md#your-own-containers).
 
+### Do I have to switch compilers?
+No. Run it as a check and keep building with your current compiler: `safecc -fsyntax-only file.c` or
+`safec++ -fsyntax-only file.cpp` in CI produces no output files and enforces every compile-time rule. What you don't
+get that way are the run-time bounds checks, which come from building with `safecc` (C) or with libc++'s hardening,
+as `safec++` does (C++). Safe C's annotations compile to nothing under GCC, stock Clang and MSVC, so the same source
+builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
+
 ### Why a Clang fork, and not a clang-tidy check or a plugin?
 A few parts have to live in the compiler:
 
