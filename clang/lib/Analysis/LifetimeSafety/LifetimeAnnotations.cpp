@@ -476,7 +476,8 @@ const Expr *getSafeCXXElementContainer(const Expr *E) {
   if (!Obj || !FD || !E->isGLValue() || !isInStlNamespace(FD))
     return nullptr;
   // An accessor of an internal base is given the container through a cast.
-  Obj = Obj->IgnoreParenImpCasts();
+  // An rvalue accessor (*std::move(o)) returns the same element as *o.
+  Obj = ignoreStdReferenceCasts(Obj);
   QualType V = getSafeCXXContainedView(Obj->getType());
   if (V.isNull() || !isSafeCXXViewContainer(Obj->getType()) ||
       V != E->getType().getCanonicalType().getUnqualifiedType())
@@ -1427,6 +1428,16 @@ bool isStdReferenceCast(const FunctionDecl *FD) {
   default:
     return false;
   }
+}
+
+const Expr *ignoreStdReferenceCasts(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  while (const auto *CE = dyn_cast<CallExpr>(E)) {
+    if (CE->getNumArgs() != 1 || !isStdReferenceCast(CE->getDirectCallee()))
+      break;
+    E = CE->getArg(0)->IgnoreParenImpCasts();
+  }
+  return E;
 }
 
 const Expr *ignoreParensAndImpCasts(const Expr *E) {

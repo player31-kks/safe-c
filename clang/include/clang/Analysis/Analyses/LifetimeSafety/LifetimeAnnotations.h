@@ -301,8 +301,12 @@ std::optional<AssignmentOperands> getAssignmentOperands(const Expr *E);
 
 // Safe C++: for an element of a std container of views named through the
 // container (o.value(), *o, v[i], v.front()), the container expression; else
-// null.
+// null. std::move(o).value() and *std::move(o) name the element of o.
 const Expr *getSafeCXXElementContainer(const Expr *E);
+
+/// Skips parentheses, implicit casts and std reference casts (std::move(x),
+/// std::forward<T>(x)), which name the object they are given.
+const Expr *ignoreStdReferenceCasts(const Expr *E);
 
 // Safe C++: a view class has one lifetime, everything it borrows. A method of
 // one that returns a view, iterator or view class by value (and names no
