@@ -300,6 +300,25 @@ Namespaces:
         SafeCXXKind: owner
 ```
 
+## Known over-strict refusals
+
+These are safe programs the checker refuses today. Each has a rewrite that compiles. We keep them refused for now:
+accepting more code is where holes have come from, so each one waits until it can be opened with a generated test
+that covers every variant.
+
+| Refused | Rewrite |
+|---|---|
+| A lambda that captures by non-const reference, passed to your own function template (`each(v, [&s](Node &n) { s += n.value; })`) | a range-for loop, a std algorithm (`std::ranges::for_each`), or return the result from the lambda |
+| A reference to an element kept while you change something inside that element (`Node &first = v[0]; v[0].children.push_back(x);`) | keep the index (`first = 0`) and read `v[first]` |
+| Writing a view through an iterator or a library algorithm into a container of views (`std::copy` into `v.begin()`, `*it = sv`) | assign by index on the container's own variable, `v[i] = sv`, or `push_back` |
+| A writable reference parameter in a function the standard library calls (`[](int &a, int &b)` as a comparator) | take parameters by value or by const reference |
+| `std::vector` and `std::deque` constructors that take an allocator | use the default allocator |
+| `std::exchange(c, d)` on containers of views: the returned container is treated as also borrowing what `d` borrows | use `std::swap` |
+
+The generated conformance gate counts the rest: programs it refuses that are safe by its own rules. About
+1,100 container-of-view insertions, 410 library calls compared with the same work in a loop, 180 objects passed twice,
+and 15 others. Report one that blocks real code as an issue.
+
 ## Support headers: safe-cxx-std
 
 For a few things real programs need, the standard library offers only a raw int or a raw pointer. The headers in
