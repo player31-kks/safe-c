@@ -1,4 +1,5 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: changing what a view class borrows
+// flags: -ferror-limit=0
 // Ask 08 hostile: a string_view twelve classes deep still holds a borrow.
 #include <memory>
 #include <set>

@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: stack memory associated with temporary object is returned
 #include <initializer_list>
 struct S {
   std::initializer_list<int> il;
