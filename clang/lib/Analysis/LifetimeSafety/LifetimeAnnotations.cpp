@@ -1335,8 +1335,11 @@ static bool signatureWritesArgs(const FunctionProtoType *FPT) {
 static bool recordCallOperators(const CXXRecordDecl *RD, bool &Any,
                                 unsigned Depth = 0) {
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || Depth > 8)
+  if (!RD)
     return false;
+  // Too deep to follow: assume a call operator down there can write.
+  if (Depth > 8)
+    return Any = true;
   for (const Decl *D : RD->decls()) {
     const auto *FD = dyn_cast<FunctionDecl>(D);
     if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))

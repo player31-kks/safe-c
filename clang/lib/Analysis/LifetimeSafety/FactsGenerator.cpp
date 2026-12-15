@@ -4127,8 +4127,11 @@ static bool byValueParamMayLend(QualType T,
                                 unsigned Depth = 0) {
   const auto *RD = T->getAsCXXRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || RD->isEmpty() || Depth > 8)
+  if (!RD || RD->isEmpty())
     return false;
+  // Too deep to follow: assume it may lend.
+  if (Depth > 8)
+    return true;
   // Only references, or a view class's views: they lend what they refer to,
   // which their origins carry.
   if (isSafeCXXViewClass(RD) && !viewHasPlainFields(RD))
