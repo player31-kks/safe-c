@@ -2766,14 +2766,15 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     // object invalidates every borrow into it. That is a non-const method
     // (other than an element accessor) or a non-const reference or pointer
     // parameter, whatever the callee actually does.
-    auto Invalidate = [&](const Expr *Arg) {
+    auto Invalidate = [&](const Expr *Arg, bool KeepsElementReferences = false) {
       if (OriginList *L = getOriginsList(*Arg))
         CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
-            L->getOuterOriginID(), Call, /*InteriorOnly=*/true));
+            L->getOuterOriginID(), Call, /*InteriorOnly=*/true,
+            KeepsElementReferences));
     };
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
         !isSafeCXXElementAccessor(*MD) && !RangeForAccessorCalls.contains(Call))
-      Invalidate(Args[0]);
+      Invalidate(Args[0], keepsSafeCXXElementReferences(*MD));
     // A view class's methods, const or not, can write through the
     // references it holds.
     bool Closure = MD && hasImplicitObjectArg(*MD) && !Args.empty() &&

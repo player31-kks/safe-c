@@ -1061,6 +1061,90 @@ bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
   return Accessors.contains(MD.getName());
 }
 
+bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD) {
+  const CXXRecordDecl *RD = MD.getParent();
+  StringRef RecordName = getName(*RD);
+  enum Family { None, List, ForwardList, Ordered, Unordered, Deque };
+  Family F = llvm::StringSwitch<Family>(RecordName)
+                 .Case("list", List)
+                 .Case("forward_list", ForwardList)
+                 .Cases({"map", "multimap", "set", "multiset"}, Ordered)
+                 .Cases({"unordered_map", "unordered_multimap",
+                         "unordered_set", "unordered_multiset"},
+                        Unordered)
+                 .Case("deque", Deque)
+                 .Default(None);
+  if (F == None || !isInStlNamespace(RD))
+    return false;
+  // map[k] also keeps references, but it stays refused: it is the one way to
+  // a second mutable reference into a map while the first is live, which
+  // Safe C++ refuses as Rust does (spike/bad/p14b-map-two-subscript.cpp).
+  if (!MD.getIdentifier())
+    return false;
+  // Members that only add elements or relink nodes. Left out on purpose:
+  // anything that erases (erase, clear, pop_*, remove*, unique, resize),
+  // assigns (assign, operator=, insert_or_assign), or hands the elements to
+  // another container (swap, extract). splice and merge move elements the
+  // other way, out of their container argument, which is a non-const
+  // reference parameter and so is invalidated on its own. sort and merge are
+  // kept only without a comparison argument: a user's comparison may be
+  // handed non-const elements and change them.
+  static const llvm::StringSet<> ListMembers = {
+      "push_back",   "push_front",   "emplace_back",  "emplace_front",
+      "insert",      "emplace",      "insert_range",  "append_range",
+      "prepend_range", "splice",     "reverse",       "sort",
+      "merge"};
+  static const llvm::StringSet<> ForwardListMembers = {
+      "push_front",   "emplace_front",      "insert_after",
+      "emplace_after", "insert_range_after", "prepend_range",
+      "splice_after", "reverse",            "sort",
+      "merge"};
+  static const llvm::StringSet<> OrderedMembers = {
+      "insert", "emplace", "emplace_hint", "try_emplace", "insert_range",
+      "merge"};
+  // [unord.req.general]: rehashing invalidates iterators but not references
+  // or pointers to elements.
+  static const llvm::StringSet<> UnorderedMembers = {
+      "insert", "emplace", "emplace_hint", "try_emplace", "insert_range",
+      "merge",  "rehash",  "reserve",      "max_load_factor"};
+  // [deque.modifiers]: an insertion at either end invalidates iterators but
+  // not references to elements.
+  static const llvm::StringSet<> DequeMembers = {
+      "push_back",    "push_front",   "emplace_back",
+      "emplace_front", "append_range", "prepend_range"};
+  StringRef Name = MD.getName();
+  switch (F) {
+  case List:
+  case ForwardList:
+    if (Name == "sort")
+      return MD.getNumParams() == 0;
+    if (Name == "merge")
+      return MD.getNumParams() == 1;
+    return (F == List ? ListMembers : ForwardListMembers).contains(Name);
+  case Ordered:
+    return OrderedMembers.contains(Name);
+  case Unordered:
+    return UnorderedMembers.contains(Name);
+  case Deque:
+    return DequeMembers.contains(Name);
+  case None:
+    break;
+  }
+  return false;
+}
+
+bool isSafeCXXElementAddressType(const Type *T) {
+  if (!T)
+    return false;
+  if (T->isReferenceType() || T->isPointerType())
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !isInStlNamespace(RD))
+    return false;
+  StringRef Name = getName(*RD);
+  return Name == "span" || Name == "basic_string_view";
+}
+
 static bool isSafeCXXSuppressAttr(const Attr *A) {
   if (const auto *SA = dyn_cast<SuppressAttr>(A))
     for (StringRef Id : SA->diagnosticIdentifiers())

@@ -3,7 +3,7 @@
 // from the oracle below, never from the compiler; the model family alone compares two compiler
 // verdicts (a library call and a checked model of its body). See README.md.
 //
-//   bun gen.ts [--check] [--family NAME] [--filter REGEX] [--out DIR] [--jobs N] [--list]
+//   bun gen.ts [--check] [--family NAME] [--filter REGEX] [--out DIR] [--jobs N] [--list] [--refresh-libmembers]
 //
 // CXX (default: build.noindex/bin/clang++ of this checkout) is the Safe C++ compiler, run with
 // -fsafe-cxx -fsyntax-only. ASAN_CXX (default Homebrew clang++) builds each false accept as plain C++
@@ -11,6 +11,7 @@
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cpus, tmpdir } from "node:os";
+import { extractLibMembers, writeSnapshot, libMemberPrograms, INCLUDES as LM_INCLUDES } from "./libmembers.ts";
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => {
@@ -188,6 +189,7 @@ type Prog = {
   expect: "accept" | "refuse";
   why: string; // which part of the oracle decided
   ban?: string; // another rule rejects this shape outright (expected refuse for that reason)
+  known?: string; // a known over-strict refusal (libmembers): reported apart, not as FALSE-REFUSE
 };
 const progs: Prog[] = [];
 
@@ -1433,6 +1435,15 @@ const sysroot = sdk ? ["-isysroot", sdk] : [];
 if (!FAMILY || FAMILY === "carrier") await buildCarrierFamily();
 if (!FAMILY || FAMILY === "iterret") await buildIterretFamily();
 if (!FAMILY || FAMILY === "algoinputs") await buildAlgoInputsFamily();
+// The member list is a snapshot of the AST of each class (lib-members.json); --refresh-libmembers
+// rewrites it from the headers this compiler uses.
+const LM_SNAPSHOT = join(import.meta.dir, "lib-members.json");
+let lmInfo: ReturnType<typeof libMemberPrograms> | undefined;
+if (!FAMILY || FAMILY === "libmembers") {
+  if (argv.includes("--refresh-libmembers")) writeSnapshot(LM_SNAPSHOT, await extractLibMembers(CXX, sysroot, OUT));
+  lmInfo = libMemberPrograms(LM_SNAPSHOT);
+  for (const p of lmInfo.progs) progs.push({ ...p, family: "libmembers" });
+}
 const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
@@ -1441,8 +1452,9 @@ if (LIST) {
   process.exit(0);
 }
 // Spell out & and the template brackets so different ids never share a file.
+// '+' is spelled out: operator= and operator+= must not share a file.
 const fname = (p: { id: string }, suffix = "") =>
-  join(OUT, p.id.replace(/&/g, "R").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
+  join(OUT, p.id.replace(/&/g, "R").replace(/\+/g, "P").replace(/</g, "(").replace(/>/g, ")").replace(/[^A-Za-z0-9_.,()-]+/g, "_") + suffix + ".cpp");
 
 async function run(cmd: string[]) {
   const pr = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
@@ -1496,12 +1508,19 @@ if (sel.some((p) => p.family === "carrier")) {
 }
 // Families whose shapes plain C++ may reject (a path or an iterator operation that does not exist
 // for that type): those are INVALID, not verdicts.
-const INVALID_FAMILIES = new Set(["carrier", "iterret", "constcall"]);
+const INVALID_FAMILIES = new Set(["carrier", "iterret", "constcall", "libmembers"]);
 const ipch = irPch;
+let lmpch: string[] = [];
+if (sel.some((p) => p.family === "libmembers")) {
+  const h = join(OUT, "libmembers-includes.h");
+  writeFileSync(h, LM_INCLUDES);
+  const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
+  if (b.code === 0) lmpch = ["-include-pch", h + ".pch"];
+}
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
-  const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : p.family === "iterret" ? ipch : [])) };
+  const r: Res = { ...p, ...(await verdict(f, true, p.family === "carrier" ? cpch : p.family === "iterret" ? ipch : p.family === "libmembers" ? lmpch : [])) };
   if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false)).got === "refuse") cinvalid.push(r);
   // An algoinputs program is meant to be valid C++: one that is not would pass as a refusal.
   else if (p.family === "algoinputs" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") ainvalid.push(r);
@@ -1538,7 +1557,8 @@ await pool(falseAccepts, async (r) => { r.asan = await asan(fname(r)); });
 results.sort((a, b) => a.id.localeCompare(b.id));
 mresults.sort((a, b) => a.id.localeCompare(b.id));
 // Carrier false refusals are listed with where the error is, below.
-const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.family !== "carrier");
+const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.family !== "carrier" && !r.known);
+const knownRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.known);
 const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
   const g = new Map<string, A[]>();
   for (const x of xs) g.set(key(x), [...(g.get(key(x)) ?? []), x]);
@@ -1546,7 +1566,7 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "algoinputs", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "algoinputs", "libmembers", "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
@@ -1569,6 +1589,14 @@ if (irRanges.length && results.some((r) => r.family === "iterret")) {
 if (falseAccepts.length) {
   console.log(`\nFALSE-ACCEPT (${falseAccepts.length}):`);
   for (const r of falseAccepts) console.log(`  ${pad(r.asan ?? "", 34)}${r.id}  [${r.why}]`);
+}
+if (lmInfo && results.some((r) => r.family === "libmembers")) {
+  console.log(`\nlibmembers: ${lmInfo.members} members from lib-members.json, ${lmInfo.undecided} programs the standard table leaves undecided (not run); not generated:`);
+  for (const [k, n] of lmInfo.skipped) console.log(`  ${pad(n, 5)}${k}`);
+  if (knownRefuse.length) {
+    console.log(`known over-strict refusals (${knownRefuse.length}), by reason:`);
+    for (const [k, rs] of groupBy(knownRefuse, (r) => r.known!)) console.log(`  ${pad(rs.length, 5)}${k}`);
+  }
 }
 if (falseRefuse.length) {
   console.log(`\nFALSE-REFUSE (${falseRefuse.length}), by first error:`);
@@ -1661,4 +1689,7 @@ if (ainvalid.length) {
   console.log(`\nalgoinputs programs that are not valid C++ (${ainvalid.length}):`);
   for (const r of ainvalid) console.log(`  ${r.id}`);
 }
-if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length)) process.exit(1);
+// libmembers lists every over-strict refusal it expects (LIBMEMBERS_KNOWN), so any other one is a
+// regression of a member the checker used to accept.
+const lmRefuse = falseRefuse.filter((r) => r.family === "libmembers");
+if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length)) process.exit(1);
