@@ -233,10 +233,24 @@ With `std::span<const int>` parameters, `cmp` compiles.
 
 ## Why the rules add up
 
-It's induction over calls. Each function is checked assuming its caller kept its promises: arguments don't overlap
-where one can write, and borrows stay alive for the call. Every call is checked to keep those promises (rule 3), the
-library's calls are covered by the callback contract (rule 5), and there's no other way in (rule 4). The Lean model
-in `safe-c-lean/` proves this composition across calls for the modeled rules.
+The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx), and the theorem `program_sound` proves
+them sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The
+proof is by induction on call depth. Each function is proved sound assuming its caller kept its promises (an argument
+that can write overlaps no other argument, and borrows stay alive for the call), and every call the checker accepts
+is proved to keep those promises for the callee. So soundness holds function by function, and the induction carries
+it across every call.
+
+The proof covers rules 1 and 3, the rule for values holding several views, range-for loops, and a lambda passed
+straight to an algorithm. These are checked by tests instead (thousands of generated programs, with ASan
+deciding which ones are real bugs):
+
+- returned borrows (rule 2) and view classes,
+- the "no other way in" rules (rule 4): globals, `shared_ptr`, threads,
+- the callback contract (rule 5),
+- branches and loops other than range-for.
+
+The model was also written from the rules, not from the compiler source, so it proves the rules are sound,
+not that the compiler implements them exactly. It assumes the standard library does what its specification says.
 
 What Safe C++ gives up is valid code that needs precise lifetimes, such as a class holding two borrows that die at
 different times. That needs `[[clang::lifetime_params]]` or a rewrite. Two mutable references to the same `int`
@@ -259,6 +273,4 @@ grow(b, b->data);
 
 Safe C also refuses `restrict`, since it declares that nothing else reaches the memory and nothing checks it.
 
-These rules are modeled in Lean in [safe-c-lean](../safe-c-lean) (Safe C++ in `SafeCxx`), with a proof that a program
-they accept never uses memory that was freed or moved. The model was written from the rules, not from the compiler source, so it
-doesn't prove the compiler implements them.
+Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written from the rules, not from the compiler source.
