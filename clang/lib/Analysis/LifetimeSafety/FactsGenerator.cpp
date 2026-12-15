@@ -1445,6 +1445,22 @@ void FactsGenerator::VisitDeclRefExpr(const DeclRefExpr *DRE) {
       }
       return;
     }
+  // Safe C++: a reference variable of the enclosing function, named in a
+  // lambda's body, starts with no loans here (its initializer is in the
+  // other function). Naming it borrows the object it refers to, as naming a
+  // captured local does, so a change to that object through it ends borrows
+  // taken from it earlier in the body.
+  if (AC.getASTContext().getLangOpts().SafeCXX &&
+      DRE->refersToEnclosingVariableOrCapture())
+    if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        VD && VD->getType()->isReferenceType()) {
+      if (OriginList *List = getOriginsList(*DRE)) {
+        const Loan *L = createLoan(FactMgr, *VD, DRE);
+        CurrentBlockFacts.push_back(FactMgr.createFact<IssueFact>(
+            L->getID(), List->getOuterOriginID()));
+      }
+      return;
+    }
   if (AC.getASTContext().getLangOpts().SafeCXX)
     if (const auto *BD = dyn_cast<BindingDecl>(DRE->getDecl())) {
       OriginList *Dst = getOriginsList(*DRE);
