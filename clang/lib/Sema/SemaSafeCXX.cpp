@@ -1033,6 +1033,32 @@ static bool isTrustedClass(const CXXRecordDecl *RD) {
   return lifetimes::isSafeCXXTrustedClass(RD);
 }
 
+// The field that makes an unmarked class a view class: a reference, or a
+// view (string_view, span, an iterator, another view class). A raw pointer
+// alone does not: it stays refused as a field.
+static const FieldDecl *viewClassField(const CXXRecordDecl *RD) {
+  for (const FieldDecl *F : RD->fields()) {
+    QualType T = F->getType();
+    if (T->isReferenceType() ||
+        (!T->isPointerType() && lifetimes::isPointerLikeType(T) &&
+         containsBorrow(T)))
+      return F;
+  }
+  return nullptr;
+}
+
+// Says why a class without [[gsl::Pointer]] is held to the view class rules.
+// [[clang::lifetime_params]] also adds an implicit mark; that class says so
+// itself.
+static void noteInferredViewClass(Sema &S, const CXXRecordDecl *RD) {
+  if (const auto *A = RD ? RD->getAttr<PointerAttr>() : nullptr;
+      A && A->isImplicit() && lifetimes::isSafeCXXViewClass(RD) &&
+      !lifetimes::getLifetimeParams(RD))
+    if (const FieldDecl *F = viewClassField(RD))
+      S.Diag(F->getLocation(), diag::note_safe_cxx_inferred_view_class)
+          << RD << F;
+}
+
 // Whether a value of T holds an __unsafe class object: itself, an array of
 // one, or a std class with one among its type arguments (in_fun_result,
 // pair, optional, vector).
@@ -3283,10 +3309,12 @@ public:
       checkListConstructors(Sem);
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
-      if (!StaticTableInit)
+      if (!StaticTableInit) {
         ban(S, E->getBeginLoc(),
             "building a view class without its constructor",
             "give the class a constructor taking what it borrows");
+        noteInferredViewClass(S, RD);
+      }
     }
     // std::array<string_view, 2>{...}: the analysis does not carry the
     // elements' borrows into an aggregate built from a list.
@@ -3298,10 +3326,12 @@ public:
   bool VisitCXXParenListInitExpr(CXXParenListInitExpr *E) {
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
-      if (!StaticTableInit)
+      if (!StaticTableInit) {
         ban(S, E->getBeginLoc(),
             "building a view class without its constructor",
             "give the class a constructor taking what it borrows");
+        noteInferredViewClass(S, RD);
+      }
     } else if (!StaticTableInit)
       checkBorrowTemporary(E);
     return true;
@@ -8452,6 +8482,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       ban(S, Loc, What,
           "a view class is a plain bundle of references, views, iterators and "
           "scalars");
+      noteInferredViewClass(S, RD);
     };
     if (const CXXDestructorDecl *D = RD->getDestructor();
         D && D->isUserProvided())
@@ -8498,9 +8529,11 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   if (lifetimes::isSafeCXXViewClass(RD))
     for (const CXXBaseSpecifier &B : RD->bases())
       if (const auto *BR = B.getType()->getAsCXXRecordDecl();
-          BR && !lifetimes::isSafeCXXViewClass(BR) && !BR->isEmpty())
+          BR && !lifetimes::isSafeCXXViewClass(BR) && !BR->isEmpty()) {
         ban(S, B.getBeginLoc(), "a view class with a base that is not a view",
             "make the base a view class, or hold it as a field");
+        noteInferredViewClass(S, RD);
+      }
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
     if (hasAliasUnsafeCallableArg(T))
@@ -8524,15 +8557,19 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     // A view class holds a view by value: a reference to a view can be a
     // reference to a temporary view.
     if (lifetimes::isSafeCXXViewClass(RD) && T->isReferenceType() &&
-        containsBorrow(T.getNonReferenceType()))
+        containsBorrow(T.getNonReferenceType())) {
       ban(S, F->getLocation(), "a view class field that refers to a view",
           "hold the view by value");
+      noteInferredViewClass(S, RD);
+    }
     // A view class holds borrows and plain values: an owning field would be
     // something its own borrows could point into, which a copy breaks.
     if (lifetimes::isSafeCXXViewClass(RD) && !containsBorrow(T) &&
-        T.isDestructedType())
+        T.isDestructedType()) {
       ban(S, F->getLocation(), "an owning field in a view class",
           "a view class holds only borrows and plain values");
+      noteInferredViewClass(S, RD);
+    }
     // A class with lifetime parameters says which one each borrow is under.
     if (lifetimes::getLifetimeParams(RD) && containsBorrow(T) &&
         !F->hasAttr<LifetimeFieldAttr>())
@@ -8581,6 +8618,26 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
           "storage, and a copy or move the compiler writes",
           "delete it, or write it in a method marked '__unsafe'");
   }
+}
+
+// Runs before the record check and before any member body is analyzed, so the
+// class is checked and used exactly as if it were written with the mark. A
+// template's pattern is marked when a field is a reference, so its
+// specializations carry the mark as they would a written one; each
+// specialization is also looked at on its own once its field types are known.
+// A class with lifetime parameters tracks each borrow on its own and is left
+// alone: a view class has a single borrow.
+void clang::SafeCXXInferViewClass(Sema &S, CXXRecordDecl *RD) {
+  if (RD->isUnion() || RD->isLambda() || RD->isImplicit() ||
+      RD->hasAttr<OwnerAttr>() || RD->hasAttr<PointerAttr>() ||
+      isTrusted(S, RD->getLocation()) || isSuppressed(RD) ||
+      isTrustedClass(RD) || lifetimes::getLifetimeParams(RD) ||
+      llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+        return F->hasAttr<LifetimeFieldAttr>();
+      }))
+    return;
+  if (viewClassField(RD))
+    RD->addAttr(PointerAttr::CreateImplicit(S.Context, nullptr));
 }
 
 void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,

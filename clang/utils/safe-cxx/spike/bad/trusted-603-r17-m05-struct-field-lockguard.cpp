@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: local variable 'm' does not live long enough
 // checked code: a checked struct with a lock_guard<L> field outlives L
 #ifndef __SAFE_CXX__
 #define __unsafe

@@ -46,6 +46,9 @@ void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 void SafeCXXCheckUseAfterMove(Sema &S, AnalysisDeclContext &AC);
 /// Unions, raw pointer, reference, view and mutable fields.
 void SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD);
+/// A class of user code with a reference or view field is a view class: it
+/// gets an implicit [[gsl::Pointer]] when its definition is complete.
+void SafeCXXInferViewClass(Sema &S, CXXRecordDecl *RD);
 // A copy or move defaulted outside its class, which the record check cannot
 // see.
 void SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,

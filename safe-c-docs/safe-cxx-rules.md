@@ -193,7 +193,9 @@ it); write the iterator form. Any other output (`s.begin() + 1`, another contain
 
 ## View classes
 
-A class marked `[[gsl::Pointer]]` may hold references, views and iterators. The checker tracks it the way it tracks a
+A class marked `[[gsl::Pointer]]` may hold references, views and iterators. A class with a reference or view field
+(`string_view`, `span`, an iterator, another view class) is a view class without the mark, unless it has
+`[[clang::lifetime_params]]`; a raw pointer field alone does not make one. The checker tracks it the way it tracks a
 `string_view`: the view may not outlive what it refers to, and changing that object ends the view. A view class has no
 destructor and no assignment operator of its own (so an output iterator that appends, `*it = c`, cannot be a view
 class: use `std::back_inserter`). It may hold another view class as a field (one without lifetime parameters); the

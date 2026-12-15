@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: points into 'v'
 // Checked code misusing a trusted [[gsl::Owner]] container (include/ownvec.h): ref in struct field.
 #include <ownvec.h>
 struct holder { int &r; };
