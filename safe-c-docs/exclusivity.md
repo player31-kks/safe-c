@@ -26,13 +26,22 @@ Rust enforces exclusivity through its type system. `&mut T` is a reference type 
 
 Safe C++ doesn't add any changes to the language though. Therefore it can't enforce exclusivity through the type system. So how does it do it?
 
-It uses *dataflow analysis* a common technique in compilers to draw data-driven conclusions based on control flow of the code. Nearly all the warnings you see from your compiler are from dataflow analysis, like unitialized variables warnings.
+It uses *dataflow analysis*, a common technique in compilers to draw data-driven conclusions based on control flow of the code. Many compiler warnings, like uninitialized variable warnings, come from dataflow analysis.
 
-It requres exclusivity in one place: function calls (rule 3). Otherwise, a borrow simply ends when its memory may be freed or moved (rule 1) based on dataflow analysis. 
+It works in three parts:
+
+- Invalidation within a function (rule 1). A borrow ends at any call that may free or move what it points into, like
+  `push_back`, `clear` or `reset`, and using it after that is an error.
+- Exclusivity only at function calls (rule 3). Invalidation only sees what happens inside one function. In
+  `f(vec[0], vec)`, the `push_back` that frees `x` happens inside `f`, which assumes its parameters are separate.
+  So the caller is refused for passing two arguments that overlap when one of them can write.
+- No hidden borrows (rules 2, 4 and 5). A borrow returned from a call is tied to its arguments, a borrow can't be
+  stored where the analysis can't see it (a global, a plain field), and functions the standard library calls back
+  into follow one contract. So every borrow is one the analysis tracks.
 
 The core rules are modeled in Lean, with a proof by induction over calls that together they never let a program use freed or moved memory. The rest are checked by generated tests. [Why the rules add up](#why-the-rules-add-up) says exactly which is which.
 
-Each rule is shown next to an equivalen Rust program, with both compilers' real output, and links to
+Each rule is shown next to an equivalent Rust program, with both compilers' real output, and links to
 the full program in the [Rust Playground](https://play.rust-lang.org) and in the
 [Safe C++ playground](https://safe-c-project.github.io/playground/), so you can see both errors and edit the code.
 
