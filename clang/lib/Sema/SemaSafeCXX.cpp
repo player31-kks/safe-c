@@ -355,7 +355,7 @@ static bool isArgvElement(const Expr *E) {
     const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
     return VD && ArgvIterVars.contains(VD);
   }
-  const auto *OC = dyn_cast<CXXOperatorCallExpr>(E);
+  auto OC = lifetimes::getSafeCXXCall(E);
   if (!OC || OC->getNumArgs() < 1 ||
       (OC->getOperator() != OO_Subscript && OC->getOperator() != OO_Star))
     return false;
@@ -1445,8 +1445,7 @@ static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
   if (!Base || !Callee || !Callee->getIdentifier())
     return nullptr;
   Name = Callee->getName();
-  if (const auto *OC =
-          dyn_cast<CXXOperatorCallExpr>(Base->IgnoreParenImpCasts());
+  if (auto OC = lifetimes::getSafeCXXCall(Base->IgnoreParenImpCasts());
       OC && OC->getNumArgs() == 1 &&
       (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
     Base = OC->getArg(0);
@@ -2662,14 +2661,11 @@ private:
         Uses += E->getDecl() == VD;
         return true;
       }
-      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
-        if (E->getOperator() == OO_Call && E->getNumArgs() > 0)
-          if (const auto *D =
-                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
-            Calls += D->getDecl() == VD;
-        return true;
-      }
       bool VisitCallExpr(CallExpr *E) {
+        if (auto OC = lifetimes::getSafeCXXCall(E); OC && OC->Op == OO_Call)
+          if (const auto *D =
+                  dyn_cast<DeclRefExpr>(OC->Object->IgnoreParenImpCasts()))
+            Calls += D->getDecl() == VD;
         const auto *FD = E->getDirectCallee();
         if (!FD)
           return true;
@@ -2774,7 +2770,7 @@ public:
   llvm::SmallPtrSet<const Expr *, 4> StdinReads, StdinOther;
   static const DeclRefExpr *stdinRoot(const Expr *E) {
     E = E->IgnoreParenImpCasts();
-    if (const auto *Op = dyn_cast<CXXOperatorCallExpr>(E);
+    if (auto Op = lifetimes::getSafeCXXCall(E);
         Op && Op->getOperator() == OO_GreaterGreater && Op->getNumArgs() == 2)
       return stdinRoot(Op->getArg(0));
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
@@ -3862,11 +3858,12 @@ public:
         Uses += E->getDecl() == VD;
         return true;
       }
-      bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *E) {
-        if ((E->getOperator() == OO_Arrow || E->getOperator() == OO_Star) &&
-            E->getNumArgs() == 1)
+      bool VisitCallExpr(CallExpr *E) {
+        if (auto OC = lifetimes::getSafeCXXCall(E);
+            OC && (OC->Op == OO_Arrow || OC->Op == OO_Star) &&
+            OC->getNumArgs() == 1)
           if (const auto *D =
-                  dyn_cast<DeclRefExpr>(E->getArg(0)->IgnoreParenImpCasts()))
+                  dyn_cast<DeclRefExpr>(OC->Object->IgnoreParenImpCasts()))
             Derefs += D->getDecl() == VD;
         return true;
       }
@@ -3978,14 +3975,14 @@ public:
     }
     return true;
   }
-  void checkStringSubscript(const CXXOperatorCallExpr *OC) {
-    if (OC->getOperator() != OO_Subscript || OC->getNumArgs() != 2 ||
-        stdRecordName(OC->getArg(0)->getType()) != "basic_string" ||
-        ReadSubscripts.contains(OC))
+  void checkStringSubscript(const lifetimes::SafeCXXCall &OC) {
+    if (OC.getOperator() != OO_Subscript || OC.getNumArgs() != 2 ||
+        stdRecordName(OC.getArg(0)->getType()) != "basic_string" ||
+        ReadSubscripts.contains(OC.Call))
       return;
-    if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OC->getDirectCallee());
+    if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OC.getDirectCallee());
         MD && !MD->isConst())
-      ban(S, OC->getBeginLoc(), "writing a std::string through []",
+      ban(S, OC.getBeginLoc(), "writing a std::string through []",
           "s[s.size()] is its terminator; write with at(), which checks");
   }
 
@@ -4257,8 +4254,7 @@ public:
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
         F && !containsBorrow(F->getType()))
       HarmlessTemps.insert(tempCore(ME->getBase()));
-    const auto *OC =
-        dyn_cast<CXXOperatorCallExpr>(ME->getBase()->IgnoreParenImpCasts());
+    auto OC = lifetimes::getSafeCXXCall(ME->getBase()->IgnoreParenImpCasts());
     if (!ME->isArrow() || !OC || OC->getOperator() != OO_Arrow ||
         OC->getNumArgs() == 0)
       return true;
@@ -4354,7 +4350,7 @@ public:
     if (const Expr *Obj = lifetimes::getSafeCXXElementContainer(E))
       return namesContainerVariable(Obj);
     // u->Reset(s) on a std::unique_ptr or std::shared_ptr variable.
-    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E);
+    if (auto OC = lifetimes::getSafeCXXCall(E);
         OC && OC->getOperator() == OO_Arrow && OC->getNumArgs() == 1 &&
         lifetimes::isSafeCXXViewContainer(OC->getArg(0)->getType()))
       return namesContainerVariable(OC->getArg(0));
@@ -4369,7 +4365,7 @@ public:
   void checkTrustedTargets(const Expr *CE, const FunctionDecl *FD,
                            ArrayRef<const Expr *> Args) {
     const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE);
+    if (auto OC = lifetimes::getSafeCXXCall(CE);
         OC && OC->getOperator() == OO_Equal)
       return;
     // The call's operands, the object first, each with whether it may be
@@ -4584,7 +4580,7 @@ public:
     QualType T = LHS->getType();
     if (!lifetimes::isSafeCXXElementView(T))
       return;
-    const Expr *E = LHS->IgnoreParenImpCasts();
+    const Expr *E = lifetimes::getSafeCXXWriteTarget(LHS);
     if (isTrustedClass(T.getNonReferenceType()->getAsCXXRecordDecl())) {
       // Unlike a view, an __unsafe class object may be named by a local
       // non-const reference.
@@ -4606,7 +4602,15 @@ public:
 
   // A view class's borrows are set by its constructor and nowhere else.
   void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
-    const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
+    // The borrow checker follows a write to one named object; c ? a : b is
+    // either, so it cannot say which now borrows.
+    if (isa<AbstractConditionalOperator>(
+            lifetimes::getSafeCXXWriteTarget(LHS)) &&
+        containsBorrow(LHS->getType()))
+      ban(S, Loc, "assigning a reference, pointer, view or iterator through ?:",
+          "assign each variable in its own if branch");
+    const auto *ME =
+        dyn_cast<MemberExpr>(lifetimes::getSafeCXXWriteTarget(LHS));
     const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     // A reference field cannot be rebound: assigning one writes through it.
     if (F &&
@@ -5368,7 +5372,7 @@ public:
           "do the work before main returns");
     // valarray's slice, gslice, mask and index selectors are not
     // bounds-checked.
-    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+    if (auto OC = lifetimes::getSafeCXXCall(CurCall);
         OC && OC->getOperator() == OO_Subscript && OC->getNumArgs() == 2 &&
         stdRecordName(OC->getArg(0)->getType()) == "valarray" &&
         !OC->getArg(1)->getType()->isIntegralOrEnumerationType())
@@ -5830,7 +5834,7 @@ public:
     }
     // Iterators that do not check bounds may not be dereferenced or moved by
     // hand; a range-for loop over the container is fine.
-    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+    if (auto OC = lifetimes::getSafeCXXCall(CurCall);
         OC && OC->getNumArgs() > 0 &&
         isUncheckedStdIterator(OC->getArg(0)->getType())) {
       switch (OC->getOperator()) {
@@ -5858,7 +5862,7 @@ public:
       ban(S, Loc, "moving a map, set, list or deque iterator by hand",
           "its bounds are not checked; use a range-for loop or a standard "
           "algorithm");
-    if (const auto *OC = dyn_cast_or_null<CXXOperatorCallExpr>(CurCall);
+    if (auto OC = lifetimes::getSafeCXXCall(CurCall);
         OC && OC->getNumArgs() > 0) {
       // The smart pointer as written, not the base class that declares the
       // operator (libstdc++'s __shared_ptr_access).
@@ -5874,7 +5878,7 @@ public:
       // operator-> is checked where its member is used (VisitMemberExpr).
       QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
       if (N == "unique_ptr" && Written.isConstQualified() &&
-          OC->getOperator() == OO_Star && !usedOnlyAsConst(OC))
+          OC->getOperator() == OO_Star && !usedOnlyAsConst(OC->Call))
         checkConstOwnerAccess(Written, Loc);
     }
     if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
@@ -6013,8 +6017,16 @@ public:
             "assign the variable that holds it, or the element through its "
             "container's variable (o = t, *o = t, v[i] = t)");
     }
-    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(CE))
-      checkStringSubscript(OC);
+    if (auto OC = lifetimes::getSafeCXXCall(CE))
+      checkStringSubscript(*OC);
+    // The rules read a library operator's object as written (s[i], p->m); by
+    // name through a pointer there is no object to read, so refuse rather
+    // than guess.
+    else if (lifetimes::isSafeCXXOperatorCallThroughPointer(CE) &&
+             isInStd(CE->getDirectCallee()))
+      ban(S, CE->getBeginLoc(),
+          "calling a library operator by name through a pointer",
+          "use the operator on the object: (*this)[i], *x, x->m");
     const FunctionDecl *FD = CE->getDirectCallee();
     if (!FD) {
       // A call through a function pointer or a member pointer is invisible
@@ -6115,17 +6127,20 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
-    checkUnsafeBufferUsageCallee(CE->getConstructor(), CE->getBeginLoc());
+    // An inherited constructor is checked as the one it forwards to.
+    const CXXConstructorDecl *Ctor =
+        lifetimes::getSafeCXXTargetConstructor(CE->getConstructor());
+    checkUnsafeBufferUsageCallee(Ctor, CE->getBeginLoc());
     if (!SeenConstructs.insert(CE).second)
       return true;
     if (checkArgvRange(CE))
       return true;
-    if (!CE->getConstructor()->isCopyOrMoveConstructor())
+    if (!Ctor->isCopyOrMoveConstructor())
       checkBorrowTemporary(CE);
     SmallVector<const Expr *, 4> Args(CE->arguments());
     CurCall = CE;
-    checkTrustedTargets(CE, CE->getConstructor(), Args);
-    checkArgs(CE->getConstructor(), Args, 0, CE->getBeginLoc());
+    checkTrustedTargets(CE, Ctor, Args);
+    checkArgs(Ctor, Args, 0, CE->getBeginLoc());
     CurCall = nullptr;
     return true;
   }
@@ -6341,8 +6356,7 @@ class NullChecker {
           }
         continue;
       }
-      if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(St0);
-          OC && OC->getNumArgs() > 0)
+      if (auto OC = lifetimes::getSafeCXXCall(St0); OC && OC->getNumArgs() > 0)
         if (auto I = var(OC->getArg(0))) {
           if (*I >= St.size())
             St.resize(Vars.size());
@@ -6425,7 +6439,7 @@ class NullChecker {
         if (auto I = var(MC->getImplicitObjectArgument()))
           return std::make_pair(*I, true);
     }
-    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(C);
+    if (auto OC = lifetimes::getSafeCXXCall(C);
         OC && OC->getNumArgs() == 2 &&
         (OC->getOperator() == OO_EqualEqual ||
          OC->getOperator() == OO_ExclaimEqual)) {
@@ -7231,7 +7245,7 @@ class SmartMemberChecker {
       Op = D.Opcode;
       L = D.LHS;
       R = D.RHS;
-    } else if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(C);
+    } else if (auto OC = lifetimes::getSafeCXXCall(C);
                OC && OC->getNumArgs() == 2 &&
                (OC->getOperator() == OO_EqualEqual ||
                 OC->getOperator() == OO_ExclaimEqual)) {
@@ -7472,7 +7486,7 @@ class SmartMemberChecker {
     if (isa<CallExpr>(E) || isa<CXXConstructExpr>(E))
       checkSmartRefArgs(E, St);
 
-    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E);
+    if (auto OC = lifetimes::getSafeCXXCall(E);
         OC && OC->getNumArgs() >= 1 &&
         isSmartPtrValueType(OC->getArg(0)->getType())) {
       const Expr *Obj = OC->getArg(0);

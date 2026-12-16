@@ -91,6 +91,7 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `everyday` | Ordinary programs changed the smallest way Safe C accepts (`clang/utils/safe-c/everyday`) still build and run |
 | `migrate` | `safec-migrate` on each fixture in `clang/utils/safe-c/migrate/tests` writes exactly its `.golden` file, which still builds as plain C |
 | `cxx` | Safe C++: every `bad/` program is valid C++ that `-fsafe-cxx` rejects, `good/` and the ports compile, `trap/` stops at run time |
+| `respell` | Safe C++: each `bad/` program rewritten into equivalent spellings (operator by name, derived class, same-type cast, ...) is still refused; no hole, no compiler crash |
 | `glibc`, `musl`, `picolibc`, `linux` | The corpus against other libcs' headers (`libc-headers.sh`), and natively on Linux under ASan; CI runs `linux` |
 
 Run the narrowest gate while you work (one lit test: `build.noindex/bin/llvm-lit -v clang/test/Sema/safe-c-union.c`), and every
