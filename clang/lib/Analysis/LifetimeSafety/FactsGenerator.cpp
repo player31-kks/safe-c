@@ -537,8 +537,7 @@ static const VarDecl *rangeBaseVar(const Expr *E) {
   if (!Base)
     return nullptr;
   // up->begin(), (*up).begin(): the object behind a smart pointer variable.
-  if (auto OC =
-          getSafeCXXCall(Base->IgnoreParenImpCasts());
+  if (auto OC = getSafeCXXCall(Base->IgnoreParenImpCasts());
       OC && OC->getNumArgs() == 1 &&
       (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
     Base = OC->getArg(0);
@@ -1930,7 +1929,7 @@ void FactsGenerator::VisitReturnStmt(const ReturnStmt *RS) {
 void FactsGenerator::handleAssignment(const Expr *TargetExpr,
                                       const Expr *LHSExpr,
                                       const Expr *RHSExpr) {
-  LHSExpr = ignoreParensAndImpCasts(LHSExpr);
+  LHSExpr = getSafeCXXWriteTarget(LHSExpr);
   handleAccess(LHSExpr);
   OriginList *RHSList = readValue(RHSExpr);
   OriginList *LHSList = nullptr;

@@ -354,6 +354,13 @@ std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *S);
 const CXXConstructorDecl *
 getSafeCXXTargetConstructor(const CXXConstructorDecl *C);
 
+// Safe C++: the object an assignment or call writes, however it is named.
+// Strips parentheses, implicit casts, std::move and std::forward, *&x and
+// *std::addressof(x), and explicit casts to a reference to the object's own
+// type (static_cast<T&>(x), const_cast, C-style and functional casts), which
+// all name x itself. Anything else is returned as is.
+const Expr *getSafeCXXWriteTarget(const Expr *E);
+
 // p->operator[](i), this->operator*() or, in a member, operator[](i): an
 // operator called by name on an object reached through a pointer.
 bool isSafeCXXOperatorCallThroughPointer(const Expr *E);

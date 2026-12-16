@@ -552,6 +552,49 @@ getSafeCXXTargetConstructor(const CXXConstructorDecl *C) {
   return C;
 }
 
+const Expr *getSafeCXXWriteTarget(const Expr *E) {
+  while (true) {
+    E = ignoreStdReferenceCasts(E);
+    if (const auto *CE = dyn_cast<ExplicitCastExpr>(E)) {
+      const Expr *Sub = CE->getSubExpr();
+      QualType To = CE->getTypeAsWritten();
+      // Only a reference cast to the same type names the same object; a
+      // value cast makes a temporary.
+      if (To->isReferenceType() && Sub->isGLValue() &&
+          To.getNonReferenceType().getCanonicalType().getUnqualifiedType() ==
+              Sub->getType().getCanonicalType().getUnqualifiedType()) {
+        E = Sub;
+        continue;
+      }
+      return E;
+    }
+    // (a, x) is x.
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_Comma) {
+      E = BO->getRHS();
+      continue;
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->getOpcode() == UO_Deref) {
+      const Expr *Sub = UO->getSubExpr()->IgnoreParenImpCasts();
+      if (const auto *A = dyn_cast<UnaryOperator>(Sub);
+          A && A->getOpcode() == UO_AddrOf) {
+        E = A->getSubExpr();
+        continue;
+      }
+      if (const auto *C = dyn_cast<CallExpr>(Sub);
+          C && C->getNumArgs() == 1 && C->getDirectCallee() &&
+          isInStd(C->getDirectCallee()) &&
+          C->getDirectCallee()->getIdentifier() &&
+          C->getDirectCallee()->getName() == "addressof") {
+        E = C->getArg(0);
+        continue;
+      }
+    }
+    return E;
+  }
+}
+
 bool isSafeCXXOperatorCallThroughPointer(const Expr *E) {
   const auto *MC = dyn_cast<CXXMemberCallExpr>(E);
   const CXXMethodDecl *MD = MC ? MC->getMethodDecl() : nullptr;

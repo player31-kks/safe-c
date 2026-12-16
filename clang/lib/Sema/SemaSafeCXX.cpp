@@ -1445,8 +1445,7 @@ static const ValueDecl *rangeEndOf(const Expr *E, StringRef &Name) {
   if (!Base || !Callee || !Callee->getIdentifier())
     return nullptr;
   Name = Callee->getName();
-  if (auto OC =
-          lifetimes::getSafeCXXCall(Base->IgnoreParenImpCasts());
+  if (auto OC = lifetimes::getSafeCXXCall(Base->IgnoreParenImpCasts());
       OC && OC->getNumArgs() == 1 &&
       (OC->getOperator() == OO_Arrow || OC->getOperator() == OO_Star))
     Base = OC->getArg(0);
@@ -4255,8 +4254,7 @@ public:
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
         F && !containsBorrow(F->getType()))
       HarmlessTemps.insert(tempCore(ME->getBase()));
-    auto OC =
-        lifetimes::getSafeCXXCall(ME->getBase()->IgnoreParenImpCasts());
+    auto OC = lifetimes::getSafeCXXCall(ME->getBase()->IgnoreParenImpCasts());
     if (!ME->isArrow() || !OC || OC->getOperator() != OO_Arrow ||
         OC->getNumArgs() == 0)
       return true;
@@ -4582,7 +4580,7 @@ public:
     QualType T = LHS->getType();
     if (!lifetimes::isSafeCXXElementView(T))
       return;
-    const Expr *E = LHS->IgnoreParenImpCasts();
+    const Expr *E = lifetimes::getSafeCXXWriteTarget(LHS);
     if (isTrustedClass(T.getNonReferenceType()->getAsCXXRecordDecl())) {
       // Unlike a view, an __unsafe class object may be named by a local
       // non-const reference.
@@ -4604,7 +4602,15 @@ public:
 
   // A view class's borrows are set by its constructor and nowhere else.
   void checkViewFieldAssign(const Expr *LHS, SourceLocation Loc) {
-    const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParenImpCasts());
+    // The borrow checker follows a write to one named object; c ? a : b is
+    // either, so it cannot say which now borrows.
+    if (isa<AbstractConditionalOperator>(
+            lifetimes::getSafeCXXWriteTarget(LHS)) &&
+        containsBorrow(LHS->getType()))
+      ban(S, Loc, "assigning a reference, pointer, view or iterator through ?:",
+          "assign each variable in its own if branch");
+    const auto *ME =
+        dyn_cast<MemberExpr>(lifetimes::getSafeCXXWriteTarget(LHS));
     const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     // A reference field cannot be rebound: assigning one writes through it.
     if (F &&
@@ -6350,8 +6356,7 @@ class NullChecker {
           }
         continue;
       }
-      if (auto OC = lifetimes::getSafeCXXCall(St0);
-          OC && OC->getNumArgs() > 0)
+      if (auto OC = lifetimes::getSafeCXXCall(St0); OC && OC->getNumArgs() > 0)
         if (auto I = var(OC->getArg(0))) {
           if (*I >= St.size())
             St.resize(Vars.size());
