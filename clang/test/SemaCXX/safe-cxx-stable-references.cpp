@@ -34,11 +34,12 @@ template <class T> struct [[gsl::Owner]] vector {
   void push_back(const T &);
 };
 template <class T> struct [[gsl::Owner]] list {
-  struct [[gsl::Pointer]] iterator {
+  struct [[gsl::Pointer]] __list_iterator {
     T &operator*() const;
-    iterator &operator++();
-    bool operator==(const iterator &) const;
+    __list_iterator &operator++();
+    bool operator==(const __list_iterator &) const;
   };
+  using iterator = __list_iterator;
   list();
   ~list();
   T &front();
@@ -55,11 +56,12 @@ template <class T> struct [[gsl::Owner]] list {
   template <class C> void sort(C comp);
 };
 template <class T> struct [[gsl::Owner]] deque {
-  struct [[gsl::Pointer]] iterator {
+  struct [[gsl::Pointer]] __deque_iterator {
     T &operator*() const;
-    iterator &operator++();
-    bool operator==(const iterator &) const;
+    __deque_iterator &operator++();
+    bool operator==(const __deque_iterator &) const;
   };
+  using iterator = __deque_iterator;
   deque();
   ~deque();
   T &front();
@@ -90,11 +92,12 @@ template <class K> struct [[gsl::Owner]] set {
   template <class... A> void emplace(A &&...);
 };
 template <class K, class V> struct [[gsl::Owner]] unordered_map {
-  struct [[gsl::Pointer]] iterator {
+  struct [[gsl::Pointer]] __hash_map_iterator {
     pair<const K, V> &operator*() const;
-    iterator &operator++();
-    bool operator==(const iterator &) const;
+    __hash_map_iterator &operator++();
+    bool operator==(const __hash_map_iterator &) const;
   };
+  using iterator = __hash_map_iterator;
   unordered_map();
   ~unordered_map();
   V &at(const K &);

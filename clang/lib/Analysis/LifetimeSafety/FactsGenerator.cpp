@@ -1377,12 +1377,22 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         {L->getOuterOriginID(), Args[I], Kind, -1, SameVar, Writes, Output});
     Roles.push_back(Role);
   }
+  // A user function's body assumes its iterators of one container type alias
+  // (it may be passed both ends of one range), so they need not be apart at
+  // the call. A view class constructor is the exception: it stores them in
+  // fields its methods take to be apart.
+  const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+  bool StoresIterators = !Library && Ctor &&
+                         (isSafeCXXViewClass(Ctor->getParent()) ||
+                          isSafeCXXTrustedClass(Ctor->getParent()));
   if (!Library)
     for (unsigned I = 0; I < Out.size(); ++I)
       if (Out[I].K == K::Other &&
           (Roles[I].Role == LibraryParamRole::RangeBegin ||
-           Roles[I].Role == LibraryParamRole::RangeEnd))
+           Roles[I].Role == LibraryParamRole::RangeEnd)) {
         Out[I].Range = Roles[I].Range;
+        Out[I].Stored = StoresIterators;
+      }
   // The two ends of each input range (first, last; first2, last2).
   for (unsigned I = 0; I < Out.size(); ++I) {
     if (Out[I].K != K::Other || Roles[I].Role != LibraryParamRole::RangeEnd)

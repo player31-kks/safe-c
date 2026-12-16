@@ -650,7 +650,10 @@ public:
         if ((Args[I].Alias == LA::Inner && Args[J].Alias != LA::Capture) ||
             (Args[J].Alias == LA::Inner && Args[I].Alias != LA::Capture))
           continue;
-        if (Partners(I, J) || Args[I].K == K::Position ||
+        // Two iterators a view class constructor stores: its methods take
+        // the fields to be apart, so they are compared as two spans are.
+        bool Stored = Args[I].Stored && Args[J].Stored;
+        if ((Partners(I, J) && !Stored) || Args[I].K == K::Position ||
             Args[J].K == K::Position || (Args[I].InPlace && Args[J].InPlace))
           continue;
         // Positions into one range given together (first, middle, last) are
@@ -663,7 +666,7 @@ public:
         bool OtherRange = Args[I].Range >= 0 && Args[J].Range >= 0 &&
                           Args[I].Range != Args[J].Range;
         if (IsIter(I) && IsIter(J) && Args[I].Output == Args[J].Output &&
-            !OtherRange)
+            !OtherRange && !Stored)
           continue;
         if (!aliasAllowed(F, Args[I], Args[J]) &&
             borrowsConflict(F, Args[I], Args[J])) {
