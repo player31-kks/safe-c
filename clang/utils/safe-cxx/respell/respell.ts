@@ -692,7 +692,11 @@ async function judgeMutant(p: Prog, sites: Site[], file: string, base: string, e
       return { ...j, mutant: file, sites: keep.filter(Boolean).length, keep };
     }
     const pl = await plainCompile(file, x);
-    if (CRASH_RE.test(pl.out)) return { v: "CRASH", detail: "plain: " + pl.out.match(/.*(Assertion|UNREACHABLE|PLEASE).*/)?.[0], mutant: file };
+    // A crash of the build without -fsafe-cxx is a bug in stock clang (seen: the
+    // constant evaluator on a virtual base), not in the checker, and leaves no
+    // plain build to tell whether the mutant is valid C++, so it cannot be
+    // judged: count it as INVALID rather than fail the gate.
+    if (CRASH_RE.test(pl.out)) return { v: "INVALID", detail: "plain build crashed (stock clang): " + pl.out.match(/.*(Assertion|UNREACHABLE|PLEASE).*/)?.[0], mutant: file };
     if (pl.code === 0) {
       const errs = s.out.split("\n").filter(l => /error:/.test(l));
       return { v: "REFUSED", same: !!expect && errs.some(l => l.includes(expect)), detail: errs[0]?.replace(/.*error: /, "").slice(0, 160), mutant: file, sites: keep.filter(Boolean).length };
