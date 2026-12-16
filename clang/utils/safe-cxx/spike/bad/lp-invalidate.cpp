@@ -1,4 +1,4 @@
-// expect: this points into 'keys', which a later call may move or free before this is used
+// expect: the result of 'e.k' points into 'keys', which a later call may move or free before the result of 'e.k' is used
 #include <vector>
 #include <cstdio>
 #include <string>

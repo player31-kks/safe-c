@@ -1,4 +1,4 @@
-// expect: this points into 's', which a later call may move or free before this is used
+// expect: the result of 'b.t' points into 's', which a later call may move or free before the result of 'b.t' is used
 #include <cstdio>
 #include <string>
 #include <string_view>

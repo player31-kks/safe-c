@@ -923,6 +923,20 @@ private:
       } else {
         Borrow = "'" + D->getNameAsString() + "'";
       }
+    } else if (E && !isa<CXXThisExpr>(E)) {
+      // An unnamed borrow, such as the result of g[0] passed straight to a
+      // call: quote the expression rather than calling it "this".
+      CharSourceRange R = CharSourceRange::getTokenRange(E->getSourceRange());
+      StringRef Text = Lexer::getSourceText(R, S.getSourceManager(),
+                                            S.getLangOpts());
+      // Only quote text that reads as an expression: not range-for's ':',
+      // not the container's own name, not a comma list.
+      std::string Quoted = "'" + Text.str() + "'";
+      if (!Text.empty() && Text.size() <= 40 &&
+          Text.find_first_of("\n,") == StringRef::npos &&
+          (isAsciiIdentifierStart(Text[0]) || Text[0] == '*') &&
+          Quoted != Container)
+        Borrow = "the result of " + Quoted;
     }
     // A parameter used after a call that changes it, where what it holds is
     // only known as "somewhere under the parameter": its elements' borrows,

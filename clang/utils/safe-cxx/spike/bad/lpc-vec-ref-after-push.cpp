@@ -1,4 +1,4 @@
-// expect: this points into 'v', which a later call may move or free before this is used
+// expect: the result of 'r.text' points into 'v', which a later call may move or free before the result of 'r.text' is used
 #include <cstdio>
 #include <string>
 #include <string_view>

@@ -112,7 +112,7 @@ size_t entry_key(std::string &a, std::string &b) {
   b += std::string("x");
   return e.k.size();
 }
-size_t entry_val(std::string &a, std::string &b) { // expected-error {{this points into 'b'}}
+size_t entry_val(std::string &a, std::string &b) { // expected-error {{the result of 'e.v' points into 'b'}}
   Entry e = make(a, b);
   b += std::string("x"); // expected-note {{}}
   return e.v.size(); // expected-note {{}}
