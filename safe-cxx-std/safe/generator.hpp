@@ -29,6 +29,9 @@
 #pragma once
 #include "config.hpp"
 
+// Coroutines need C++20; below that the header is empty so it still builds
+// alone with any compiler from C++17 up.
+#if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
 #include <coroutine>
 #include <cstdlib>
 #include <exception>
@@ -128,3 +131,5 @@ private:
 };
 
 } // namespace safe
+
+#endif // __cpp_impl_coroutine
