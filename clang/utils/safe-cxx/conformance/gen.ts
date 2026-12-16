@@ -1580,6 +1580,12 @@ await pool(msel, async (p) => {
 const falseAccepts = results.filter((r) => r.got === "accept" && r.expect === "refuse");
 await pool(falseAccepts, async (r) => { r.asan = await asan(fname(r)); });
 
+// Nested programs the model accepts and the compiler accepts too are also run under ASan: a memory error
+// there is a hole that the model missed as well, so the oracle is checked, not only the compiler.
+const nestedAccepts = results.filter((r) => r.family === "nested" && r.got === "accept" && r.expect === "accept");
+await pool(nestedAccepts, async (r) => { r.asan = await asan(fname(r)); });
+const modelMisses = nestedAccepts.filter((r) => r.asan?.startsWith("ASan"));
+
 // Nested shapes the model does not describe: no expected verdict. Plain C++ rejects some (INVALID);
 // every one the compiler accepts is run under ASan, and a memory error there is a hole whatever the model.
 type NmRes = NestedProg & { got: "accept" | "refuse" | "invalid"; err?: string; asan?: string };
@@ -1767,4 +1773,8 @@ if (ainvalid.length) {
 // libmembers lists every over-strict refusal it expects (LIBMEMBERS_KNOWN), so any other one is a
 // regression of a member the checker used to accept.
 const lmRefuse = falseRefuse.filter((r) => r.family === "libmembers");
-if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length)) process.exit(1);
+if (nestedAccepts.length) {
+  console.log(`\nnested accepted by both the model and the compiler, run under ASan: ${nestedAccepts.length}, memory errors: ${modelMisses.length}`);
+  for (const r of modelMisses) console.log(`  HOLE (model and compiler both accept) ${pad(r.asan!, 34)}${r.id}`);
+}
+if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length || modelMisses.length)) process.exit(1);
