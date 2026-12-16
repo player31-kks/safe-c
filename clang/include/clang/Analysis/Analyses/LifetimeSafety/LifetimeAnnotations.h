@@ -323,6 +323,33 @@ struct AssignmentOperands {
 };
 std::optional<AssignmentOperands> getAssignmentOperands(const Expr *E);
 
+// Safe C++: an overloaded operator call however it is spelled. a[i],
+// a.operator[](i), (a.operator[])(i) and operator==(a, b) all give the same
+// view, laid out as a CXXOperatorCallExpr: operand 0 is the object (or the
+// first operand of a free operator), the rest follow. Every rule that asks
+// "is this *p, p->m or s[i]" asks here, so a by-name spelling cannot slip past
+// one rule that only matched the operator syntax.
+// p->operator[](i) and a member's own operator[](i) name the object through
+// a pointer; they give no view (see isSafeCXXOperatorCallThroughPointer).
+struct SafeCXXCall {
+  const CallExpr *Call = nullptr;
+  const FunctionDecl *Callee = nullptr;
+  OverloadedOperatorKind Op = OO_None;
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 2> Args;
+
+  OverloadedOperatorKind getOperator() const { return Op; }
+  unsigned getNumArgs() const { return Args.size() + 1; }
+  const Expr *getArg(unsigned I) const { return I ? Args[I - 1] : Object; }
+  const FunctionDecl *getDirectCallee() const { return Callee; }
+  SourceLocation getBeginLoc() const;
+  SourceLocation getExprLoc() const;
+};
+std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *S);
+// p->operator[](i), this->operator*() or, in a member, operator[](i): an
+// operator called by name on an object reached through a pointer.
+bool isSafeCXXOperatorCallThroughPointer(const Expr *E);
+
 // Safe C++: for an element of a std container of views named through the
 // container (o.value(), *o, v[i], v.front()), the container expression; else
 // null. std::move(o).value() and *std::move(o) name the element of o.

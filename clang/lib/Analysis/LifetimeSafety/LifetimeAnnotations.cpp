@@ -503,6 +503,57 @@ std::optional<AssignmentOperands> getAssignmentOperands(const Expr *E) {
                             ME->isArrow()};
 }
 
+SourceLocation SafeCXXCall::getBeginLoc() const { return Call->getBeginLoc(); }
+SourceLocation SafeCXXCall::getExprLoc() const { return Call->getExprLoc(); }
+
+std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *E) {
+  if (!E)
+    return std::nullopt;
+  SafeCXXCall C;
+  if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E)) {
+    if (OC->getNumArgs() == 0)
+      return std::nullopt;
+    C.Call = OC;
+    C.Callee = OC->getDirectCallee();
+    C.Op = OC->getOperator();
+    C.Object = OC->getArg(0);
+    for (unsigned I = 1; I < OC->getNumArgs(); ++I)
+      C.Args.push_back(OC->getArg(I));
+    return C;
+  }
+  const auto *CE = dyn_cast<CallExpr>(E);
+  const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+  if (!FD || FD->getOverloadedOperator() == OO_None)
+    return std::nullopt;
+  C.Call = CE;
+  C.Callee = FD;
+  C.Op = FD->getOverloadedOperator();
+  if (const auto *MC = dyn_cast<CXXMemberCallExpr>(CE)) {
+    const auto *ME = dyn_cast<MemberExpr>(MC->getCallee()->IgnoreParens());
+    if (!ME || ME->isArrow() || !MC->getImplicitObjectArgument())
+      return std::nullopt;
+    C.Object = MC->getImplicitObjectArgument();
+    C.Args.append(MC->arg_begin(), MC->arg_end());
+    return C;
+  }
+  // operator==(a, b) called by name: a free operator, operands in order.
+  if (isa<CXXMethodDecl>(FD) || CE->getNumArgs() == 0)
+    return std::nullopt;
+  C.Object = CE->getArg(0);
+  for (unsigned I = 1; I < CE->getNumArgs(); ++I)
+    C.Args.push_back(CE->getArg(I));
+  return C;
+}
+
+bool isSafeCXXOperatorCallThroughPointer(const Expr *E) {
+  const auto *MC = dyn_cast<CXXMemberCallExpr>(E);
+  const CXXMethodDecl *MD = MC ? MC->getMethodDecl() : nullptr;
+  if (!MD || MD->getOverloadedOperator() == OO_None)
+    return false;
+  const auto *ME = dyn_cast<MemberExpr>(MC->getCallee()->IgnoreParens());
+  return ME && ME->isArrow();
+}
+
 const Expr *getSafeCXXElementContainer(const Expr *E) {
   E = E->IgnoreParenImpCasts();
   const Expr *Obj = nullptr;
