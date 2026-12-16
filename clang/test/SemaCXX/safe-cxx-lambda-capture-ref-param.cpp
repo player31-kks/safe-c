@@ -43,9 +43,9 @@ struct Node {
 int staleInAlgorithm(std::vector<Node> &v, std::vector<Node> &w) {
   int s = 0;
   std::for_each(v, [&w, &s](Node &) {
-    Node &first = w[0]; // expected-error {{this points into 'w', which a later call may move or free before this is used}}
+    Node &first = w[0]; // expected-error {{the result of 'first.value' points into 'w', which a later call may move or free before the result of 'first.value' is used}}
     w.push_back(Node()); // expected-note {{this call may move or free what 'w' holds}}
-    s += first.value;    // expected-note {{this is used here}}
+    s += first.value;    // expected-note {{the result of 'first.value' is used here}}
   });
   return s;
 }

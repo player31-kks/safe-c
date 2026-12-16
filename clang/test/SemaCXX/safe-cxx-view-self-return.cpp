@@ -115,7 +115,7 @@ const It &pre_decrement(It it) {
 int use(const std::vector<int> &v) { return *pre_increment(v.begin()); }
 
 const std::span<int> &span_assign(std::span<int> s) {
-  return s = s.subspan(1); // expected-warning {{reference to stack memory associated with parameter 's' returned}} expected-error {{this points into 's', which a later call may move or free before this is used}} expected-note {{this call may move or free what 's' holds}} expected-note {{this is used here}} expected-note {{result of call to 'operator=' aliases the storage of parameter 's'}}
+  return s = s.subspan(1); // expected-warning {{reference to stack memory associated with parameter 's' returned}} expected-error {{the result of 's = s.subspan(1)' points into 's', which a later call may move or free before the result of 's = s.subspan(1)' is used}} expected-note {{this call may move or free what 's' holds}} expected-note {{the result of 's = s.subspan(1)' is used here}} expected-note {{result of call to 'operator=' aliases the storage of parameter 's'}}
 }
 
 // Accepted: elements live in what the view points into.

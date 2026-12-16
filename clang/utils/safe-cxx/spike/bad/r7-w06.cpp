@@ -1,4 +1,4 @@
-// expect: this points into 'a', which a later call may move or free before this is used
+// expect: the result of 's.sp' points into 'a', which a later call may move or free before the result of 's.sp' is used
 #include <cstdio>
 #include <span>
 #include <string>

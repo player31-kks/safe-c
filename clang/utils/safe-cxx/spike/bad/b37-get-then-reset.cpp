@@ -1,4 +1,4 @@
-// expect: this points into 'p', which a later call may move or free before this is used
+// expect: the result of '*raw' points into 'p', which a later call may move or free before the result of '*raw' is used
 #include <cstdio>
 #include <cstring>
 #include <memory>

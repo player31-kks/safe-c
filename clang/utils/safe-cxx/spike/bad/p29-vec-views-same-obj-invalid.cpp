@@ -1,4 +1,4 @@
-// expect: this points into 'refs', which a later call may move or free before this is used
+// expect: the result of 'refs[0]' points into 'refs', which a later call may move or free before the result of 'refs[0]' is used
 // Rust parity: both Safe C++ and Rust refuse this program.
 #include <algorithm>
 #include <map>
