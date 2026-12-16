@@ -2,7 +2,10 @@
 // std::move_only_function, a std::not_fn result) ties the result to the object
 // called, as any member function's result borrows `this`, and to the
 // arguments. These wrappers own what they hold (captures, bound arguments), so
-// the result may point into them.
+// the result may point into them. std::bind, std::bind_front and
+// std::bind_back are refused outright (a lambda says the same with captures
+// the checker follows); the bind holes below also keep the lifetime error the
+// general rule gives, so either check alone refuses them.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang_cc1 -std=c++23 -fsyntax-only -fsafe-cxx -isystem %t/sys -isystem %S/Inputs/safe-cxx-string-view -verify %t/use.cpp
 
@@ -52,6 +55,8 @@ public:
   auto operator()() -> decltype(f_(b_));
 };
 template <class F, class B> __bind<F, B> bind(F f, B b);
+template <class F, class B> __bind<F, B> bind_front(F f, B b);
+template <class F, class B> __bind<F, B> bind_back(F f, B b);
 
 template <class F> class __not_fn {
   F f_;
@@ -104,7 +109,7 @@ int function_brace_temporary() {
 // expected-note@#f2use {{later used here}}
 
 int bind_named_moved() {
-  auto b = std::bind([](const std::string &s) -> std::string_view { return s; },
+  auto b = std::bind([](const std::string &s) -> std::string_view { return s; }, // expected-error {{std::bind is not allowed in Safe C++; use a lambda instead}}
                      std::string("x"));
   std::string_view sv = b(); // expected-error {{'sv' points into 'b', which a later call may move or free before 'sv' is used}}
   { auto dead = std::move(b); } // expected-note {{this call may move or free what 'b' holds}}
@@ -118,12 +123,13 @@ int bind_temporary() {
   return sv.size(); // #b1use
 }
 // expected-error@#b1 {{temporary object does not live long enough}}
+// expected-error@#b1 {{std::bind is not allowed in Safe C++; use a lambda instead}}
 // expected-warning@#b1 {{will be destroyed at the end of the full-expression}}
 // expected-note@#b1end {{temporary object is destroyed here}}
 // expected-note@#b1use {{later used here}}
 
 int bind_reference_moved() {
-  auto b = std::bind([](Box &x) -> int & { return x.v; }, Box{});
+  auto b = std::bind([](Box &x) -> int & { return x.v; }, Box{}); // expected-error {{std::bind is not allowed in Safe C++; use a lambda instead}}
   int &r = b(); // expected-error {{'r' points into 'b', which a later call may move or free before 'r' is used}}
   { auto dead = std::move(b); } // expected-note {{this call may move or free what 'b' holds}}
   return r; // expected-note {{is used here}}
@@ -207,19 +213,28 @@ int function_value_from_arg(const std::string &s) {
   return f(s);
 }
 
+// std::bind is refused even where its result would be safe.
 int bind_value() {
-  return std::bind([](const Box &x) { return x.v; }, Box{})();
+  return std::bind([](const Box &x) { return x.v; }, Box{})(); // expected-error {{std::bind is not allowed in Safe C++; use a lambda instead}}
 }
 
 int bind_view_alive() {
-  auto b = std::bind([](const std::string &s) -> std::string_view { return s; },
+  auto b = std::bind([](const std::string &s) -> std::string_view { return s; }, // expected-error {{std::bind is not allowed in Safe C++; use a lambda instead}}
                      std::string("x"));
   std::string_view sv = b();
   return sv.size();
 }
 
 int bind_reference_alive() {
-  auto b = std::bind([](Box &x) -> int & { return x.v; }, Box{});
+  auto b = std::bind([](Box &x) -> int & { return x.v; }, Box{}); // expected-error {{std::bind is not allowed in Safe C++; use a lambda instead}}
   int &r = b();
   return r;
+}
+
+int bind_front_value() {
+  return std::bind_front([](const Box &x) { return x.v; }, Box{})(); // expected-error {{std::bind_front is not allowed in Safe C++; use a lambda instead}}
+}
+
+int bind_back_value() {
+  return std::bind_back([](const Box &x) { return x.v; }, Box{})(); // expected-error {{std::bind_back is not allowed in Safe C++; use a lambda instead}}
 }
