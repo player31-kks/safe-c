@@ -1259,7 +1259,10 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       Object = Out.size();
     } else {
       QualType T = P->getType();
-      const auto *LRD = T.getNonReferenceType()->getAsCXXRecordDecl();
+      QualType U = T.getNonReferenceType();
+      // Every type has a shape (getSafeCXXBorrowShape); the cases below
+      // cover all of them, the worst case for one of unknown shape.
+      SafeCXXBorrowShape Shape = getSafeCXXBorrowShape(U);
       if (const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
           LE && Library && changesCaptures(LE)) {
         addAlgorithmCaptures(LE, Out);
@@ -1267,19 +1270,18 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
           Roles.push_back(LibraryParam());
         continue;
       }
-      if (LRD && LRD->isLambda()) {
+      if (Shape == SafeCXXBorrowShape::Closure) {
         // A lambda's captures are borrows the callee may read while it
         // writes through the other arguments. A named one that captures by
         // reference may also write through them each time it is called.
-        Kind = isSafeCXXBorrowingClosure(LRD) &&
+        Kind = isSafeCXXBorrowingClosure(U->getAsCXXRecordDecl()) &&
                        !isa<LambdaExpr>(Args[I]->IgnoreImplicit())
                    ? K::Mutable
                    : K::Shared;
         if (T->isReferenceType() && Args[I]->isGLValue() &&
             L->peelOuterOrigin())
           L = L->peelOuterOrigin();
-      } else if (T->isReferenceType() &&
-                 isPointerLikeType(T.getNonReferenceType())) {
+      } else if (T->isReferenceType() && isPointerLikeType(U)) {
         // An __unsafe class object is also an object of its own, which a
         // non-const reference may change (f(b, b), b.Test(b)): compare it
         // too, then what it borrows below.
@@ -1304,7 +1306,8 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (!Library && ParamRoles[P->getFunctionScopeIndex()].Role !=
                             LibraryParamRole::None)
           Kind = K::Other;
-      } else if (holdsSeveralWritableOwningViews(T.getNonReferenceType())) {
+      } else if (Shape == SafeCXXBorrowShape::ViewContainer &&
+                 holdsSeveralWritableOwningViews(U)) {
         // A container of writable views writes through its elements however
         // it is passed (by value, by const reference): its copy or a const
         // view of it still holds spans the callee can grow memory through.
@@ -1314,8 +1317,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         if (T->isReferenceType() && Args[I]->isGLValue() &&
             L->peelOuterOrigin())
           L = L->peelOuterOrigin();
-      } else if (QualType CV = T.getNonReferenceType();
-                 !getSafeCXXContainedView(CV).isNull()) {
+      } else if (QualType CV = U; Shape == SafeCXXBorrowShape::ViewContainer) {
         // Any other std container or optional of views: what its elements
         // borrow is compared with every other argument, in both directions
         // (the parent or a child of another argument's borrow). It writes
@@ -1339,28 +1341,40 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                        readsForConstSpan(FD, Args, I)
                    ? K::Shared
                    : K::Mutable;
-      } else if (isLibraryIteratorType(T)) {
-        if (!Library) {
-          if (ParamRoles[P->getFunctionScopeIndex()].Role ==
-              LibraryParamRole::None)
-            continue;
-          Kind = K::Other;
-        } else
-          Kind =
-            isSafeCXXPositionArg(FD, I) && Object >= 0 ? K::Position : K::Other;
-      } else if (isPointerLikeType(T)) {
-        // A view or iterator by value can write through itself unless what it
-        // points at is const (span<const T>, string_view, const_iterator).
-        Kind = isSafeCXXReadOnlyView(T) || !mayWriteThroughViews(FD)
-                   ? K::Shared
-                   : K::Mutable;
-      } else if (T->isDependentType() || containsSafeCXXBorrow(T)) {
-        // A value of no shape above that still holds a borrow: the callee
-        // may write through anything it borrows, so compare it as a mutable
-        // argument rather than not at all.
-        Kind = K::Mutable;
       } else {
-        continue;
+        switch (Shape) {
+        case SafeCXXBorrowShape::Iterator:
+          if (!Library) {
+            if (ParamRoles[P->getFunctionScopeIndex()].Role ==
+                LibraryParamRole::None)
+              continue;
+            Kind = K::Other;
+          } else
+            Kind = isSafeCXXPositionArg(FD, I) && Object >= 0 ? K::Position
+                                                              : K::Other;
+          break;
+        case SafeCXXBorrowShape::View:
+        case SafeCXXBorrowShape::Pointer:
+          // A view or iterator by value can write through itself unless what
+          // it points at is const (span<const T>, string_view,
+          // const_iterator).
+          Kind = isSafeCXXReadOnlyView(T) || !mayWriteThroughViews(FD)
+                     ? K::Shared
+                     : K::Mutable;
+          break;
+        case SafeCXXBorrowShape::Unknown:
+          // A value of no shape above that still holds a borrow: the callee
+          // may write through anything it borrows, so compare it as a
+          // mutable argument rather than not at all.
+          Kind = K::Mutable;
+          break;
+        case SafeCXXBorrowShape::None:
+          continue;
+        case SafeCXXBorrowShape::Reference:
+        case SafeCXXBorrowShape::Closure:
+        case SafeCXXBorrowShape::ViewContainer:
+          llvm_unreachable("handled above");
+        }
       }
     }
     bool SameVar = false;
@@ -2962,6 +2976,12 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
                  !buildsStdViewElement(Call, FD, Args, I) &&
                  !readsForConstSpan(FD, Args, I))
         Invalidate(Args[I]);
+      else if (!T->isReferenceType() && !T->isPointerType() &&
+               getSafeCXXBorrowShape(Target) == SafeCXXBorrowShape::Unknown &&
+               mayWriteThroughViews(FD))
+        // A value holding borrows in no shape above: the callee may write
+        // through any of them.
+        InvalidateTarget(Args[I]);
     }
     return;
   }

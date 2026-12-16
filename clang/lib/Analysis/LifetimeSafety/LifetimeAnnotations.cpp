@@ -2148,6 +2148,28 @@ bool containsSafeCXXBorrow(QualType T) {
   return containsSafeCXXBorrow(T, 0, Seen);
 }
 
+// The order of the checks is the precedence the call checks rely on: a span
+// of views is a container of views before it is a view.
+SafeCXXBorrowShape getSafeCXXBorrowShape(QualType T) {
+  if (T.isNull() || T->isDependentType())
+    return SafeCXXBorrowShape::Unknown;
+  if (T->isReferenceType())
+    return SafeCXXBorrowShape::Reference;
+  T = T.getCanonicalType();
+  if (const auto *RD = T->getAsCXXRecordDecl(); RD && RD->isLambda())
+    return SafeCXXBorrowShape::Closure;
+  if (!getSafeCXXContainedView(T).isNull())
+    return SafeCXXBorrowShape::ViewContainer;
+  if (isLibraryIteratorType(T))
+    return SafeCXXBorrowShape::Iterator;
+  if (isGslPointerType(T))
+    return SafeCXXBorrowShape::View;
+  if (T->isPointerType() || T->isNullPtrType())
+    return SafeCXXBorrowShape::Pointer;
+  return containsSafeCXXBorrow(T) ? SafeCXXBorrowShape::Unknown
+                                  : SafeCXXBorrowShape::None;
+}
+
 static bool
 isReadOnlyView(QualType T, unsigned Depth,
                llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Visiting);
