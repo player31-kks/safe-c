@@ -482,20 +482,6 @@ static const char *const RangeMemberNames[] = {
     "begin", "end",  "cbegin", "cend", "rbegin", "rend", "crbegin",
     "crend", "size", "ssize",  "data", "cdata",  "empty"};
 
-// Whether RD is a range of our own: it, or a base that is not the library's,
-// declares begin(). An inherited begin() counts, since a derived class may
-// pair it with an end() of its own.
-static bool declaresOwnBegin(const CXXRecordDecl *RD) {
-  auto Declares = [](const CXXRecordDecl *C) {
-    return !isInStd(C) &&
-           llvm::any_of(C->methods(), [](const CXXMethodDecl *M) {
-             return M->getIdentifier() && M->getName() == "begin";
-           });
-  };
-  return Declares(RD) ||
-         !RD->forallBases([&](const CXXRecordDecl *B) { return !Declares(B); });
-}
-
 static bool forwardsOneMemberRange(const CXXRecordDecl *RD) {
   if (!RD->hasDefinition() || RD->getNumBases() || RD->getNumVBases() ||
       RD->hasFriends())
@@ -545,6 +531,136 @@ static bool forwardsOneMemberRange(const CXXRecordDecl *RD) {
     }
   }
   return Field;
+}
+
+static bool declaresRangeMember(const CXXRecordDecl *RD) {
+  return llvm::any_of(RD->decls(), [](const Decl *D) {
+    const auto *ND = dyn_cast<NamedDecl>(D);
+    return ND && ND->getIdentifier() &&
+           llvm::any_of(RangeMemberNames,
+                        [&](const char *N) { return ND->getName() == N; });
+  });
+}
+
+// A range consumer (a range-for loop, a library function given a range) walks
+// from what begin() returns until it equals what end() returns, so both must
+// come from one container. Callees are the begin and end functions it calls
+// on an object of class RD. They do when RD forwards its whole range protocol
+// to one field, or when all are the library's own functions of one class (or
+// namespace) and RD is that class or derives from it without declaring a
+// range member that would be called instead. A null callee (one we could not
+// resolve) fails.
+static bool rangeOfOneContainer(const CXXRecordDecl *RD,
+                                ArrayRef<const FunctionDecl *> Callees) {
+  if (Callees.empty() || llvm::is_contained(Callees, nullptr))
+    return false;
+  if (forwardsOneMemberRange(RD) &&
+      llvm::all_of(Callees, [&](const FunctionDecl *F) {
+        const auto *MD = dyn_cast<CXXMethodDecl>(F);
+        return MD && declaresSameEntity(MD->getParent(), RD);
+      }))
+    return true;
+  const DeclContext *Owner = nullptr;
+  for (const FunctionDecl *F : Callees) {
+    const DeclContext *DC =
+        F->getDeclContext()->getRedeclContext()->getPrimaryContext();
+    if (!isInStd(F) || (Owner && Owner != DC))
+      return false;
+    Owner = DC;
+  }
+  auto Redeclares = [](const CXXRecordDecl *C) {
+    return !isInStd(C) && declaresRangeMember(C);
+  };
+  return !Redeclares(RD) && RD->forallBases([&](const CXXRecordDecl *B) {
+    return !Redeclares(B);
+  });
+}
+
+// The begin and end functions std::ranges::begin and end may call on an lvalue
+// of class RD: its members, and free functions found by argument-dependent
+// lookup (taken together, as either can be chosen). The library's own free
+// functions are left out: they call the members. Empty when RD is no range.
+static SmallVector<const FunctionDecl *, 4>
+rangeAccessCallees(Sema &S, const CXXRecordDecl *RD, SourceLocation Loc) {
+  SmallVector<const FunctionDecl *, 4> Out;
+  OpaqueValueExpr Obj(Loc, S.Context.getCanonicalTagType(RD), VK_LValue);
+  Expr *Args[] = {&Obj};
+  for (const char *N : {"begin", "end"}) {
+    DeclarationName DN = &S.Context.Idents.get(N);
+    LookupResult R(S, DN, Loc, Sema::LookupMemberName);
+    S.LookupQualifiedName(R, const_cast<CXXRecordDecl *>(RD));
+    for (const NamedDecl *ND : R)
+      if (const FunctionDecl *F = ND->getUnderlyingDecl()->getAsFunction())
+        Out.push_back(F);
+    ADLResult Found;
+    S.ArgumentDependentLookup(DN, Loc, Args, Found);
+    for (const NamedDecl *ND : Found) {
+      const FunctionDecl *F = ND->getAsFunction();
+      if (!F || isInStd(F))
+        continue;
+      // One whose first parameter cannot take RD is never called.
+      if (!isa<FunctionTemplateDecl>(ND)) {
+        const CXXRecordDecl *P = F->getNumParams() ? F->getParamDecl(0)
+                                                         ->getType()
+                                                         .getNonReferenceType()
+                                                         ->getAsCXXRecordDecl()
+                                                   : nullptr;
+        if (!P || !(declaresSameEntity(P, RD) || RD->isDerivedFrom(P)))
+          continue;
+      }
+      Out.push_back(F);
+    }
+  }
+  return Out;
+}
+
+// The checker trusts std and reserved-name namespaces (__x, _X) as the
+// library by their names. Checked code that declares there would be trusted
+// too: a class in namespace __mine, or a std::vector<My> specialization whose
+// begin() and end() return two members'. Refused, except specializations of
+// the templates the standard lets a program customize for its own types.
+static void banPosingAsLibrary(Sema &S, const Decl *D) {
+  if (isTrusted(S, D->getLocation()) || isSuppressed(D))
+    return;
+  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent()) {
+    if (DC->isStdNamespace())
+      break;
+    if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
+        NS && NS->getIdentifier() && isReservedName(NS->getName()) &&
+        !isInStd(NS)) {
+      ban(S, D->getLocation(), "a declaration in a reserved-name namespace",
+          "names starting with __ or _ and a capital are the library's; "
+          "use a namespace of our own");
+      return;
+    }
+  }
+  // An explicit or partial specialization; an instantiation of one written
+  // here was refused with it.
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(D);
+  if (!CTSD || !isInStd(CTSD->getSpecializedTemplate()) ||
+      (!isa<ClassTemplatePartialSpecializationDecl>(CTSD) &&
+       CTSD->getSpecializationKind() != TSK_ExplicitSpecialization))
+    return;
+  static const llvm::StringSet<> Customizable = {"hash",
+                                                 "formatter",
+                                                 "tuple_size",
+                                                 "tuple_element",
+                                                 "common_type",
+                                                 "basic_common_reference",
+                                                 "is_error_code_enum",
+                                                 "is_error_condition_enum"};
+  if (!Customizable.contains(CTSD->getSpecializedTemplate()->getName()))
+    ban(S, D->getLocation(), "a specialization of a library class template",
+        "it would be trusted as the library's own; write a class of our "
+        "own (only hash, formatter, tuple_size and other customization "
+        "templates may be specialized)");
+}
+
+static void banSplitRange(Sema &S, SourceLocation Loc) {
+  ban(S, Loc,
+      "a range whose begin() and end() may come from different containers",
+      "forward begin() and end() (and size() or data(), if any) to one "
+      "member, or use that member as the range");
 }
 
 // std::string_view(arr, len) where arr is an array of known bound and len a
@@ -3890,6 +4006,32 @@ public:
             "a range-for loop whose iterator holds a borrow inside a class",
             "copy the elements into a std::vector first, or loop over a "
             "container whose iterators are followed");
+      // With unchecked library iterators (or pointers) nothing but end()
+      // stops the walk. A bounded iterator (vector, span) checks every step
+      // against its own container and traps; an iterator class of our own is
+      // checked code. A class in a system header or an __unsafe class, or a
+      // begin() and end() both marked __unsafe, vouch for the pair as the
+      // library does.
+      const auto *RD = St->getRangeInit()
+                           ->getType()
+                           .getNonReferenceType()
+                           ->getAsCXXRecordDecl();
+      auto CalleeOf = [](const DeclStmt *DS) -> const FunctionDecl * {
+        const auto *VD =
+            DS ? dyn_cast_or_null<VarDecl>(DS->getSingleDecl()) : nullptr;
+        const auto *CE =
+            VD && VD->getInit()
+                ? dyn_cast<CallExpr>(VD->getInit()->IgnoreImplicit())
+                : nullptr;
+        return CE ? CE->getDirectCallee() : nullptr;
+      };
+      const FunctionDecl *B = CalleeOf(St->getBeginStmt());
+      const FunctionDecl *E = CalleeOf(St->getEndStmt());
+      if (RD && (T->isPointerType() || isUncheckedStdIterator(T)) &&
+          !isTrusted(S, RD->getLocation()) && !isTrustedClass(RD) &&
+          !(B && E && isSuppressed(B) && isSuppressed(E)) &&
+          !rangeOfOneContainer(RD, {B, E}))
+        banSplitRange(S, St->getRangeInit()->getBeginLoc());
     }
     noteDiscarded(St->getBody());
     return true;
@@ -5253,19 +5395,19 @@ public:
       }
     }
     // A library algorithm trusts a range's begin() and end() to be one
-    // range; a class of our own could return two members'. std::move and
-    // friends never call begin().
+    // range. std::move and friends never call begin().
     if (isInStd(FD) && !isStdUtilityThatIgnoresRanges(FD))
       for (unsigned I = 0; I < Args.size(); ++I)
         if (const auto *RD =
                 Args[I]->getType().getNonReferenceType()->getAsCXXRecordDecl();
             RD && !RD->isLambda() && stdRecordName(RD).empty() &&
-            RD->hasDefinition() && !forwardsOneMemberRange(RD) &&
-            declaresOwnBegin(RD)) {
-          ban(S, Args[I]->getBeginLoc(),
-              "passing a range of our own class to a library function",
-              "pass the container member it ranges over");
-          break;
+            RD->hasDefinition()) {
+          SmallVector<const FunctionDecl *, 4> Callees =
+              rangeAccessCallees(S, RD, Args[I]->getBeginLoc());
+          if (!Callees.empty() && !rangeOfOneContainer(RD, Callees)) {
+            banSplitRange(S, Args[I]->getBeginLoc());
+            break;
+          }
         }
     // The format decides what printf reads; only a literal can be checked.
     if (FD->getIdentifier()) {
@@ -8222,6 +8364,10 @@ static bool swapPlacesMayAlias(ASTContext &Ctx, const FunctionDecl *FD) {
 
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
+  // A method is refused with its class.
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !isa<CXXMethodDecl>(FD) && !FD->getDescribedFunctionTemplate())
+    banPosingAsLibrary(S, FD);
   // The lock rules are body rules: an __unsafe body is not checked for them.
   if (!isTrusted(S, D->getLocation()) && !isSuppressed(D))
     if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && FD->hasBody()) {
@@ -8596,6 +8742,10 @@ static bool isIndeterminateByDefault(QualType T) {
       return CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
              isIndeterminateByDefault(CTSD->getTemplateArgs()[0].getAsType());
   return false;
+}
+
+void clang::SafeCXXCheckLibraryPose(Sema &S, const CXXRecordDecl *RD) {
+  banPosingAsLibrary(S, RD);
 }
 
 void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
