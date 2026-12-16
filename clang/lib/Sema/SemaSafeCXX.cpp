@@ -5990,6 +5990,61 @@ class NullChecker {
                               : std::variant<bool, unsigned>(true);
     return true; // a call's result, or anything else: may hold an error
   }
+  // Whether an expression of std::optional type may be empty. Like
+  // std::expected, an optional is how a function says it may have nothing to
+  // give, so one that comes back from a call is empty until checked
+  // (std::make_optional and a moved or copied local excepted). Parameters and
+  // members stay trusted, as for smart pointers.
+  std::variant<bool, unsigned> classifyOptional(const Expr *E,
+                                                const llvm::BitVector &St) {
+    for (;;) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(E))
+        E = M->getSubExpr();
+      else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(E))
+        E = B->getSubExpr();
+      else if (const auto *F = dyn_cast<CXXFunctionalCastExpr>(E))
+        E = F->getSubExpr();
+      else
+        break;
+    }
+    if (const auto *CE = dyn_cast<CXXConstructExpr>(E)) {
+      if (CE->getNumArgs() == 0)
+        return true;
+      const Expr *A = CE->getArg(0);
+      if (stdRecordName(A->getType()) == "optional")
+        return classifyOptional(A, St);
+      return stdRecordName(A->getType()) == "nullopt_t";
+    }
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      if (auto I = var(DRE))
+        return *I < St.size() ? std::variant<bool, unsigned>(*I)
+                              : std::variant<bool, unsigned>(true);
+      return false;
+    }
+    if (const auto *CE = dyn_cast<CallExpr>(E)) {
+      const FunctionDecl *FD = CE->getDirectCallee();
+      if (FD && isInStd(FD) && FD->getIdentifier() && !isa<CXXMethodDecl>(FD)) {
+        StringRef N = FD->getName();
+        if (N == "make_optional")
+          return false;
+        // A moved-from optional still holds a (moved-from) value.
+        if ((N == "move" || N == "forward") && CE->getNumArgs() == 1)
+          return classifyOptional(CE->getArg(0), St);
+      }
+      return true;
+    }
+    if (const auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
+      auto MayBeEmpty = [&](const Expr *Arm) {
+        auto V = classifyOptional(Arm, St);
+        if (const bool *B = std::get_if<bool>(&V))
+          return *B;
+        return bool(St[std::get<unsigned>(V)]);
+      };
+      return MayBeEmpty(CO->getTrueExpr()) || MayBeEmpty(CO->getFalseExpr());
+    }
+    return false;
+  }
   std::optional<unsigned> var(const Expr *E) {
     const auto *DRE =
         dyn_cast_or_null<DeclRefExpr>(E ? E->IgnoreParenImpCasts() : nullptr);
@@ -6012,6 +6067,9 @@ class NullChecker {
       return classifyExpected(E, St);
     if (isUnexpectedType(E->getType()))
       return true;
+    if (stdRecordName(E->getType()) == "optional" &&
+        !E->getType()->isReferenceType())
+      return classifyOptional(E, St);
     E = E->IgnoreImplicit();
     // w.lock() is empty once the object is gone.
     if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E);
@@ -6552,6 +6610,32 @@ static bool isNonnullSmartValue(
   // stops reads of a moved-from local, and nothing else can be moved from).
   // A non-null reference parameter holds an object until the function ends.
   return nonnullPlace(E) != nullptr;
+}
+
+// Whether the smart pointer lvalue E lives inside something that still
+// reaches it after a move: what a call returns by reference (v[i], v.at(i),
+// v.front(), *it, std::get<0>(t), an accessor) or a member of a std class
+// (p.first). Moving out would leave an empty owner there for another index or
+// accessor to find; use after move only stops the moved expression's own
+// variable. std::move, std::forward and std::as_const return their argument.
+static bool isElementPlace(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (const auto *CE = dyn_cast<CallExpr>(E)) {
+    if (!CE->isGLValue())
+      return false;
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (FD && isInStd(FD) && FD->getIdentifier() && CE->getNumArgs() == 1 &&
+        !isa<CXXMethodDecl>(FD) &&
+        (FD->getName() == "move" || FD->getName() == "forward" ||
+         FD->getName() == "as_const"))
+      return isElementPlace(CE->getArg(0));
+    // A function that says its result may be empty: callers must check it.
+    return !(FD && isDeclaredNullable(FD->getReturnType()));
+  }
+  if (const auto *ME = dyn_cast<MemberExpr>(E))
+    if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl()))
+      return !stdRecordName(dyn_cast<CXXRecordDecl>(F->getParent())).empty();
+  return false;
 }
 
 class SmartMemberChecker {
@@ -7319,6 +7403,18 @@ class SmartMemberChecker {
         if (F) {
           error(CE->getExprLoc(), "moving out of " + memberName(X), MoveFix);
           MoveValue[CE] = true;
+        } else if (isElementPlace(X)) {
+          std::string Text =
+              Lexer::getSourceText(
+                  CharSourceRange::getTokenRange(X->getSourceRange()),
+                  S.getSourceManager(), S.getLangOpts())
+                  .str();
+          error(CE->getExprLoc(), "moving out of element '" + Text + "'",
+                "it would be empty while its container can still reach it; "
+                "use std::exchange(" +
+                    Text + ", " + smartMaker(T) +
+                    "(...)) to take it and put a new value in, or hold "
+                    "std::optional elements and check them before use");
         }
         return;
       }
