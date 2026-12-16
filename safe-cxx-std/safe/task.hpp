@@ -65,14 +65,16 @@ public:
   final_awaiter final_suspend() const noexcept { return {}; }
   void unhandled_exception() noexcept { exception_ = std::current_exception(); }
 
-  // A task's body may await only another task.
-  template <class U> auto await_transform(task<U> &t) noexcept {
+  // A task's body may await only another task. static: the awaiter is made
+  // from the awaited task alone, and a member would look to the borrow
+  // checker as if it borrowed the promise.
+  template <class U> static auto await_transform(task<U> &t) noexcept {
     return t.awaiter_();
   }
-  template <class U> auto await_transform(task<U> &&t) noexcept {
+  template <class U> static auto await_transform(task<U> &&t) noexcept {
     return t.awaiter_();
   }
-  template <class U> void await_transform(U &&) = delete;
+  template <class U> static void await_transform(U &&) = delete;
 
   std::coroutine_handle<> continuation_ = std::noop_coroutine();
   std::exception_ptr exception_;
@@ -80,9 +82,9 @@ public:
 
 template <class T> class promise_value : public promise_base {
 public:
-  template <class U> void return_value(U &&v) {
-    value_.emplace(std::forward<U>(v));
-  }
+  // By value: a reference parameter of a non-const member would look to the
+  // borrow checker as if the promise kept what co_return was given.
+  void return_value(T v) { value_.emplace(std::move(v)); }
   T take() {
     if (!value_)
       std::abort();
