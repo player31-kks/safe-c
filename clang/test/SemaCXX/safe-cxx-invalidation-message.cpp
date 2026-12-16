@@ -1,13 +1,20 @@
 // Under Safe C++ the invalidation error names the borrow that dangles, says
 // what the call may do, and gives the fix.
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -verify %s
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -isystem %t/sys -verify %t/use.cpp
 
+//--- sys/std
+#pragma clang system_header
+#define _LIBCPP_VERSION 210000
 namespace std {
 template <class T> struct vector {
   T &operator[](unsigned long i);
   void push_back(const T &x);
 };
 } // namespace std
+
+//--- use.cpp
+#include <std>
 
 int f() {
   std::vector<int> v;

@@ -805,19 +805,46 @@ getTrackingInfoForCallArg(const Expr *Call, const Expr *Source) {
   return std::nullopt;
 }
 
-bool isInStlNamespace(const Decl *D) {
+// Whether D is the library's: declared in a system header. Outside Safe C++
+// the namespace alone decides, as upstream. In Safe C++ checked code may not
+// declare in std or a reserved-name namespace (banPosingAsLibrary refuses
+// it), and this keeps a declaration that slipped past that, or an explicit
+// specialization written in checked code, from being trusted as the library.
+// An implicit instantiation or its members carry the template's location.
+static bool isDeclaredByLibrary(const Decl *D) {
+  const ASTContext &Ctx = D->getASTContext();
+  if (!Ctx.getLangOpts().SafeCXX)
+    return true;
+  SourceLocation Loc = D->getLocation();
+  // Declarations Sema makes itself (std::align_val_t, std::bad_alloc).
+  if (Loc.isInvalid())
+    return true;
+  const SourceManager &SM = Ctx.getSourceManager();
+  return SM.isInSystemHeader(SM.getExpansionLoc(Loc));
+}
+
+// The one test of library namespaces: std, and with ReservedToo the
+// reserved-name namespaces (__gnu_cxx, _V2) some libraries put std's
+// iterators in.
+static bool isInLibraryNamespace(const Decl *D, bool ReservedToo) {
   for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent()) {
     if (DC->isStdNamespace())
-      return true;
+      return isDeclaredByLibrary(D);
+    if (!ReservedToo)
+      continue;
     if (const auto *ND = dyn_cast<NamespaceDecl>(DC))
       if (const IdentifierInfo *II = ND->getIdentifier()) {
         StringRef Name = II->getName();
         if (Name.size() >= 2 && Name.front() == '_' &&
             (Name[1] == '_' || isUppercase(Name[1])))
-          return true;
+          return isDeclaredByLibrary(D);
       }
   }
   return false;
+}
+
+bool isInStlNamespace(const Decl *D) {
+  return isInLibraryNamespace(D, /*ReservedToo=*/true);
 }
 
 bool isPointerLikeType(QualType QT) {
@@ -1634,10 +1661,12 @@ const Expr *ignoreParensAndImpCasts(const Expr *E) {
 }
 
 bool isInStd(const Decl *D) {
-  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
-    if (DC->isStdNamespace())
-      return true;
-  return false;
+  return isInLibraryNamespace(D, /*ReservedToo=*/false);
+}
+
+StringRef getSafeCXXStdRecordName(const CXXRecordDecl *RD) {
+  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName()
+                                                  : StringRef();
 }
 
 StringRef getLibraryCallName(const FunctionDecl *FD) {
@@ -2070,8 +2099,7 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 }
 
 static StringRef stdRecordName(QualType T) {
-  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
-  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+  return getSafeCXXStdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
 static bool

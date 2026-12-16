@@ -442,6 +442,10 @@ const Expr *ignoreParensAndImpCasts(const Expr *E);
 /// Decl::isInStdNamespace, which looks only at the enclosing namespace.
 bool isInStd(const Decl *D);
 
+/// Safe C++: the name of a std class (the "which std entity is this"
+/// question), after isInStd; empty for any other class.
+StringRef getSafeCXXStdRecordName(const CXXRecordDecl *RD);
+
 /// The name a library function is called by: its own name, or for the call
 /// operator of a std::ranges algorithm or customization point object, the
 /// name of that object (std::ranges::sort).

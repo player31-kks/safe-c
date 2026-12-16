@@ -446,7 +446,7 @@ static bool isSafeStdClass(const CXXRecordDecl *RD, StringRef Name) {
 }
 
 static StringRef stdRecordName(const CXXRecordDecl *RD) {
-  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+  return lifetimes::getSafeCXXStdRecordName(RD);
 }
 static StringRef stdRecordName(QualType T) {
   return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
