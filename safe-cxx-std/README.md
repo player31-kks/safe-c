@@ -1,7 +1,7 @@
 # safe-cxx-std
 
 Pointer-free wrappers for the POSIX calls checked code needs (`safe::unique_fd`, `safe::send`/`recv`,
-`safe::address`, `safe::resolve`, `safe::parse<T>`, `safe::guarded<T>`, `safe::synchronized<T>`, `safe::join`), in namespace `safe`.
+`safe::address`, `safe::resolve`, `safe::parse<T>`, `safe::guarded<T>`, `safe::synchronized<T>`, `safe::join`, `safe::generator<T>`), in namespace `safe`.
 Plain C++17: any compiler builds them; under `safec++` they are also checked at every call site.
 
 ## Getting the headers
