@@ -162,7 +162,10 @@ through it (`views[i][j]`, as `⟨.held r, os⟩`) gives a borrow with all of th
 `outFlow outs ins`: the out-parameter part of a call. Each borrow in `outs` is what an argument the callee
 may change holds (a non-const reference or pointer, a span of views, the object of a non-const method);
 after the call it holds its own loans and those of every borrow in `ins` (the call's other arguments), as
-the callee may store any of them there. In the run below it may point to any of those places. -/
+the callee may store any of them there. In the run below it may point to any of those places.
+`suspend`: a `co_await`. Other code runs (the awaited task, or whatever resumes the frame) with no access
+to anything the frame borrows: exclusivity means nothing outside the frame holds mutable access to it. The
+checker does nothing at it: it neither ends a loan nor keeps one alive. -/
 inductive Ins
   | bor (r : Nat) (e : Ex)
   | modify (e : Ex)
@@ -170,6 +173,7 @@ inductive Ins
   | use (r : Nat)
   | multi (r : Nat) (es : List (Nat × ElemKind))
   | outFlow (outs ins : List Nat)
+  | suspend
   deriving Repr
 
 def Ins.ex? : Ins → Option Ex
@@ -234,6 +238,7 @@ def stepA (cap : Nat) (fl : Loan → Loan → Bool) (mo : List (ElemKind × List
       some { st with bor := upd st.bor r (es.flatMap fun e => st.bor e.1) } else none
   | .outFlow outs ins =>
     some { st with bor := fun r => if outs.contains r then st.bor r ++ ins.flatMap st.bor else st.bor r }
+  | .suspend => some st
 
 def runA (cap : Nat) (fl : Loan → Loan → Bool) (mo : List (ElemKind × List Loan) → Bool) :
     St → List Ins → Bool
@@ -321,6 +326,9 @@ structure Write (b : Base) (p : List CEl) (h h' : Heap) : Prop where
   frame : ∀ b' q, ¬ (b' = b ∧ p <+: q) → h'.addr b' q = h.addr b' q ∧ h'.val b' q = h.val b' q
   inline : ∀ q, ¬ UnderBuf p q → h'.addr b q = h.addr b q
 
+/-- A write moves nothing. -/
+def NoMove (h h' : Heap) : Prop := ∀ b q, h'.addr b q = h.addr b q
+
 /-! ## Concrete runs -/
 
 /-- `own`: one element step. `call`: anything inside (`d`). `thru`: a sibling element. `pass k`: element `k`. -/
@@ -364,6 +372,7 @@ inductive StepW (W : Base → List CEl → Heap → Heap → Prop) : CSt → Ins
   | multi {s r es} : StepW W s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
   | outFlow {s outs ins} : StepW W s (.outFlow outs ins)
       { s with bor := fun r => if outs.contains r then s.bor r ++ ins.flatMap s.bor else s.bor r }
+  | suspend {s h'} : NoMove s.h h' → StepW W s .suspend { s with h := h' }
 
 /-- Some run reaches a use of a dangling borrow: `use r`, or going through `r` in an expression. -/
 inductive BadW (W : Base → List CEl → Heap → Heap → Prop) : CSt → List Ins → Prop
@@ -388,9 +397,6 @@ which the overlap rule allows for elements that own nothing). -/
 
 def Heap.view (σ : Base → List CEl → Base × List CEl) (h : Heap) : Heap :=
   ⟨fun b c => h.addr (σ b c).1 (σ b c).2, fun _ _ => 0⟩
-
-/-- A write moves nothing. -/
-def NoMove (h h' : Heap) : Prop := ∀ b q, h'.addr b q = h.addr b q
 
 /-- A `modify` the function makes at its place `(b, p)`, at run time: a write at `σ b p`. Through element
 `k` of the value (`pb.elem k ...`) it happens only if that element can write (the compiler's const check),

@@ -88,6 +88,16 @@ theorem outparam_live : check cap [bor 0 (pl v [.own]), bor 1 (pl x), outFlow [0
 theorem outparam_none : check cap [bor 0 (pl v [.own]), bor 1 (pl x), outFlow [0] [], endScope x, use 0] = true := by
   decide +kernel
 
+/-! ## co_await -/
+
+/-- `const int& r = v[0]; co_await t; r;`: a borrow of a frame place stays valid across a suspension. -/
+theorem await_keeps : check cap [bor 0 (pl v [.own]), suspend, use 0] = true := by decide +kernel
+/-- The suspension drops no fact: `r = v[0]; co_await t; v.push_back(1); r;` is still rejected. -/
+theorem await_then_push : check cap [bor 0 (pl v [.own]), suspend, modify (pl v), use 0] = false := by
+  decide +kernel
+/-- Nor does it end a scope that ended before it: `{ int x; r = &x; } co_await t; r;` is rejected. -/
+theorem await_after_scope : check cap [bor 0 (pl x), endScope x, suspend, use 0] = false := by decide +kernel
+
 /-! ## Bad runs -/
 
 def h0 : Heap := ⟨fun _ _ => 0, fun _ _ => 0⟩

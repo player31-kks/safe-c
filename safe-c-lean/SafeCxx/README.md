@@ -337,7 +337,8 @@ compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_bac
 - View classes (user-written view types, view fields, lifetimebound annotations and their checks).
 - `__unsafe` blocks and signatures.
 - Lambdas and captures beyond a lambda passed straight to an algorithm (a named lambda appears only as the
-  view examples in `Holes.lean`), coroutines, and borrows stored in objects or globals.
+  view examples in `Holes.lean`), coroutines beyond `co_await` (a `suspend` step: other code runs that
+  writes only storage of its own, so every loan stays as it was), and borrows stored in objects or globals.
 - Templates: the model is of one instantiated function.
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
   in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
