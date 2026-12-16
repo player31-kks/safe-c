@@ -3490,6 +3490,17 @@ public:
       checkBorrowTemporary(E);
     return true;
   }
+  // A temporary is held to the same library type rules as a variable
+  // (std::function<std::string_view(...)>(f)(s) is as unchecked as a named
+  // one). One that a reference variable extends was checked with it; a bare
+  // name is refused where it is spelled.
+  bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *E) {
+    if (E->getExtendingDecl())
+      return true;
+    if (DisallowedStd Bad = disallowedStdType(E->getType()); Bad && !Bad.IsName)
+      banStdType(S, E->getBeginLoc(), Bad);
+    return true;
+  }
   // std::max({a, b}): what a function returns from the list is not tied to
   // the elements.
   bool VisitCXXStdInitializerListExpr(CXXStdInitializerListExpr *E) {

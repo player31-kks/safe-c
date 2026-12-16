@@ -249,14 +249,20 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
     return llvm::any_of(*Contract, [](const LifetimeBinding &B) {
       return B.Kind == LifetimeBinding::This;
     });
-  // A library function object (std::ranges::next, std::ranges::find) holds
-  // nothing: its result comes from the arguments, not from the object.
+  // A library class's operator() borrows the object too, as any member's
+  // result does: std::function, a std::bind result and the like own what they
+  // hold (captures, bound arguments), so the result may point into them.
+  // Only a library class with no state at all (an algorithm object such as
+  // std::ranges::next, std::identity) has nothing for its result to point
+  // into; a container rule that asks where an iterator came from would
+  // otherwise see the algorithm object too.
   // Nor does a lambda with no captures, so neither its call operator's
   // result nor its conversion to a function pointer can point into it.
   if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
       MD && MD->isInstance() && safeCXXElidedLifetimeBound(FD) &&
       !(MD->getOverloadedOperator() == OO_Call &&
-        isInStlNamespace(MD->getParent())) &&
+        isInStlNamespace(MD->getParent()) &&
+        MD->getParent()->hasDefinition() && MD->getParent()->isEmpty()) &&
       !(MD->getParent()->isLambda() && MD->getParent()->capture_size() == 0))
     return true;
   return isNormalAssignmentOperator(FD);
