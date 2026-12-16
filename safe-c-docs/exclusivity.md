@@ -20,38 +20,23 @@ How do we fix this?
 
 ### Exclusivity
 
-Exclusivity is one way to rule this class of bugs out in the language itself: while a mutable reference to some memory exists, nothing else may use that memory; it is *exclusively* owned by the mutable reference. If nothing else can reach it, nothing else can free it, and it's safe to read and write.
+Exclusivity is one way to rule this class of bugs out in the language itself: while a mutable reference to some memory exists, nothing else may read or write to that memory; it is *exclusively* owned by the mutable reference. If nothing else can reach it, nothing else can free it, and it's safe to read and write.
 
-Rust enforces exclusivity through its type system. `&mut T` is a reference type that is exclusive by definition, and the compiler refuses any use of the memory that overlaps it. Swift enforces it too, at `inout` accesses.
+Rust enforces exclusivity through its type system. `&mut T` is a reference type that is exclusive by definition, and the compiler refuses any use of the memory that overlaps it. Swift enforces it too, using `inout`.
 
 Safe C++ doesn't add any changes to the language though. Therefore it can't enforce exclusivity through the type system. So how does it do it?
 
-It uses *dataflow analysis*, a common technique in compilers to draw data-driven conclusions based on control flow of the code. Many compiler warnings, like uninitialized variable warnings, come from dataflow analysis.
+It uses a combination of rules, along with *dataflow analysis*, a common technique in compilers to draw data-driven conclusions about facts of the code. Many compiler warnings, like uninitialized variable warnings, come from dataflow analysis.
 
-It works in three parts:
+It has three parts used together to guarantee memory safety:
 
-- Invalidation within a function (rule 1). A borrow ends at any call that may free or move what it points into, like
-  `push_back`, `clear` or `reset`, and using it after that is an error.
-- Exclusivity only at function calls (rule 3). Invalidation only sees what happens inside one function. In
-  `f(vec[0], vec)`, the `push_back` that frees `x` happens inside `f`, which assumes its parameters are separate.
-  So the caller is refused for passing two arguments that overlap when one of them can write.
-- No hidden borrows (rules 2, 4 and 5). A borrow returned from a call is tied to its arguments, a borrow can't be
-  stored where the analysis can't see it (a global, a plain field), and functions the standard library calls back
-  into follow one contract. So every borrow is one the analysis tracks.
+- 1. **Invalidation within a function.** Any call that may free or move memory, like `push_back`, `clear` or `reset`, will invalidate any borrows and raise an error.
+- 2. **Exclusivity at function calls and inside values.** Any function call that passes two arguments that have overlapping, writable memory is an error, and so is building a value, such as a vector of spans, that holds two such views.
+- 3. **No hidden borrows.** All borrows must be explicit and visible to the borrow checker. For example `std::string_view first_word(const std::string &s)` is fine because the returned borrow is tied to `s` and the caller tracks it, but `struct Cache { std::string_view last; };` is not since there is a hidden borrow that cannot be tracked.
 
-The core rules are modeled in Lean, with a proof by induction over calls that together they never let a program use freed or moved memory. The rest are checked by generated tests. [Why the rules add up](#why-the-rules-add-up) says exactly which is which.
-
-Each rule is shown next to an equivalent Rust program, with both compilers' real output, and links to
+Below, each rule is shown next to an equivalent Rust program, with both compilers' real output, and links to
 the full program in the [Rust Playground](https://play.rust-lang.org) and in the
 [Safe C++ playground](https://safe-c-project.github.io/playground/), so you can see both errors and edit the code.
-
-| Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
-|---|---|---|---|
-| 1. A borrow ends when its source may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | |
-| 2. A returned borrow is tied to its arguments | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked `[[clang::lifetimebound]]` |
-| 3. Arguments can't overlap a mutable one | same answers for every case in the table | | |
-| 4. No other way into your object | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs a view class with a constructor and a method |
-| 5. Functions the library calls back into | a callback can't write through what it's handed | | |
 
 ## 1. A borrow ends when its source may be freed or moved
 
@@ -125,8 +110,7 @@ std::string_view pick(const std::string &a,
                       const std::string &b) {
   return a;
 }
-std::string_view dangles(const std::string &kept
-                         [[clang::lifetimebound]]) {
+std::string_view dangles(const std::string &kept) {
   std::string tmp = "tmp";
   return pick(tmp, kept);
 }
@@ -148,7 +132,7 @@ can refuse valid code but never accepts a dangling one. `[[clang::lifetimebound]
 Why that's enough: after the call, the caller tracks the result as a borrow of those arguments, so rule 1 applies to
 it in the caller as if it had been written there.
 
-## 3. At a call, arguments can't overlap a mutable one
+## 3. At a call, arguments can't alias when one of them can write
 
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
@@ -180,8 +164,8 @@ f(vec[0], vec);
 Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20f(x%3A%20%26mut%20i32%2C%20vec%3A%20%26mut%20Vec%3Ci32%3E)%20%7B%0A%20%20%20%20vec.push(*x)%3B%0A%20%20%20%20*x%20%3D%201%3B%0A%7D%0A%0Afn%20main()%20%7B%0A%20%20%20%20let%20mut%20vec%20%3D%20vec!%5B1%5D%3B%0A%20%20%20%20f(%26mut%20vec%5B0%5D%2C%20%26mut%20vec)%3B%20%2F%2F%20error%3A%20vec%5B0%5D%20overlaps%20vec%0A%7D%0A) · [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Zc3LCoMwEIXh_TzFgYJEkFq33l6klKJxgqGaSIzBIr57Ed11OfPD-W7ayGHpGGVg6a2riYLVHZTQxiNaE8y-y_Mzltr4GlFgGWMjILC8T8vcv9tGfsQaF0CaYmy-GG1g-J7RLkqxw4rJauNnaOMtASsqZAXtRAczNtqIc_JPCyxRYcv2ggAlAsvn45Uc74tj56zLcQbYwG5opvm4CXDsF2eueHg_)
 
 Each function is checked on its own, so inside `f` the compiler assumes `x` and `vec` are separate and lets `f` grow
-`vec` while using `x`. Every caller is then checked to keep that promise. This is the one place Safe C++ enforces
-exclusivity, and it gives the same answers as Rust at a call:
+`vec` while using `x`. Every caller is then checked to keep that promise. Calls, and values that hold several
+borrows (below), are the only places Safe C++ enforces exclusivity, and at a call it gives the same answers as Rust:
 
 | Code | Safe C++ | Rust |
 |---|---|---|
@@ -193,10 +177,34 @@ exclusivity, and it gives the same answers as Rust at a call:
 | `g(v[0], v[1])`: two elements of one array | error | error |
 | `int &r = v[0]; v[1] = 7; r = 5;`: not a call | ok | error |
 
-The array rows give the same answers for `std::vector`. A container of views counts as everything its elements
-borrow, and a value can't hold two views where one can write into what the other covers (a `std::vector` holding
-`std::span<Node>` over `r` and over `r[0].children`). Read-only views (`std::span<const T>`, `std::string_view`) may
-overlap.
+The array rows give the same answers for `std::vector`.
+
+### Inside values
+
+One argument can carry several borrows: a container of views is passed as one value. So the same check runs when
+such a value is built. Each new view is compared with the ones already in it, and two may not overlap when one can
+write into memory that can be freed:
+
+```cpp
+struct Node { std::vector<Node> children; int value = 42; };
+
+std::vector<Node> roots(1);
+roots[0].children.resize(1);
+std::vector<std::span<Node>> views;
+views.push_back(std::span<Node>(roots));
+views.push_back(std::span<Node>(roots[0].children));
+// A function given views could grow views[0][0].children, which frees the
+// buffer views[1] points into, and then read views[1][0]: a use after free.
+// error: a view that overlaps one already in the container is not allowed in Safe C++;
+// a function given the container may write through one view while it reads another
+```
+
+The error is at the second `push_back`, where the overlap is created. A function that takes the container is checked
+on its own, assuming the views it is given do not overlap where one can write, and every place that builds such a value keeps
+that promise, the same way every caller keeps it for separate arguments. Views that cannot cause a free may overlap:
+`std::span<int>` (nothing below an `int` can be freed), and read-only views such as `std::span<const Node>` and
+`std::string_view`. The Lean model covers this case (values holding several borrows), and the generated nested-borrow
+tests compare the compiler with the model on views of views at depth 2 and 3.
 
 Why that's enough: inside a callee, rules 1 and 2 are only sound if its parameters don't secretly share memory. Rule
 3 is what makes that true, at the one place two paths to the same memory can meet.
@@ -289,6 +297,64 @@ a lambda or function passed to an algorithm, and operators like `<`, `==` and `=
 - a `mutable` one keeps no view or iterator from one call to the next.
 
 With `std::span<const int>` parameters, `cmp` compiles.
+
+## Summary
+
+Each rule covers the gap the one before it leaves: within a function, across returns, across calls, outside the
+arguments, and calls from the library.
+
+| Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
+|---|---|---|---|
+| 1. A borrow ends when its source may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | |
+| 2. A returned borrow is tied to its arguments | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked `[[clang::lifetimebound]]` |
+| 3. At a call, arguments can't alias when one can write | same answers for every case in the table | | |
+| 4. No other way into your object | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs a view class with a constructor and a method |
+| 5. Functions the library calls back into | a callback can't write through what it's handed | | |
+
+## Irregular library APIs
+
+The standard library does not follow one convention. Some iterator pairs must come from the same container, a returned
+reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. A checker
+that assumes one convention needs annotations wherever an API breaks it. Safe C++ handles each kind without
+annotations in your code:
+
+| Code | Safe C++ | How |
+|---|---|---|
+| `std::find(a.begin(), b.end(), x)` | refused | the ends of a range must come from one container, checked at the call |
+| `std::all_of(a.begin(), a.end(), p)` | accepted | |
+| `int &r = m.at(std::string("k"));` | accepted | the result is tied to `m` only, worked out from the body |
+| `const int &r = std::max(a, 2);` | refused | the result may point into the temporary `2` |
+| `m.insert(n.begin(), {1, 2})` | refused | the hint must come from `m` |
+| `auto it = m.find(k);` | refused | map iterators are not bounds checked; use `at()`, `contains()` or a range-for loop |
+| `f(vec[0], vec[1])` with `const int &` parameters | accepted | the mutable `operator[]` is chosen, but it frees nothing, and both parameters are `const` |
+
+Which standard library calls may free or move memory is known to the compiler, the way Rust's standard library says
+it with `&mut self`. Facts about other library types, such as which ones are views or may cross threads, live in an
+[API notes](https://clang.llvm.org/docs/APINotes.html) file next to the library's headers, written once for the library.
+Code that calls it is not annotated. A declaration whose body the compiler cannot see is assumed to return a borrow of
+every argument, unless it is marked `[[clang::lifetimebound]]`.
+
+## What this relies on
+
+These rules hold because Safe C++ is a subset of C++. Each construct it refuses is either a way for a borrow to hide
+from the analysis or a way to break a promise the rules depend on:
+
+- **References or pointers stored in fields.** The analysis follows borrows held in variables. One stored inside an
+  object could outlive what it points into without any variable showing it. Use a view class, which is itself tracked
+  as a borrow.
+- **Mutable globals.** Any function can reach a global without it being passed in, so a call could free what the caller
+  borrowed from it, and rule 3 would never see the overlap. Atomics and synchronized globals are allowed.
+- **`const_cast` and `mutable`.** Rule 3 lets two `const` arguments overlap, and a `const` method call never ends a
+  borrow. Both depend on `const` really meaning nothing is written.
+- **Unions, `reinterpret_cast` and C casts.** They let the same bytes be read as another type, for example an integer
+  as a pointer, which no borrow tracking can follow. This is also why C++'s strict aliasing rule, about reading an
+  object through a pointer of another type, never comes up.
+- **Hand-written copy and move assignment.** The standard library may assign an object to itself, and a hand-written
+  operator that frees before it copies then reads freed memory. `= default` is always correct.
+
+Each function is checked on its own, using what is known about the functions it calls, the same way Rust checks against
+signatures. Bounds checks come from hardened libc++, and data races are ruled out by the
+[thread rules](safe-cxx-rules.md#threads). The full list is in [Safe C++ rules](safe-cxx-rules.md).
 
 ## Why the rules add up
 
