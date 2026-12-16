@@ -45,4 +45,13 @@ The oracle is `check` from `Defs.lean`, transcribed in `nested.ts` (`ov`, `hit`,
 
 A false accept is rebuilt under ASan and printed as HOLE (ASan fires) or looser than the model. False refusals are printed by shape and first error and do not fail the gate. `--check` fails on any false accept, on an ASan error in an accepted shape the model leaves out, and if fewer than 1,000 modeled programs are generated.
 
+Four more dimensions wrap the same shapes in other places a borrow can hide; each is printed as its own block (`nested-template`, `nested-returned`, `nested-loop`, `nested-ranges`):
+
+- **template**: the function made generic over the target type (a function template, an `auto` parameter, a generic lambda, a member of a class template), instantiated with `Node` or `int`, and one template instantiated with `int` and then `Node` in the same file. The expected verdict is the base shape's (for the last, refused if either type's is). The block also counts programs whose compiler verdict differs from the same program without the template. `--nested-sample N` keeps one template program in N, picked by a hash of its id (default 3; 1 runs all).
+- **returned**: a helper builds the container of views (`vector`, `array`, `optional`), or a `std::pair`, `std::tuple` or two-view class, from the data it is given and returns it by value; the caller writes and uses. The helper is transparent to the model, so the verdict is the inline program's.
+- **loop**: a view kept in a variable declared before a `for`, `while` or range-for loop, taken in one iteration and used in the next with the write between; and views pushed into a vector across iterations. The model is straight-line, so the loop is unrolled twice.
+- **ranges**: a borrow taken through `ranges::subrange`, `views::join`, `views::zip`, `views::transform` with a capturing lambda, or `views::chunk` (missing from some libc++ versions: plain C++ rejects it and it counts as invalid). Not modeled: each one the compiler accepts is run under ASan.
+
+In these dimensions a false accept fails `--check` when ASan confirms it; any ASan error in an accepted program fails it, and so does a dimension that generates fewer programs than its floor (`NESTED_FLOORS` in `gen.ts`).
+
 `bun gen.ts` prints MATCH / FALSE-ACCEPT / FALSE-REFUSE per family and rebuilds every false accept as plain C++ with callee bodies (`-DBODY`) under ASan. `--check` exits non-zero on any false accept, LIB-ACCEPT or libmembers FALSE-REFUSE; `--family NAME` runs one family; `--filter REGEX` runs matching ids; `--list` prints ids with expected verdicts. `CXX` and `ASAN_CXX` choose the compilers.
