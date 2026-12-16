@@ -1999,8 +1999,11 @@ static bool resultHoldsType(QualType R, QualType It, unsigned Depth = 0) {
     return true;
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       R->getAsCXXRecordDecl());
-  if (!CTSD || !isInStd(CTSD) || Depth > 4)
+  if (!CTSD || !isInStd(CTSD))
     return false;
+  // Too deep to follow: assume it holds one.
+  if (Depth > 16)
+    return true;
   for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
     if (A.getKind() == TemplateArgument::Type &&
         resultHoldsType(A.getAsType(), It, Depth + 1))

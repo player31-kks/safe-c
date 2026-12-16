@@ -1354,6 +1354,11 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         Kind = isSafeCXXReadOnlyView(T) || !mayWriteThroughViews(FD)
                    ? K::Shared
                    : K::Mutable;
+      } else if (T->isDependentType() || containsSafeCXXBorrow(T)) {
+        // A value of no shape above that still holds a borrow: the callee
+        // may write through anything it borrows, so compare it as a mutable
+        // argument rather than not at all.
+        Kind = K::Mutable;
       } else {
         continue;
       }
@@ -3312,10 +3317,13 @@ void FactsGenerator::handleAllocatingCall(const Expr *Call,
 
 // Whether a view of type E may be built from a scalar: a view class with a
 // reference or pointer field (const int &r) may borrow one; a std view may
-// not.
+// not. Past the depth bound it may: a bound that answered no let a view
+// class nested seven deep keep emplace_back's temporary.
 static bool viewMayBorrowScalar(QualType E, unsigned Depth = 0) {
+  if (Depth > 16)
+    return true;
   const auto *RD = E->getAsCXXRecordDecl();
-  if (!RD || !RD->hasDefinition() || isInStlNamespace(RD) || Depth > 4)
+  if (!RD || !RD->hasDefinition() || isInStlNamespace(RD))
     return false;
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
@@ -3334,12 +3342,14 @@ static bool viewMayBorrowScalar(QualType E, unsigned Depth = 0) {
 // const or rvalue reference of another type. The library then converts Src
 // to a temporary inside its own call (emplace_back(short) for
 // E(const int &)), and the element keeps the address of that temporary,
-// which dies when the call returns.
+// which dies when the call returns. Past the depth bound it may.
 static bool ctorBindsConvertedTemporary(QualType E, QualType Src, unsigned K,
                                         unsigned N, unsigned Depth = 0) {
+  if (Depth > 16)
+    return true;
   const auto *RD = E->getAsCXXRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || Depth > 4)
+  if (!RD)
     return false;
   auto Converts = [&](QualType R) {
     if (!R->isReferenceType() || R->isDependentType() ||

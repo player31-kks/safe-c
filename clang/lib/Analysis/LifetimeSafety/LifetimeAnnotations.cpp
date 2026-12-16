@@ -409,7 +409,9 @@ static bool isWritableOwningView(QualType V, unsigned Depth) {
     // optional<span<Node>>, array<span<Node>, 2>: what they hold.
     if (QualType In = getSafeCXXContainedView(V); !In.isNull())
       return isWritableOwningView(In, Depth + 1);
-    return false;
+    // Any other library type that holds a borrow (a pair or tuple of spans)
+    // writes through it unless it is known to only read.
+    return containsSafeCXXBorrow(V) && !isSafeCXXReadOnlyView(V);
   }
   if (isSafeCXXTrustedClass(RD))
     return false;
@@ -446,9 +448,12 @@ QualType getSafeCXXIteratorView(QualType T, unsigned Depth) {
   T = T.getCanonicalType();
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       T->getAsCXXRecordDecl());
-  if (Depth > 4 || !CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+  if (!CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
       !isLibraryIteratorType(T))
     return {};
+  // No depth bound: the walk follows template arguments, which a type has
+  // finitely many of, and a bound that answered "views nothing" dropped the
+  // elements' borrows of a deeply wrapped iterator.
   // vector<Token>::iterator is __wrap_iter<Token *>, a deque's names Token
   // and Token *, a reverse_iterator or bounded iterator wraps another one.
   for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
@@ -1719,10 +1724,13 @@ bool isLibraryIteratorType(QualType T) {
   return false;
 }
 
-// A class with a member of this name, in itself or a base.
+// A class with a member of this name, in itself or a base. Past the depth
+// bound it is taken to have it: an iterator not seen as one gets no role.
 static bool hasMemberNamed(const CXXRecordDecl *RD, DeclarationName N,
                            unsigned Depth = 0) {
-  if (!RD || !RD->hasDefinition() || Depth > 4)
+  if (Depth > 16)
+    return true;
+  if (!RD || !RD->hasDefinition())
     return false;
   if (!RD->lookup(N).empty())
     return true;
