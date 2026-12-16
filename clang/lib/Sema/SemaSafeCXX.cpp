@@ -446,7 +446,7 @@ static bool isSafeStdClass(const CXXRecordDecl *RD, StringRef Name) {
 }
 
 static StringRef stdRecordName(const CXXRecordDecl *RD) {
-  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+  return lifetimes::getSafeCXXStdRecordName(RD);
 }
 static StringRef stdRecordName(QualType T) {
   return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
@@ -618,13 +618,39 @@ rangeAccessCallees(Sema &S, const CXXRecordDecl *RD, SourceLocation Loc) {
 // library by their names. Checked code that declares there would be trusted
 // too: a class in namespace __mine, or a std::vector<My> specialization whose
 // begin() and end() return two members'. Refused, except specializations of
-// the templates the standard lets a program customize for its own types.
+// the templates the standard lets a program customize for its own types (and
+// their members).
+static bool isCustomizableStdTemplate(const NamedDecl *TD) {
+  static const llvm::StringSet<> Customizable = {"hash",
+                                                 "formatter",
+                                                 "tuple_size",
+                                                 "tuple_element",
+                                                 "common_type",
+                                                 "basic_common_reference",
+                                                 "is_error_code_enum",
+                                                 "is_error_condition_enum"};
+  return TD && TD->getIdentifier() && Customizable.contains(TD->getName());
+}
+
 static void banPosingAsLibrary(Sema &S, const Decl *D) {
   if (isTrusted(S, D->getLocation()) || isSuppressed(D))
     return;
   for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent()) {
-    if (DC->isStdNamespace())
+    // A member of an allowed specialization is checked with it.
+    if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(DC);
+        Spec && isCustomizableStdTemplate(Spec->getSpecializedTemplate()))
+      return;
+    if (DC->isStdNamespace()) {
+      // Anything else declared in std: an overload of a library function, a
+      // class of our own, or a variable template specialization such as
+      // ranges::enable_borrowed_range<My>. The checker would take each as
+      // the library's; the class specializations are judged below.
+      if (!isa<ClassTemplateSpecializationDecl>(D))
+        ban(S, D->getLocation(), "a declaration in namespace std",
+            "the checker would trust it as the library's own; declare it in "
+            "a namespace of our own");
       break;
+    }
     if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
         NS && NS->getIdentifier() && isReservedName(NS->getName()) &&
         !isInStd(NS)) {
@@ -641,15 +667,7 @@ static void banPosingAsLibrary(Sema &S, const Decl *D) {
       (!isa<ClassTemplatePartialSpecializationDecl>(CTSD) &&
        CTSD->getSpecializationKind() != TSK_ExplicitSpecialization))
     return;
-  static const llvm::StringSet<> Customizable = {"hash",
-                                                 "formatter",
-                                                 "tuple_size",
-                                                 "tuple_element",
-                                                 "common_type",
-                                                 "basic_common_reference",
-                                                 "is_error_code_enum",
-                                                 "is_error_condition_enum"};
-  if (!Customizable.contains(CTSD->getSpecializedTemplate()->getName()))
+  if (!isCustomizableStdTemplate(CTSD->getSpecializedTemplate()))
     ban(S, D->getLocation(), "a specialization of a library class template",
         "it would be trusted as the library's own; write a class of our "
         "own (only hash, formatter, tuple_size and other customization "
@@ -1999,8 +2017,11 @@ static bool resultHoldsType(QualType R, QualType It, unsigned Depth = 0) {
     return true;
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       R->getAsCXXRecordDecl());
-  if (!CTSD || !isInStd(CTSD) || Depth > 4)
+  if (!CTSD || !isInStd(CTSD))
     return false;
+  // Too deep to follow: assume it holds one.
+  if (Depth > 16)
+    return true;
   for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
     if (A.getKind() == TemplateArgument::Type &&
         resultHoldsType(A.getAsType(), It, Depth + 1))
@@ -9056,6 +9077,8 @@ void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
 }
 
 void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
+  if (!VD->isLocalVarDeclOrParm())
+    banPosingAsLibrary(S, VD);
   // A static member of an __unsafe class: only its __unsafe members name it
   // unless it is a plain constant (BanVisitor).
   if (VD->isStaticDataMember() &&

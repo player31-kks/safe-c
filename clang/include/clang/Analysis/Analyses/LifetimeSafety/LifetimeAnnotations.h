@@ -364,6 +364,24 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 // arguments or by being a known borrower.
 bool containsSafeCXXBorrow(QualType T);
 
+// Safe C++: the shape of the borrows a value of type T carries, one answer
+// for every type. Each kind names where the borrows sit, so a caller can
+// switch over it with no default case; Unknown is a type that holds a borrow
+// in none of these shapes (or a dependent one), and a caller must treat it as
+// the worst case: it may borrow anything, and write through all of it.
+enum class SafeCXXBorrowShape {
+  None,          // holds no borrow
+  Reference,     // T&: the referent, then what it holds
+  Closure,       // a lambda: its captures
+  ViewContainer, // a std container, optional or span of views
+                 // (getSafeCXXContainedView): the element's borrows
+  Iterator,      // a library iterator: the elements it walks
+  View,          // a gsl::Pointer (std view or view class): what it views
+  Pointer,       // a raw pointer or nullptr_t: the pointee
+  Unknown,       // holds a borrow in no shape above
+};
+SafeCXXBorrowShape getSafeCXXBorrowShape(QualType T);
+
 // Safe C++: whether a view or iterator of type T only reads what it points
 // at, judged by what it is, not by how it is spelled: const T*, string_view,
 // span<const T>, an iterator whose reference is const, a std container of
@@ -423,6 +441,10 @@ const Expr *ignoreParensAndImpCasts(const Expr *E);
 /// Declared in std or a namespace nested in it (std::ranges, std::__1), unlike
 /// Decl::isInStdNamespace, which looks only at the enclosing namespace.
 bool isInStd(const Decl *D);
+
+/// Safe C++: the name of a std class (the "which std entity is this"
+/// question), after isInStd; empty for any other class.
+StringRef getSafeCXXStdRecordName(const CXXRecordDecl *RD);
 
 /// The name a library function is called by: its own name, or for the call
 /// operator of a std::ranges algorithm or customization point object, the

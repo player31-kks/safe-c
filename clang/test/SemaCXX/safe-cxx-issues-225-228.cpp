@@ -3,10 +3,12 @@
 // through it is still caught (#226). The cmp_* siblings, to_integer and
 // bad_weak_ptr are listed (#228). A C array handed to a library call names
 // neither a libc++ internal nor C strings (#227).
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -isystem %S/Inputs/safe-cxx-smart-ptr -verify %s
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -isystem %S/Inputs/safe-cxx-smart-ptr -isystem %t/sys -verify %t/use.cpp
 
-#include <memory>
-
+//--- sys/std
+#pragma clang system_header
+#define _LIBCPP_VERSION 210000
 namespace std {
 template <class T, class U> constexpr bool cmp_not_equal(T, U) noexcept { return true; }
 template <class T, class U> constexpr bool cmp_greater(T, U) noexcept { return true; }
@@ -23,6 +25,10 @@ struct __any_of {
 inline constexpr __any_of any_of{};
 } // namespace ranges
 } // namespace std
+
+//--- use.cpp
+#include <memory>
+#include <std>
 
 enum class Flag { Read, Write };
 struct Permissions {

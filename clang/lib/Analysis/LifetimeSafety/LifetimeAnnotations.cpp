@@ -409,7 +409,9 @@ static bool isWritableOwningView(QualType V, unsigned Depth) {
     // optional<span<Node>>, array<span<Node>, 2>: what they hold.
     if (QualType In = getSafeCXXContainedView(V); !In.isNull())
       return isWritableOwningView(In, Depth + 1);
-    return false;
+    // Any other library type that holds a borrow (a pair or tuple of spans)
+    // writes through it unless it is known to only read.
+    return containsSafeCXXBorrow(V) && !isSafeCXXReadOnlyView(V);
   }
   if (isSafeCXXTrustedClass(RD))
     return false;
@@ -446,9 +448,12 @@ QualType getSafeCXXIteratorView(QualType T, unsigned Depth) {
   T = T.getCanonicalType();
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       T->getAsCXXRecordDecl());
-  if (Depth > 4 || !CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+  if (!CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
       !isLibraryIteratorType(T))
     return {};
+  // No depth bound: the walk follows template arguments, which a type has
+  // finitely many of, and a bound that answered "views nothing" dropped the
+  // elements' borrows of a deeply wrapped iterator.
   // vector<Token>::iterator is __wrap_iter<Token *>, a deque's names Token
   // and Token *, a reverse_iterator or bounded iterator wraps another one.
   for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
@@ -800,19 +805,46 @@ getTrackingInfoForCallArg(const Expr *Call, const Expr *Source) {
   return std::nullopt;
 }
 
-bool isInStlNamespace(const Decl *D) {
+// Whether D is the library's: declared in a system header. Outside Safe C++
+// the namespace alone decides, as upstream. In Safe C++ checked code may not
+// declare in std or a reserved-name namespace (banPosingAsLibrary refuses
+// it), and this keeps a declaration that slipped past that, or an explicit
+// specialization written in checked code, from being trusted as the library.
+// An implicit instantiation or its members carry the template's location.
+static bool isDeclaredByLibrary(const Decl *D) {
+  const ASTContext &Ctx = D->getASTContext();
+  if (!Ctx.getLangOpts().SafeCXX)
+    return true;
+  SourceLocation Loc = D->getLocation();
+  // Declarations Sema makes itself (std::align_val_t, std::bad_alloc).
+  if (Loc.isInvalid())
+    return true;
+  const SourceManager &SM = Ctx.getSourceManager();
+  return SM.isInSystemHeader(SM.getExpansionLoc(Loc));
+}
+
+// The one test of library namespaces: std, and with ReservedToo the
+// reserved-name namespaces (__gnu_cxx, _V2) some libraries put std's
+// iterators in.
+static bool isInLibraryNamespace(const Decl *D, bool ReservedToo) {
   for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent()) {
     if (DC->isStdNamespace())
-      return true;
+      return isDeclaredByLibrary(D);
+    if (!ReservedToo)
+      continue;
     if (const auto *ND = dyn_cast<NamespaceDecl>(DC))
       if (const IdentifierInfo *II = ND->getIdentifier()) {
         StringRef Name = II->getName();
         if (Name.size() >= 2 && Name.front() == '_' &&
             (Name[1] == '_' || isUppercase(Name[1])))
-          return true;
+          return isDeclaredByLibrary(D);
       }
   }
   return false;
+}
+
+bool isInStlNamespace(const Decl *D) {
+  return isInLibraryNamespace(D, /*ReservedToo=*/true);
 }
 
 bool isPointerLikeType(QualType QT) {
@@ -1629,10 +1661,12 @@ const Expr *ignoreParensAndImpCasts(const Expr *E) {
 }
 
 bool isInStd(const Decl *D) {
-  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
-    if (DC->isStdNamespace())
-      return true;
-  return false;
+  return isInLibraryNamespace(D, /*ReservedToo=*/false);
+}
+
+StringRef getSafeCXXStdRecordName(const CXXRecordDecl *RD) {
+  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName()
+                                                  : StringRef();
 }
 
 StringRef getLibraryCallName(const FunctionDecl *FD) {
@@ -1719,10 +1753,13 @@ bool isLibraryIteratorType(QualType T) {
   return false;
 }
 
-// A class with a member of this name, in itself or a base.
+// A class with a member of this name, in itself or a base. Past the depth
+// bound it is taken to have it: an iterator not seen as one gets no role.
 static bool hasMemberNamed(const CXXRecordDecl *RD, DeclarationName N,
                            unsigned Depth = 0) {
-  if (!RD || !RD->hasDefinition() || Depth > 4)
+  if (Depth > 16)
+    return true;
+  if (!RD || !RD->hasDefinition())
     return false;
   if (!RD->lookup(N).empty())
     return true;
@@ -2062,8 +2099,7 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 }
 
 static StringRef stdRecordName(QualType T) {
-  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
-  return RD && isInStd(RD) && RD->getIdentifier() ? RD->getName() : StringRef();
+  return getSafeCXXStdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
 static bool
@@ -2138,6 +2174,28 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
 bool containsSafeCXXBorrow(QualType T) {
   llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
   return containsSafeCXXBorrow(T, 0, Seen);
+}
+
+// The order of the checks is the precedence the call checks rely on: a span
+// of views is a container of views before it is a view.
+SafeCXXBorrowShape getSafeCXXBorrowShape(QualType T) {
+  if (T.isNull() || T->isDependentType())
+    return SafeCXXBorrowShape::Unknown;
+  if (T->isReferenceType())
+    return SafeCXXBorrowShape::Reference;
+  T = T.getCanonicalType();
+  if (const auto *RD = T->getAsCXXRecordDecl(); RD && RD->isLambda())
+    return SafeCXXBorrowShape::Closure;
+  if (!getSafeCXXContainedView(T).isNull())
+    return SafeCXXBorrowShape::ViewContainer;
+  if (isLibraryIteratorType(T))
+    return SafeCXXBorrowShape::Iterator;
+  if (isGslPointerType(T))
+    return SafeCXXBorrowShape::View;
+  if (T->isPointerType() || T->isNullPtrType())
+    return SafeCXXBorrowShape::Pointer;
+  return containsSafeCXXBorrow(T) ? SafeCXXBorrowShape::Unknown
+                                  : SafeCXXBorrowShape::None;
 }
 
 static bool

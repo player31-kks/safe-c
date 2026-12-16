@@ -1,8 +1,12 @@
 // A base or delegated-to constructor may keep what it is given, and that part
 // of the object outlives the constructor, so a by-value parameter or a
 // temporary may not reach it, as it may not reach a field.
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -verify %s
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -isystem %t/sys -verify %t/use.cpp
 
+//--- sys/std
+#pragma clang system_header
+#define _LIBCPP_VERSION 210000
 namespace std {
 template <class T> struct [[gsl::Owner]] vector {
   vector();
@@ -11,6 +15,9 @@ template <class T> struct [[gsl::Owner]] vector {
   T &operator[](unsigned long i);
 };
 } // namespace std
+
+//--- use.cpp
+#include <std>
 
 struct [[gsl::Pointer]] View {
   View(const std::vector<int> &v [[clang::lifetimebound]], int = 0);

@@ -2,14 +2,21 @@
 // implicit call (scope end, end of a full-expression, a jump or unwind out of
 // the scope, a holder's destruction) ends the borrows of what it borrows, as
 // an explicit non-const call does.
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -verify %s
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -isystem %t/sys -verify %t/use.cpp
 
+//--- sys/std
+#pragma clang system_header
+#define _LIBCPP_VERSION 210000
 namespace std {
 template <class T> struct [[gsl::Owner]] vector {
   T &operator[](unsigned long i);
   void clear();
 };
 } // namespace std
+
+//--- use.cpp
+#include <std>
 
 struct [[gsl::Pointer]] View {
   View();
