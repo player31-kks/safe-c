@@ -3379,7 +3379,7 @@ public:
   }
   bool VisitCoroutineBodyStmt(CoroutineBodyStmt *C) {
     ban(S, C->getBeginLoc(), "a coroutine",
-        "Safe C++ does not check borrows held across a suspension yet");
+        "Safe C++ does not check borrows held across a suspension");
     return true;
   }
 
