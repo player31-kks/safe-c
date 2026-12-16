@@ -817,7 +817,14 @@ public:
     /// Get loans directly pointing to the invalidated container
     LoanSet DirectlyInvalidatedLoans =
         LoanPropagation.getLoans(InvalidatedOrigin, IOF);
+    std::optional<LoanSet> ObjectTargetLoans;
+    if (std::optional<OriginID> T = IOF->getObjectTargets())
+      ObjectTargetLoans = LoanPropagation.getLoans(*T, IOF);
     auto IsInvalidated = [&](const Loan *L) {
+      // A view class object changed by a non-const call keeps borrowing
+      // objects outside it; a write through them is a fact of its own.
+      if (ObjectTargetLoans && ObjectTargetLoans->contains(L->getID()))
+        return false;
       // $this.** in a view class's method stands for what the view refers
       // to, which outlives the call; it invalidates borrows into those
       // targets but is not itself a borrow that can dangle.

@@ -2766,15 +2766,22 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
     // object invalidates every borrow into it. That is a non-const method
     // (other than an element accessor) or a non-const reference or pointer
     // parameter, whatever the callee actually does.
-    auto Invalidate = [&](const Expr *Arg, bool KeepsElementReferences = false) {
-      if (OriginList *L = getOriginsList(*Arg))
+    auto Invalidate = [&](const Expr *Arg, bool KeepsElementReferences = false,
+                          bool ViewClassObject = false) {
+      if (OriginList *L = getOriginsList(*Arg)) {
+        std::optional<OriginID> Targets;
+        if (ViewClassObject && Arg->isGLValue())
+          if (OriginList *In = L->peelOuterOrigin())
+            Targets = In->getOuterOriginID();
         CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
             L->getOuterOriginID(), Call, /*InteriorOnly=*/true,
-            KeepsElementReferences));
+            KeepsElementReferences, Targets));
+      }
     };
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
         !isSafeCXXElementAccessor(*MD) && !RangeForAccessorCalls.contains(Call))
-      Invalidate(Args[0], keepsSafeCXXElementReferences(*MD));
+      Invalidate(Args[0], keepsSafeCXXElementReferences(*MD),
+                 isSafeCXXViewClass(MD->getParent()));
     // A view class's methods, const or not, can write through the
     // references it holds.
     bool Closure = MD && hasImplicitObjectArg(*MD) && !Args.empty() &&
@@ -4565,19 +4572,26 @@ llvm::SmallVector<Fact *> FactsGenerator::issuePlaceholderLoans() {
         Key.erase(P, 6);
       IterGroups[Key].push_back({List->getOuterOriginID(), L->getID()});
     }
-    // Safe C++: a reference to a view also gets a loan on what the view points
-    // into (P.**). A view class method returns those targets without the
-    // reference's own loan, so without it returning b.get() for a
-    // const Src& b would not count as returning from b.
-    if (AC.getASTContext().getLangOpts().SafeCXX &&
-        PVD->getType()->isReferenceType())
-      if (OriginList *Inner = List->peelOuterOrigin()) {
+    // Safe C++: every inner level of a parameter's origins gets a loan on
+    // what that level points into (P.**, then P.**.** one level further).
+    // A reference to a view: a view class method returns the view's targets
+    // without the reference's own loan, so without it returning b.get() for
+    // a const Src& b would not count as returning from b. A view of views by
+    // value (span<span<T>>, span<V> for a view class V): the elements'
+    // borrows are an inner level, and without a loan there a write through
+    // ps[0][0] could not end a borrow taken through ps[0][0] before it.
+    if (AC.getASTContext().getLangOpts().SafeCXX) {
+      const Loan *Outer = L;
+      for (OriginList *Inner = List->peelOuterOrigin(); Inner;
+           Inner = Inner->peelOuterOrigin()) {
         const Loan *IL = FactMgr.getLoanMgr().createLoan(AccessPath(
-            AccessPath(L->getAccessPath()), PathElement::getAnyDepth()));
+            AccessPath(Outer->getAccessPath()), PathElement::getAnyDepth()));
+        Outer = IL;
         FactMgr.getLoanMgr().markParamTargetsLoan(IL->getID());
-        PlaceholderLoanFacts.push_back(
-            FactMgr.createFact<IssueFact>(IL->getID(), Inner->getOuterOriginID()));
+        PlaceholderLoanFacts.push_back(FactMgr.createFact<IssueFact>(
+            IL->getID(), Inner->getOuterOriginID()));
       }
+    }
   }
   // An IssueFact replaces an origin's loans, so the others' are added with a
   // flow that keeps them.
