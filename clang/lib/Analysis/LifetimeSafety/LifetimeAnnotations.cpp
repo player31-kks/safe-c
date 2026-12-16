@@ -545,6 +545,13 @@ std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *E) {
   return C;
 }
 
+const CXXConstructorDecl *
+getSafeCXXTargetConstructor(const CXXConstructorDecl *C) {
+  while (C && C->isInheritingConstructor())
+    C = C->getInheritedConstructor().getConstructor();
+  return C;
+}
+
 bool isSafeCXXOperatorCallThroughPointer(const Expr *E) {
   const auto *MC = dyn_cast<CXXMemberCallExpr>(E);
   const CXXMethodDecl *MD = MC ? MC->getMethodDecl() : nullptr;

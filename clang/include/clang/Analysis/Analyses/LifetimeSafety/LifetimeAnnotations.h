@@ -346,6 +346,14 @@ struct SafeCXXCall {
   SourceLocation getExprLoc() const;
 };
 std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *S);
+// Safe C++: the constructor a construction really runs. One inherited with
+// 'using Base::Base' is the base's constructor (through any chain of such
+// classes): struct D : std::map<K, V> { using map::map; } builds D(f, l)
+// with std::map's range constructor, and the rules keyed on that constructor
+// must see it.
+const CXXConstructorDecl *
+getSafeCXXTargetConstructor(const CXXConstructorDecl *C);
+
 // p->operator[](i), this->operator*() or, in a member, operator[](i): an
 // operator called by name on an object reached through a pointer.
 bool isSafeCXXOperatorCallThroughPointer(const Expr *E);

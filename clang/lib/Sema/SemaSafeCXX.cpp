@@ -6121,17 +6121,20 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
-    checkUnsafeBufferUsageCallee(CE->getConstructor(), CE->getBeginLoc());
+    // An inherited constructor is checked as the one it forwards to.
+    const CXXConstructorDecl *Ctor =
+        lifetimes::getSafeCXXTargetConstructor(CE->getConstructor());
+    checkUnsafeBufferUsageCallee(Ctor, CE->getBeginLoc());
     if (!SeenConstructs.insert(CE).second)
       return true;
     if (checkArgvRange(CE))
       return true;
-    if (!CE->getConstructor()->isCopyOrMoveConstructor())
+    if (!Ctor->isCopyOrMoveConstructor())
       checkBorrowTemporary(CE);
     SmallVector<const Expr *, 4> Args(CE->arguments());
     CurCall = CE;
-    checkTrustedTargets(CE, CE->getConstructor(), Args);
-    checkArgs(CE->getConstructor(), Args, 0, CE->getBeginLoc());
+    checkTrustedTargets(CE, Ctor, Args);
+    checkArgs(Ctor, Args, 0, CE->getBeginLoc());
     CurCall = nullptr;
     return true;
   }
