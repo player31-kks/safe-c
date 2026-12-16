@@ -14,6 +14,9 @@ namespace std {
 typedef decltype(sizeof(0)) size_t;
 template <class T> struct hash;
 template <class T> struct tuple_size;
+namespace ranges {
+template <class T> inline constexpr bool enable_borrowed_range = false;
+} // namespace ranges
 inline namespace __1 {
 template <class T> class vector {
   T *p_ = nullptr;
@@ -61,3 +64,16 @@ struct Grower {
 };
 int twice(int x) { return 2 * x; }
 } // namespace mine
+
+// Nothing else may be declared in std: an overload of a library function, a
+// class of our own, or a variable template specialization the library reads
+// (ranges::enable_borrowed_range), which library templates would then act on.
+namespace std {
+int twice(int x) { return 2 * x; } // expected-error {{a declaration in namespace std is not allowed in Safe C++; the checker would trust it as the library's own; declare it in a namespace of our own}}
+struct Mine { // expected-error {{a declaration in namespace std}}
+  int n = 0;
+};
+namespace ranges {
+template <> inline constexpr bool enable_borrowed_range<My> = true; // expected-error {{a declaration in namespace std}}
+} // namespace ranges
+} // namespace std
