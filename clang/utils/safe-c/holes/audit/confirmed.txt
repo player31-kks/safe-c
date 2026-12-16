@@ -1,1 +1,2 @@
 s05, s06: _Noreturn added on a later declaration (or on a hand-written libc declaration) let -O2 drop a bounds check; now an error (model audit 2026-11-30)
+s07: a 4-byte store through '(int *)&v->len' changed part of an 8-byte field the static bounds prover (__bounds_proven) still trusted; now an error (2026-12-03, ported 2026-12-15)
