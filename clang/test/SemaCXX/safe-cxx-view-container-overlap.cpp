@@ -62,8 +62,8 @@ void visit2(std::vector<std::span<std::vector<int>>> views) {}
 void arrays(std::array<std::span<Node>, 2> a) {}
 void spans(std::span<std::span<Node>> s) {}
 
-// Baxter's program: the second view points into the first one's element.
-void baxter() {
+// The reported program: the second view points into the first one's element.
+void nested() {
   std::array<Node, 1> roots;
   Views views;
   views.push_back(std::span<Node>(roots));

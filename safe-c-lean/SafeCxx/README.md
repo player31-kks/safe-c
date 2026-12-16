@@ -56,7 +56,7 @@ the proofs assume about the library.
   element, whatever the other's kind, and two elements neither of which can move memory are not compared.
   Putting one borrow in twice (`vector<span<Node>>(2, s)`, or copying an element into another slot)
   overlaps itself. `check` is rules 2 to 6 (`checkFlow`) plus this rule. In one function the union of
-  loans already catches an overlap (`baxter_local`); the rule is for the function the value is handed to,
+  loans already catches an overlap (`nested_views_local`); the rule is for the function the value is handed to,
   which sees the places reached through its parameter as distinct elements of one container and may rely
   on that. That function is modeled by `σ`, the map from the places it names to the places at run time:
   element `k` of the parameter is the place the value's `k`-th borrow points to.
@@ -231,17 +231,17 @@ build actual bad runs, so `check_sound` does not hold vacuously. Iterator ranges
 `v` of different ranges are rejected, of one range accepted; exempting every pair of iterators accepts a
 call whose arguments are not exclusive (`allIters_accepts`). Values holding several borrows:
 `vector<span<Node>>` with views of `roots` and `roots[0].children` is accepted without the overlap rule
-(`baxter_views_flow`) and rejected with it (`baxter_views_rule`), at the second element (`baxter_first`,
-`baxter_second`), as is the fill constructor (`fill_rule`); one element, `span<const Node>` and `span<int>`
+(`nested_views_flow`) and rejected with it (`nested_views_rule`), at the second element (`nested_views_first`,
+`nested_views_second`), as is the fill constructor (`fill_rule`); one element, `span<const Node>` and `span<int>`
 are accepted, and so are two writable spans of two different variables (`disjoint_views`). A writable
 span with a const span into it is rejected in either order (`mixed_views`, `mixed_views_rev`). The body of
 `visit` is accepted (`visit_accepted`) and its run on those places reads freed memory (`visit_bad`,
 `noRule_unsound`, and `visit_bad_mixed` with the second element const); the function's picture of its
-places is what fails (`baxter_not_faithful`). With `span<int>` or `span<const Node>` elements on the same
+places is what fails (`nested_views_not_faithful`). With `span<int>` or `span<const Node>` elements on the same
 places no run is bad (`visit_ints_safe`, `visit_const_safe`). With spans of `roots` and `others` no run of
 `visit` is bad wherever in their loans the spans point (`visit_disjoint_safe`); as a whole program,
 `visit({span(roots), span(others)})` passes the checker and `program_sound` applies
-(`visit_call_disjoint_safe`), while Baxter's call is rejected (`visit_call_baxter`).
+(`visit_call_disjoint_safe`), while the overlapping call is rejected (`visit_call_nested_views`).
 Calls: `int& r = v[0]; push(v); r;` with `push` writing through its parameter is rejected
 (`call_ends_elem`) and has a bad run (`callerBody_bad`, so `program_sound` is not vacuous); `push(w)` is
 accepted (`call_other_ok`); `swap(v, v[0])` with a writable first parameter is rejected (`call_overlap`).
