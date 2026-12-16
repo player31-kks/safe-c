@@ -8761,6 +8761,97 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
       "lacks; build with -stdlib=libc++ (safec++ does)");
 }
 
+void clang::SafeCXXCheckEffectNotes(Sema &S) {
+  NamespaceDecl *Std = S.getStdNamespace();
+  if (!Std)
+    return;
+  // The classes the tables name, and the ones whose members the accessor
+  // names (at, front, value, operator*, ...) reach. The accessor table also
+  // covers every other std class by name (iterators under internal names);
+  // those are not checked here and keep answering from the table.
+  static const llvm::StringSet<> Checked = {"vector",
+                                            "basic_string",
+                                            "deque",
+                                            "list",
+                                            "forward_list",
+                                            "array",
+                                            "set",
+                                            "multiset",
+                                            "map",
+                                            "multimap",
+                                            "unordered_set",
+                                            "unordered_multiset",
+                                            "unordered_map",
+                                            "unordered_multimap",
+                                            "flat_set",
+                                            "flat_multiset",
+                                            "flat_map",
+                                            "flat_multimap",
+                                            "priority_queue",
+                                            "queue",
+                                            "stack",
+                                            "unique_ptr",
+                                            "shared_ptr",
+                                            "optional",
+                                            "expected",
+                                            "span",
+                                            "basic_string_view",
+                                            "valarray",
+                                            "bitset"};
+  unsigned Methods = 0, Classes = 0, Wrong = 0;
+  unsigned BadID = S.Diags.getCustomDiagID(
+      DiagnosticsEngine::Error,
+      "API note for '%0' disagrees with the tables: %1");
+  unsigned DoneID = S.Diags.getCustomDiagID(
+      DiagnosticsEngine::Remark,
+      "checked the effect notes of %0 methods in %1 classes, %2 disagree");
+  auto CheckMethod = [&](const CXXMethodDecl *MD) {
+    // API notes cannot name what they do not see declared (an implicit
+    // operator=); those keep answering from the tables.
+    if (!MD || MD->isImplicit() ||
+        isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(MD))
+      return;
+    ++Methods;
+    std::string Why = lifetimes::checkSafeCXXEffectNote(*MD);
+    if (Why.empty())
+      return;
+    ++Wrong;
+    S.Diag(MD->getLocation(), BadID) << MD->getQualifiedNameAsString() << Why;
+  };
+  llvm::SmallPtrSet<const CXXRecordDecl *, 32> Seen;
+  auto CheckClass = [&](const CXXRecordDecl *RD) {
+    if (!RD->getIdentifier() || !Checked.contains(RD->getName()) ||
+        !Seen.insert(RD).second)
+      return;
+    ++Classes;
+    for (const Decl *D : RD->decls()) {
+      if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D)) {
+        CheckMethod(dyn_cast<CXXMethodDecl>(FTD->getTemplatedDecl()));
+        for (const FunctionDecl *Spec : FTD->specializations())
+          CheckMethod(dyn_cast<CXXMethodDecl>(Spec));
+      } else {
+        CheckMethod(dyn_cast<CXXMethodDecl>(D));
+      }
+    }
+  };
+  std::function<void(const DeclContext *)> Walk = [&](const DeclContext *DC) {
+    for (const Decl *D : DC->decls()) {
+      if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+        if (NS->isInline())
+          Walk(NS);
+      } else if (const auto *CTD = dyn_cast<ClassTemplateDecl>(D)) {
+        for (const ClassTemplateSpecializationDecl *Spec :
+             CTD->specializations())
+          if (Spec->isCompleteDefinition())
+            CheckClass(Spec);
+      }
+    }
+  };
+  for (const NamespaceDecl *N : Std->redecls())
+    Walk(N);
+  S.Diag(Std->getLocation(), DoneID) << Methods << Classes << Wrong;
+}
+
 // Callers use whichever declaration they see, and the body is checked against
 // its own, so every declaration of a function must state the same lifetime
 // contract, and every declaration of a class the same lifetime parameters.

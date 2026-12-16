@@ -1140,6 +1140,33 @@ static void handleSafeCXXThreadAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   D->addAttr(::new (S.Context) SafeCXXThreadAttr(S.Context, AL, Kind));
 }
 
+static void handleSafeCXXEffectAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
+  if (!AL.isArgIdent(0)) {
+    S.Diag(AL.getLoc(), diag::err_attribute_argument_type)
+        << AL << AANT_ArgumentIdentifier;
+    return;
+  }
+  IdentifierLoc *IL = AL.getArgAsIdent(0);
+  SafeCXXEffectAttr::EffectKind Kind;
+  if (!SafeCXXEffectAttr::ConvertStrToEffectKind(
+          IL->getIdentifierInfo()->getName(), Kind)) {
+    S.Diag(IL->getLoc(), diag::warn_attribute_type_not_supported)
+        << AL << IL->getIdentifierInfo();
+    return;
+  }
+  // As for safe_cxx_thread: reads or keeps_elements in checked code would be
+  // an unchecked claim that a member leaves borrows alone.
+  if (S.getLangOpts().SafeCXX &&
+      !S.getSourceManager().isInSystemHeader(
+          S.getSourceManager().getExpansionLoc(AL.getLoc()))) {
+    S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
+        << "[[clang::safe_cxx_effect]] in checked code"
+        << "state it for a library method in the library's API notes";
+    return;
+  }
+  D->addAttr(::new (S.Context) SafeCXXEffectAttr(S.Context, AL, Kind));
+}
+
 static bool checkForConsumableClass(Sema &S, const CXXMethodDecl *MD,
                                     const ParsedAttr &AL) {
   QualType ThisType = MD->getFunctionObjectParameterType();
@@ -9922,6 +9949,9 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     break;
   case ParsedAttr::AT_SafeCXXThread:
     handleSafeCXXThreadAttr(S, D, AL);
+    break;
+  case ParsedAttr::AT_SafeCXXEffect:
+    handleSafeCXXEffectAttr(S, D, AL);
     break;
   case ParsedAttr::AT_SYCLKernel:
     S.SYCL().handleKernelAttr(D, AL);

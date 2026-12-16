@@ -41,6 +41,10 @@ void SafeCXXCheckErasedStores(Sema &S);
 /// that uses another standard library, where they would silently be absent.
 void SafeCXXCheckStdLib(Sema &S);
 void SafeCXXCheckContractRedecls(Sema &S);
+/// -fsafe-cxx-check-effect-notes: every method of the standard classes the
+/// translation unit instantiated must get the same answers from its API note
+/// as from the tables the note replaces.
+void SafeCXXCheckEffectNotes(Sema &S);
 /// Bans and the use-after-move check for one function body.
 void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 void SafeCXXCheckUseAfterMove(Sema &S, AnalysisDeclContext &AC);

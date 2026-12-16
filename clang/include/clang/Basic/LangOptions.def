@@ -154,6 +154,7 @@ ENUM_LANGOPT(NullabilityDefault, NullabilityKind, 2, NullabilityKind::Unspecifie
 LANGOPT(NullabilitySafety, 1, 0, NotCompatible, "enable flow-sensitive nullability analysis")
 LANGOPT(SafeC, 1, 0, NotCompatible, "Safe C: reject or trap every operation that can be undefined behavior")
 LANGOPT(SafeCXX, 1, 0, NotCompatible, "Safe C++: reject or trap every operation that can be undefined behavior")
+LANGOPT(SafeCXXCheckEffectNotes, 1, 0, Benign, "Safe C++: report std methods whose SafeCXXEffect API note disagrees with the built-in tables")
 LANGOPT(NullabilityLibcNullableReturns, 1, 1, NotCompatible, "treat C library functions that return null on failure (malloc, fopen, ...) as returning nullable pointers")
 LANGOPT(NullabilityLibcNonnullParams, 1, 1, NotCompatible, "treat C library and POSIX pointer parameters that must not be null (strlen, fclose, ...) as nonnull")
 

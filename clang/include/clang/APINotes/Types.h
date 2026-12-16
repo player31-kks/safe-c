@@ -65,6 +65,14 @@ enum class SafeCXXThreadKind : uint8_t {
   Sync,        ///< may be reached from several threads at once (and moved)
 };
 
+/// Safe C++: what a library method does to the elements of its object (see
+/// SafeCXXEffectAttr).
+enum class SafeCXXEffectKind : uint8_t {
+  Reads,         ///< hands out or reads elements (operator[], at, begin, find)
+  KeepsElements, ///< changes the object, but references to elements stay valid
+  Invalidates,   ///< may invalidate references into the object
+};
+
 enum class EnumExtensibilityKind {
   None,
   Open,
@@ -845,12 +853,14 @@ public:
   CXXMethodInfo() {}
 
   std::optional<ParamInfo> This;
+  std::optional<SafeCXXEffectKind> SafeCXXEffect;
 
   LLVM_DUMP_METHOD void dump(llvm::raw_ostream &OS);
 };
 
 inline bool operator==(const CXXMethodInfo &LHS, const CXXMethodInfo &RHS) {
-  return static_cast<const FunctionInfo &>(LHS) == RHS && LHS.This == RHS.This;
+  return static_cast<const FunctionInfo &>(LHS) == RHS &&
+         LHS.This == RHS.This && LHS.SafeCXXEffect == RHS.SafeCXXEffect;
 }
 
 inline bool operator!=(const CXXMethodInfo &LHS, const CXXMethodInfo &RHS) {

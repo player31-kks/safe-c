@@ -176,6 +176,13 @@ bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD);
 // iterator, so it survives a call keepsSafeCXXElementReferences accepts.
 bool isSafeCXXElementAddressType(const Type *T);
 
+// API notes may state a method's effect (SafeCXXEffectAttr: reads,
+// keeps_elements, invalidates); isInvalidationMethod,
+// isSafeCXXElementAccessor and keepsSafeCXXElementReferences answer from the
+// note first and from their tables otherwise. Returns where \p MD's note and
+// the tables disagree, or an empty string (-fsafe-cxx-check-effect-notes).
+std::string checkSafeCXXEffectNote(const CXXMethodDecl &MD);
+
 // Safe C++: true if \p D, or a class or namespace around it, is __unsafe
 // ([[clang::suppress("safe-c")]] or ("safe-cxx")), looking through template
 // instantiations to their pattern.

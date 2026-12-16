@@ -1,0 +1,17 @@
+Name: SafeCXXEffect
+Namespaces:
+  - Name: lib
+    Tags:
+      - Name: Bag
+        Methods:
+          - Name: get
+            SafeCXXEffect: reads
+          - Name: grow
+            SafeCXXEffect: invalidates
+          - Name: push
+            SafeCXXEffect: keeps-elements
+          # Only the overload without a comparison.
+          - Name: sort
+            Where:
+              Parameters: []
+            SafeCXXEffect: keeps-elements

@@ -21,6 +21,7 @@
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/SourceLocation.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/SemaObjC.h"
 #include "clang/Sema/SemaSwift.h"
@@ -812,6 +813,17 @@ static void ProcessAPINotes(Sema &S, CXXMethodDecl *Method,
     Method->setType(AttributedType);
     Method->setTypeSourceInfo(TLB.getTypeSourceInfo(S.Context, AttributedType));
   }
+  // A note is trusted only for a library: a method in a system header. Under
+  // -fsafe-cxx a method in a checked header has a body the analysis checks,
+  // and a note claiming "reads" for one that frees would let a borrow
+  // outlive the free.
+  if (auto Effect = Info.SafeCXXEffect;
+      Effect && !Method->hasAttr<SafeCXXEffectAttr>() &&
+      (!S.getLangOpts().SafeCXX ||
+       S.getSourceManager().isInSystemHeader(
+           S.getSourceManager().getExpansionLoc(Method->getLocation()))))
+    Method->addAttr(SafeCXXEffectAttr::CreateImplicit(
+        S.Context, static_cast<SafeCXXEffectAttr::EffectKind>(*Effect)));
 
   ProcessAPINotes(S, (FunctionOrMethod)Method, Info, Metadata);
 }

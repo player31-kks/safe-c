@@ -612,6 +612,8 @@ public:
     Payload >>= 1;
     assert(Payload == 0 && "Unable to fully decode 'Payload'.");
 
+    if (uint8_t Effect = *Data++)
+      Info.SafeCXXEffect = static_cast<SafeCXXEffectKind>(Effect - 1);
     ReadFunctionInfo(Data, Info);
     if (HasThis) {
       Info.This = ParamInfo{};

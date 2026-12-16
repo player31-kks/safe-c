@@ -7,6 +7,18 @@
 #   shared-owner  shares its object: Send when that object is Sync
 #   send          may move to another thread when its type arguments may
 #   sync          may also be used by several threads at once
+#
+# SafeCXXEffect on a method (every overload of the name unless Where picks one;
+# a member without one answers from the tables in LifetimeAnnotations.cpp,
+# which these entries copy and which -fsafe-cxx-check-effect-notes compares
+# them against):
+#   reads           hands out or reads elements and leaves the structure alone
+#                   (at, begin, find, operator[]): a borrow of the object stays
+#   keeps-elements  adds or relinks elements but destroys, moves and assigns
+#                   none: a reference to an element stays, an iterator does not
+#   invalidates     ends borrows into the object (Safe C++ ends them at any
+#                   other non-const member too; this is the list Clang's own
+#                   lifetime analysis uses outside -fsafe-cxx)
 Name: SafeCXXStd
 Namespaces:
   - Name: std
@@ -23,6 +35,10 @@ Namespaces:
         SafeCXXThread: not-send
       - Name: shared_ptr
         SafeCXXThread: shared-owner
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
       - Name: weak_ptr
         SafeCXXThread: shared-owner
       # Every access is one indivisible step; values go in and out by copy.
@@ -37,6 +53,485 @@ Namespaces:
         SafeCXXKind: view
       - Name: shared_lock
         SafeCXXKind: view
+      # SafeCXXEffect: what each member does to the elements.
+      # [sequence.reqmts], [associative.reqmts], [unord.req]: what
+      # invalidates. pop_back and pop_front (vector, deque) and erase and
+      # extract (node-based) are left out of invalidates: they end only the
+      # removed element. Safe C++ ends every borrow at them anyway.
+      - Name: vector
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'emplace_back', SafeCXXEffect: invalidates}
+          - {Name: 'push_back', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'append_range', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'reserve', SafeCXXEffect: invalidates}
+          - {Name: 'resize', SafeCXXEffect: invalidates}
+          - {Name: 'shrink_to_fit', SafeCXXEffect: invalidates}
+          - {Name: 'assign', SafeCXXEffect: invalidates}
+          - {Name: 'assign_range', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: basic_string
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'push_back', SafeCXXEffect: invalidates}
+          - {Name: 'append', SafeCXXEffect: invalidates}
+          - {Name: 'replace', SafeCXXEffect: invalidates}
+          - {Name: 'replace_with_range', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'append_range', SafeCXXEffect: invalidates}
+          - {Name: 'pop_back', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'reserve', SafeCXXEffect: invalidates}
+          - {Name: 'resize', SafeCXXEffect: invalidates}
+          - {Name: 'resize_and_overwrite', SafeCXXEffect: invalidates}
+          - {Name: 'shrink_to_fit', SafeCXXEffect: invalidates}
+          - {Name: 'swap', SafeCXXEffect: invalidates}
+          - {Name: 'assign', SafeCXXEffect: invalidates}
+          - {Name: 'assign_range', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'operator+=', SafeCXXEffect: invalidates}
+      - Name: deque
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'push_back', SafeCXXEffect: keeps-elements}
+          - {Name: 'push_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_back', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'append_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'prepend_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'resize', SafeCXXEffect: invalidates}
+          - {Name: 'shrink_to_fit', SafeCXXEffect: invalidates}
+          - {Name: 'assign', SafeCXXEffect: invalidates}
+          - {Name: 'assign_range', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: list
+        Methods:
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'push_back', SafeCXXEffect: keeps-elements}
+          - {Name: 'push_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_back', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'append_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'prepend_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'splice', SafeCXXEffect: keeps-elements}
+          - {Name: 'reverse', SafeCXXEffect: keeps-elements}
+          # Kept only without a comparison: a user's comparison may be
+          # handed non-const elements and change them.
+          - Name: sort
+            Where: {Parameters: []}
+            SafeCXXEffect: keeps-elements
+          - Name: merge
+            Where: {Parameters: ['list<_Tp, _Alloc> &']}
+            SafeCXXEffect: keeps-elements
+          - Name: merge
+            Where: {Parameters: ['list<_Tp, _Alloc> &&']}
+            SafeCXXEffect: keeps-elements
+      - Name: forward_list
+        Methods:
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'push_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_front', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_after', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_after', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range_after', SafeCXXEffect: keeps-elements}
+          - {Name: 'prepend_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'splice_after', SafeCXXEffect: keeps-elements}
+          - {Name: 'reverse', SafeCXXEffect: keeps-elements}
+          # Kept only without a comparison: a user's comparison may be
+          # handed non-const elements and change them.
+          - Name: sort
+            Where: {Parameters: []}
+            SafeCXXEffect: keeps-elements
+          - Name: merge
+            Where: {Parameters: ['forward_list<_Tp, _Alloc> &']}
+            SafeCXXEffect: keeps-elements
+          - Name: merge
+            Where: {Parameters: ['forward_list<_Tp, _Alloc> &&']}
+            SafeCXXEffect: keeps-elements
+      - Name: set
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: multiset
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: map
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: multimap
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: unordered_set
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'rehash', SafeCXXEffect: keeps-elements}
+          - {Name: 'reserve', SafeCXXEffect: keeps-elements}
+          - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: unordered_multiset
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'rehash', SafeCXXEffect: keeps-elements}
+          - {Name: 'reserve', SafeCXXEffect: keeps-elements}
+          - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: unordered_map
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'rehash', SafeCXXEffect: keeps-elements}
+          - {Name: 'reserve', SafeCXXEffect: keeps-elements}
+          - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: unordered_multimap
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'emplace_hint', SafeCXXEffect: keeps-elements}
+          - {Name: 'try_emplace', SafeCXXEffect: keeps-elements}
+          - {Name: 'insert_range', SafeCXXEffect: keeps-elements}
+          - {Name: 'merge', SafeCXXEffect: keeps-elements}
+          - {Name: 'rehash', SafeCXXEffect: keeps-elements}
+          - {Name: 'reserve', SafeCXXEffect: keeps-elements}
+          - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: flat_set
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'emplace_hint', SafeCXXEffect: invalidates}
+          - {Name: 'try_emplace', SafeCXXEffect: invalidates}
+          - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'merge', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'replace', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: flat_multiset
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'emplace_hint', SafeCXXEffect: invalidates}
+          - {Name: 'try_emplace', SafeCXXEffect: invalidates}
+          - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'merge', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'replace', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: flat_map
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'emplace_hint', SafeCXXEffect: invalidates}
+          - {Name: 'try_emplace', SafeCXXEffect: invalidates}
+          - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'merge', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'replace', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'operator[]', SafeCXXEffect: invalidates}
+      - Name: flat_multimap
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'lower_bound', SafeCXXEffect: reads}
+          - {Name: 'upper_bound', SafeCXXEffect: reads}
+          - {Name: 'equal_range', SafeCXXEffect: reads}
+          - {Name: 'insert', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'emplace_hint', SafeCXXEffect: invalidates}
+          - {Name: 'try_emplace', SafeCXXEffect: invalidates}
+          - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
+          - {Name: 'insert_range', SafeCXXEffect: invalidates}
+          - {Name: 'merge', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'replace', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: priority_queue
+        Methods:
+          - {Name: 'push', SafeCXXEffect: invalidates}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'push_range', SafeCXXEffect: invalidates}
+          - {Name: 'pop', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: unique_ptr
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'reset', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: array
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+      - Name: optional
+        Methods:
+          - {Name: 'value', SafeCXXEffect: reads}
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+      - Name: expected
+        Methods:
+          - {Name: 'value', SafeCXXEffect: reads}
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+      - Name: span
+        Methods:
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+      - Name: basic_string_view
+        Methods:
+          - {Name: 'at', SafeCXXEffect: reads}
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'rbegin', SafeCXXEffect: reads}
+          - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'cbegin', SafeCXXEffect: reads}
+          - {Name: 'cend', SafeCXXEffect: reads}
+          - {Name: 'data', SafeCXXEffect: reads}
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'find', SafeCXXEffect: reads}
+      - Name: queue
+        Methods:
+          - {Name: 'front', SafeCXXEffect: reads}
+          - {Name: 'back', SafeCXXEffect: reads}
+      - Name: valarray
+        Methods:
+          - {Name: 'operator[]', SafeCXXEffect: reads}
+      - Name: bitset
+        Methods:
+          - {Name: 'operator[]', SafeCXXEffect: reads}
   # safe-cxx-std (<safe/guarded.hpp>): a mutex that owns its data. Every
   # access goes through a guard that holds the lock, so threads may share one
   # when what it holds may move between threads (Rust: Mutex<T> is Sync when
