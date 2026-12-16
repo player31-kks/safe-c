@@ -30,9 +30,9 @@ It uses a combination of rules, along with *dataflow analysis*, a common techniq
 
 It has three parts used together to guarantee memory safety:
 
-- 1. **Invalidation within a function.** Any call that may free or move memory, like `push_back`, `clear` or `reset`, will invalidate any borrows and raise an error.
-- 2. **Exclusivity at function calls and inside values.** Any function call that passes two arguments that have overlapping, writable memory is an error, and so is building a value, such as a vector of spans, that holds two such views.
-- 3. **No hidden borrows.** All borrows must be explicit and visible to the borrow checker. For example `std::string_view first_word(const std::string &s)` is fine because the returned borrow is tied to `s` and the caller tracks it, but `struct Cache { std::string_view last; };` is not since there is a hidden borrow that cannot be tracked.
+- **Invalidation within a function.** Any call that may free or move memory, like `push_back`, `clear` or `reset`, will invalidate any borrows and raise an error.
+- **Exclusivity at function calls and inside values.** Any function call that passes two arguments that have overlapping, writable memory is an error, and so is building a value, such as a vector of spans, that holds two such views.
+- **No hidden borrows.** All borrows must be explicit and visible to the borrow checker. For example `std::string_view first_word(const std::string &s)` is fine because the returned borrow is tied to `s` and the caller tracks it, but `struct Cache { std::string_view last; };` is not since there is a hidden borrow that cannot be tracked.
 
 Below, each rule is shown next to an equivalent Rust program, with both compilers' real output, and links to
 the full program in the [Rust Playground](https://play.rust-lang.org) and in the
