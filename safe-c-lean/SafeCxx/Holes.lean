@@ -73,6 +73,21 @@ theorem scope_throw : check cap [bor 0 (pl x [.fld 0]), endScope x, endScope v, 
 theorem scope_late : check cap [endScope x, bor 0 (pl x), use 0] = false := by decide +kernel
 theorem scope_other : check cap [bor 0 (pl x), endScope v, use 0] = true := by decide +kernel
 
+/-! ## Out-parameters -/
+
+/-- `std::vector<std::string_view> out; { std::string x; keep(out, x); } out[0];`: after the call the
+container's elements hold `x`'s loan too, so the use after `x`'s scope ends is rejected. -/
+theorem outparam_flow : check cap [bor 0 (pl v [.own]), bor 1 (pl x), outFlow [0] [1], endScope x, use 0] = false := by
+  decide +kernel
+/-- Without the flow the same program passes: this is the hole a call that stores into its argument opens. -/
+theorem outparam_no_flow : check cap [bor 0 (pl v [.own]), bor 1 (pl x), endScope x, use 0] = true := by
+  decide +kernel
+/-- Used while `x` lives, it is accepted; and a call storing nothing into `out` adds nothing. -/
+theorem outparam_live : check cap [bor 0 (pl v [.own]), bor 1 (pl x), outFlow [0] [1], use 0, endScope x] = true := by
+  decide +kernel
+theorem outparam_none : check cap [bor 0 (pl v [.own]), bor 1 (pl x), outFlow [0] [], endScope x, use 0] = true := by
+  decide +kernel
+
 /-! ## Bad runs -/
 
 def h0 : Heap := ⟨fun _ _ => 0, fun _ _ => 0⟩

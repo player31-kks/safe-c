@@ -1,4 +1,4 @@
-// expect: the borrows 'it' holds are not followed across a call that changes 'it'; a funct
+// expect: a parameter that is a non-const reference to a reference, pointer, view or iterator
 #include <iterator>
 #include <string>
 #include <string_view>
