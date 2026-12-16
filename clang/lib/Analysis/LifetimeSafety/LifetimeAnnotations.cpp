@@ -14,6 +14,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/IgnoreExpr.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Analysis/AnyCall.h"
@@ -117,6 +118,39 @@ static bool canCarryBorrow(QualType T) {
          !getSafeCXXContainedView(T).isNull();
 }
 
+// A declaration whose body is elsewhere counts by its result type. What the
+// body does with the parameters is not followed: a coroutine's real result
+// is built by its promise, and the frame keeps them as long as it lives.
+bool isSafeCXXCoroutine(const FunctionDecl *FD) {
+  if (!FD || !FD->getASTContext().getLangOpts().SafeCXX)
+    return false;
+  if (const FunctionDecl *Def = FD->getDefinition();
+      Def && isa_and_nonnull<CoroutineBodyStmt>(Def->getBody()))
+    return true;
+  if (const FunctionDecl *P = FD->getTemplateInstantiationPattern();
+      P && isa_and_nonnull<CoroutineBodyStmt>(P->getBody()))
+    return true;
+  const auto *RD = FD->getReturnType()->getAsCXXRecordDecl();
+  if (!RD || !(RD = RD->getDefinition()))
+    return false;
+  ASTContext &Ctx = FD->getASTContext();
+  DeclContextLookupResult R = RD->lookup(&Ctx.Idents.get("promise_type"));
+  if (R.empty())
+    return false;
+  // The promise's own get_return_object is given the promise, which lives
+  // in the frame: the coroutine's callers see the frame as the result.
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    if (const auto *TD = dyn_cast<TypeDecl>(R.front());
+        TD && Ctx.hasSameType(Ctx.getTypeDeclType(TD),
+                              Ctx.getCanonicalTagType(MD->getParent())))
+      return false;
+  return true;
+}
+
+static bool canCarryAnyBorrow(QualType T) {
+  return canCarryBorrow(T) || containsSafeCXXBorrow(T);
+}
+
 bool isSourceLocationStaticName(const FunctionDecl *FD) {
   const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
   const CXXRecordDecl *RD = MD ? MD->getParent() : nullptr;
@@ -203,6 +237,11 @@ static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
 }
 
 bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
+  // A member coroutine's frame keeps this; a captureless lambda has none.
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->isImplicitObjectMemberFunction() && isSafeCXXCoroutine(FD) &&
+      !(MD->getParent()->isLambda() && MD->getParent()->capture_size() == 0))
+    return true;
   if (getImplicitObjectParamLifetimeBoundAttr(FD))
     return true;
   // A [[clang::lifetimes]] contract names the object as `this`.
@@ -626,6 +665,11 @@ bool isSafeCXXSystemOwnerClass(const CXXRecordDecl *RD) {
 }
 
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
+  // Before any contract: a coroutine frame keeps every parameter, whatever a
+  // narrower contract says.
+  if (const auto *FD = dyn_cast<FunctionDecl>(PVD.getDeclContext());
+      FD && isSafeCXXCoroutine(FD) && canCarryAnyBorrow(PVD.getType()))
+    return true;
   if (PVD.hasAttr<LifetimeBoundAttr>())
     return true;
   // A [[clang::lifetimes]] contract names exactly the parameters borrowed.

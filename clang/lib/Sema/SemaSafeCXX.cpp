@@ -2007,6 +2007,11 @@ static bool isAllowedStmt(Stmt::StmtClass C) {
   case Stmt::CXXFunctionalCastExprClass:
   case Stmt::CXXStaticCastExprClass:
   case Stmt::CXXDynamicCastExprClass:
+  // Coroutines (a generator); co_await stays refused: no trusted awaitable is
+  // listed.
+  case Stmt::CoroutineBodyStmtClass:
+  case Stmt::CoyieldExprClass:
+  case Stmt::CoreturnStmtClass:
   // Refused with their own message elsewhere.
   case Stmt::CXXNewExprClass:
   case Stmt::CXXDeleteExprClass:
@@ -2016,7 +2021,6 @@ static bool isAllowedStmt(Stmt::StmtClass C) {
   case Stmt::VAArgExprClass:
   case Stmt::GCCAsmStmtClass:
   case Stmt::MSAsmStmtClass:
-  case Stmt::CoroutineBodyStmtClass:
   case Stmt::CXXPseudoDestructorExprClass:
   case Stmt::BuiltinBitCastExprClass:
     return true;
@@ -3377,9 +3381,80 @@ public:
         "move it into an unchecked function");
     return true;
   }
+  // A coroutine body is checked as an ordinary function: its locals live in
+  // the frame, which does not move, so borrows of them may cross a
+  // suspension; its result borrows every argument that can carry a borrow
+  // (lifetimes::isSafeCXXCoroutine). What leaves through co_yield or
+  // co_return goes to the promise, which the borrow checker does not follow,
+  // so it must not carry a borrow (a view of a frame local outlives it).
+  void checkCoroutineValue(const Expr *E, StringRef What) {
+    if (E && !E->getType()->isDependentType() && containsBorrow(E->getType()))
+      ban(S, E->getBeginLoc(), What,
+          "the borrow checker does not follow it out of the coroutine; "
+          "produce an owned value (std::string, not std::string_view)");
+  }
+  // The caller's borrow checker sees the call that makes the coroutine, not
+  // the resumes that run its body later (begin(), ++it): a write through a
+  // parameter there could free what the caller still borrows. So the
+  // coroutine may only read through what it borrows.
   bool VisitCoroutineBodyStmt(CoroutineBodyStmt *C) {
-    ban(S, C->getBeginLoc(), "a coroutine",
-        "Safe C++ does not check borrows held across a suspension");
+    // The promise decides when the frame is freed and what the result can
+    // reach inside it (get_return_object is given *this), and none of that
+    // is checked: only a promise from a trusted header is allowed.
+    if (const VarDecl *P = C->getPromiseDecl()) {
+      const CXXRecordDecl *RD = P->getType()->getAsCXXRecordDecl();
+      if (!P->getType()->isDependentType() &&
+          (!RD || !isTrusted(S, RD->getLocation())))
+        ban(S, C->getBeginLoc(), "a coroutine whose promise type is not "
+                                 "from a trusted header",
+            "return safe::generator<T> from <safe/generator.hpp>");
+    }
+    if (!Fn)
+      return true;
+    auto ReadsOnly = [](QualType T) {
+      if (T->isReferenceType() || T->isPointerType()) {
+        QualType E = T->getPointeeType();
+        return E.isConstQualified() &&
+               (!containsBorrow(E) || viewPointsAtConst(E));
+      }
+      return !containsBorrow(T) || viewPointsAtConst(T);
+    };
+    for (const ParmVarDecl *P : Fn->parameters())
+      if (!P->getType()->isDependentType() && !ReadsOnly(P->getType()))
+        ban(S, P->getLocation(),
+            "a coroutine parameter it can write through",
+            "take it by const reference, a read-only view or by value: the "
+            "coroutine runs later, where the caller cannot see its writes");
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(Fn);
+        MD && MD->isImplicitObjectMemberFunction() && !MD->isConst() &&
+        !MD->getParent()->isLambda())
+      ban(S, MD->getLocation(), "a non-const member coroutine",
+          "make it const: the coroutine runs later, where the caller cannot "
+          "see its writes to the object");
+    return true;
+  }
+  // co_yield v is promise.yield_value(v): a call the coroutine makes to its
+  // own promise, not one the program wrote. Only a trusted promise is
+  // called this way unchecked; its other members stay off the library list.
+  bool TraverseCoyieldExpr(CoyieldExpr *E) {
+    WalkUpFromCoyieldExpr(E);
+    Expr *Op = E->getOperand();
+    const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(
+        Op ? Op->IgnoreImplicit() : nullptr);
+    if (Call && Call->getMethodDecl() &&
+        isTrusted(S, Call->getMethodDecl()->getLocation())) {
+      for (const Expr *A : Call->arguments()) {
+        checkCoroutineValue(A, "co_yield of a reference, pointer, view or "
+                               "iterator");
+        TraverseStmt(const_cast<Expr *>(A));
+      }
+      return true;
+    }
+    return TraverseStmt(Op);
+  }
+  bool VisitCoreturnStmt(CoreturnStmt *C) {
+    checkCoroutineValue(C->getOperand(), "co_return of a reference, pointer, "
+                                         "view or iterator");
     return true;
   }
 
@@ -3410,6 +3485,15 @@ public:
   }
 
   bool VisitLambdaExpr(LambdaExpr *LE) {
+    // The coroutine frame keeps a pointer to the closure, not a copy of its
+    // captures, and a closure is usually a temporary gone before the first
+    // resume. Parameters are copied into the frame, so they are the way in.
+    if (LE->capture_size() > 0 &&
+        isa_and_nonnull<CoroutineBodyStmt>(LE->getCallOperator()->getBody())) {
+      ban(S, LE->getBeginLoc(), "a coroutine lambda with captures",
+          "pass what it needs as parameters");
+      return true;
+    }
     if (NamedLambdas.contains(LE))
       return true;
     bool Allowed = AllowedLambdas.contains(LE);

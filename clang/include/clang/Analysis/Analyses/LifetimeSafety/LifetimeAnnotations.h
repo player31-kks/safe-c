@@ -207,6 +207,11 @@ bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD);
 // but never guessing a narrower source). The body is checked against it.
 bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
 
+// Safe C++: \p FD is a coroutine, or may be one (its result type has a
+// promise_type). Its result borrows every parameter that can carry a borrow,
+// and *this for a member coroutine, since the frame keeps them.
+bool isSafeCXXCoroutine(const FunctionDecl *FD);
+
 // std::source_location::file_name() or function_name(): they point at strings
 // the compiler emitted for the whole program run, not into the object.
 bool isSourceLocationStaticName(const FunctionDecl *FD);

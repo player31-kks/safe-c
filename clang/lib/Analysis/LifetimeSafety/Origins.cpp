@@ -85,6 +85,12 @@ private:
       return;
     FD = getDeclWithMergedLifetimeBoundAttrs(FD);
 
+    // A coroutine's result borrows its parameters (paramIsLifetimeBound)
+    // with no attribute written.
+    if (isSafeCXXCoroutine(FD)) {
+      CollectedTypes.push_back(RetType);
+      return;
+    }
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
         MD && MD->isInstance() && !isa<CXXConstructorDecl>(MD) &&
         implicitObjectParamIsLifetimeBound(MD)) {
