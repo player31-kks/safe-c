@@ -4924,10 +4924,64 @@ public:
     }
   }
 
+  // A function of our own may store views through a span or iterator of
+  // views it is given, and the caller adds what the call's other arguments
+  // borrow to the elements (the out-parameter rule). It can add them only to
+  // a container it can name: the container's variable converted to a span
+  // (f(v)), or a span parameter passed on, whose elements are the caller's.
+  // A span or iterator variable of our own is a second name for the
+  // elements, as v[i] = t through it would be.
+  void checkViewChannelArgsToOwnCode(const FunctionDecl *FD,
+                                     ArrayRef<const Expr *> Args,
+                                     unsigned Shift) {
+    if (isInStd(FD))
+      return;
+    for (unsigned I = Shift; I < Args.size(); ++I) {
+      if (!isMutableViewChannel(Args[I]->getType()))
+        continue;
+      const Expr *A = Args[I];
+      while (true) {
+        A = A->IgnoreParens();
+        if (const auto *ICE = dyn_cast<ImplicitCastExpr>(A)) {
+          A = ICE->getSubExpr();
+          continue;
+        }
+        if (const auto *E = dyn_cast<MaterializeTemporaryExpr>(A)) {
+          A = E->getSubExpr();
+          continue;
+        }
+        if (const auto *E = dyn_cast<CXXBindTemporaryExpr>(A)) {
+          A = E->getSubExpr();
+          continue;
+        }
+        if (const auto *E = dyn_cast<CXXFunctionalCastExpr>(A)) {
+          A = E->getSubExpr();
+          continue;
+        }
+        if (const auto *E = dyn_cast<CXXConstructExpr>(A);
+            E && E->getNumArgs() == 1) {
+          A = E->getArg(0);
+          continue;
+        }
+        break;
+      }
+      const auto *DRE = dyn_cast<DeclRefExpr>(A);
+      if ((A->isGLValue() && lifetimes::isSafeCXXViewContainer(A->getType())) ||
+          (DRE && isa<ParmVarDecl>(DRE->getDecl())))
+        continue;
+      ban(S, Args[I]->getBeginLoc(),
+          "handing a span or iterator that can write views to a function, "
+          "other than one made from a container variable or a parameter",
+          "pass the container's variable, or return the views and add them "
+          "in the caller");
+    }
+  }
+
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
     checkViewContainerTargets(FD, Args, Shift);
     checkViewChannelArgs(FD, Args, Shift);
+    checkViewChannelArgsToOwnCode(FD, Args, Shift);
     using lifetimes::LibraryParamRole;
     const llvm::SmallVector<lifetimes::LibraryParam, 8> Roles =
         lifetimes::getLibraryParamRoles(FD);

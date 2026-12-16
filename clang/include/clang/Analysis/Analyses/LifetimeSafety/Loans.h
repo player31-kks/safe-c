@@ -342,6 +342,9 @@ public:
   bool isParamTargetsLoan(LoanID ID) const {
     return ParamTargetsLoans.contains(ID.Value);
   }
+  const llvm::DenseSet<unsigned> &getParamTargetsLoans() const {
+    return ParamTargetsLoans;
+  }
 
   const Loan *getLoan(LoanID ID) const {
     assert(ID.Value < AllLoans.size());

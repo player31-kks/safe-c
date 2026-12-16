@@ -1,4 +1,4 @@
-// expect: the borrows 'sv' holds are not followed across a call that changes 'sv'; a funct
+// expect: local variable 'local' does not live long enough
 #include <iterator>
 #include <string>
 #include <string_view>

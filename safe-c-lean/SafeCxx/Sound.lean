@@ -551,6 +551,12 @@ theorem step_pres {cap mo a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag 
       · exact All2.flatMap fun e _ => hr.bor e.1
       · exact hr.bor r'
     · cases ha
+  | outFlow =>
+    simp only [stepA, Option.some.injEq] at ha; subst ha
+    refine ⟨hr.alive, fun r' => ?_⟩
+    dsimp only; split
+    · exact All2.append (hr.bor r') (All2.flatMap fun j _ => hr.bor j)
+    · exact hr.bor r'
 
 theorem run_cons {cap fl mo a i is} (h : runA cap fl mo a (i :: is) = true) :
     ∃ a', stepA cap fl mo a i = some a' ∧ runA cap fl mo a' is = true := by
@@ -695,6 +701,7 @@ theorem StepW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : �
   | endScope => exact .endScope
   | use => exact .use
   | multi => exact .multi
+  | outFlow => exact .outFlow
 
 theorem BadW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : ∀ {b p h h'}, W b p h h' → W' b p h h')
     {s is} (h : BadW W s is) : BadW W' s is := by

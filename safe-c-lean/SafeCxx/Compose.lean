@@ -119,6 +119,8 @@ inductive FStep (F : Fr) : CSt → Ins → CSt → Prop
   | endScope {s b} : FStep F s (.endScope b) { s with alive := updB s.alive b false }
   | use {s r} : FStep F s (.use r) s
   | multi {s r es} : FStep F s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
+  | outFlow {s outs ins} : FStep F s (.outFlow outs ins)
+      { s with bor := fun r => if outs.contains r then s.bor r ++ ins.flatMap s.bor else s.bor r }
 
 /-- What a parameter is bound to: the caller's place its argument points to, or one place per element. -/
 inductive Bnd | ref (t : Base × List CEl) | many (ts : List (Base × List CEl))
@@ -241,6 +243,7 @@ theorem fstep_view {F s i s'} (hF : FrOk F) (h : FStep F s i s') : StepC (vw F s
   | endScope => exact .endScope
   | use => exact .use
   | multi => exact .multi
+  | outFlow => exact .outFlow
 
 /-! ## What a call does to the caller's heap -/
 

@@ -938,17 +938,15 @@ private:
           Quoted != Container)
         Borrow = "the result of " + Quoted;
     }
-    // A parameter used after a call that changes it, where what it holds is
-    // only known as "somewhere under the parameter": its elements' borrows,
-    // say, once the function adds to a container of views it was given.
-    if (Borrow == Container) {
+    // A parameter used after a call that may free part of it (what it
+    // borrows is the caller's and never ends here: Checker.cpp,
+    // crossesParamTargets), so "'p' points into 'p'" would read oddly.
+    if (Borrow == Container)
       S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
-                              "the borrows %0 holds are not followed across "
-                              "a call that changes %0; a function may not add "
-                              "a view to a container it takes by reference"))
+                              "a later call may move or free part of %0 "
+                              "before %0 is used again"))
           << Borrow << IssueRange;
-      Fix = "return the new view and add it in the caller";
-    } else
+    else
       S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
                               "%0 points into %1, which a later call may move "
                               "or free before %0 is used"))

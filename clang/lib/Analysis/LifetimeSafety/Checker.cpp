@@ -815,6 +815,30 @@ public:
     }
   }
 
+  // Element by element, not mayMatch: a loan's own path against the P.**
+  // path of a parameter's targets.
+  static bool exactPrefix(const AccessPath &A, const AccessPath &B) {
+    if (!A.isPrefixOf(B))
+      return false;
+    return std::equal(A.getElements().begin(), A.getElements().end(),
+                      B.getElements().begin());
+  }
+
+  /// Safe C++: whether Q lies in what a parameter borrows (a P.** region)
+  /// that is not inside P: a change to P's object cannot end it.
+  bool crossesParamTargets(const AccessPath &P, const AccessPath &Q) const {
+    const LoanManager &LM = FactMgr.getLoanMgr();
+    for (unsigned ID : LM.getParamTargetsLoans()) {
+      LoanID TID;
+      TID.Value = ID;
+      const AccessPath &T = LM.getLoan(TID)->getAccessPath();
+      if (exactPrefix(T, Q) && exactPrefix(P, T) &&
+          P.getElements().size() < T.getElements().size())
+        return true;
+    }
+    return false;
+  }
+
   void checkInvalidation(const InvalidateOriginFact *IOF) {
     OriginID InvalidatedOrigin = IOF->getInvalidatedOrigin();
     /// Get loans directly pointing to the invalidated container
@@ -839,22 +863,27 @@ public:
       if (IOF->isInteriorOnly() &&
           DirectlyInvalidatedLoans.contains(L->getID()))
         return false;
-      // Safe C++: what an __unsafe class object taken by reference borrows
-      // is written P.** but lies outside it: a change to the object leaves
-      // it alone.
+      // Safe C++: what a parameter borrows (P.**, P.**.**) is written as a
+      // path under P but lies outside the object: the caller owns it, and
+      // the caller's own check refused handing over a writable object that
+      // borrows its own inside (f(p) with p.second viewing p.first). So a
+      // change to the object, or to what it borrows, cannot end these
+      // loans. A change that can (a write through a view the parameter
+      // holds) ends the borrows taken from them, which are not P.** loans.
+      // What the callee stores into the object instead is followed by the
+      // caller (handleSafeCXXOutParamFlow).
       if (IOF->isInteriorOnly() &&
           FactMgr.getLoanMgr().isParamTargetsLoan(L->getID()))
-        if (const PlaceholderBase *PB =
-                L->getAccessPath().getAsPlaceholderBase())
-          if (const ParmVarDecl *PVD = PB->getParmVarDecl();
-              PVD &&
-              isSafeCXXTrustedClass(
-                  PVD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
-            return false;
+        return false;
       for (LoanID InvalidID : DirectlyInvalidatedLoans) {
         const Loan *InvalidL = FactMgr.getLoanMgr().getLoan(InvalidID);
         const AccessPath &P = InvalidL->getAccessPath();
         const AccessPath &Q = L->getAccessPath();
+        // Safe C++: a borrow in what a parameter borrows, past P (P.** for a
+        // view parameter, in.substr(1) taken from it), lies outside the
+        // object: neither a change to it nor its end (in = t) reaches there.
+        if (crossesParamTargets(P, Q))
+          continue;
         if (!IOF->isInteriorOnly()) {
           if (P.isPrefixOf(Q))
             return true;

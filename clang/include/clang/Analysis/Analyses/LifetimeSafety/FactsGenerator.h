@@ -153,6 +153,12 @@ private:
   void handleLifetimeCaptureBy(const FunctionDecl *FD,
                                ArrayRef<const Expr *> Args);
 
+  // Safe C++: out-parameters are another way to return. After a call, what
+  // each writable argument holds also borrows from the call's other
+  // arguments.
+  void handleSafeCXXOutParamFlow(const FunctionDecl *FD,
+                                 ArrayRef<const Expr *> Args);
+
   /// Checks if a call-like expression creates a borrow by passing a value to a
   /// reference parameter, creating an IssueFact if it does.
   /// \param IsGslConstruction True if this is a GSL construction where all

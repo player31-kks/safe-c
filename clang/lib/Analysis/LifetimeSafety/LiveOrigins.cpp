@@ -89,7 +89,8 @@ public:
   AnalysisImpl(const CFG &C, AnalysisDeclContext &AC, FactManager &F,
                LivenessMap::Factory &SF)
       : DataflowAnalysis(C, AC, F), FactMgr(F), Factory(SF),
-        PersistentOrigins(F.getPersistentOrigins()) {}
+        PersistentOrigins(F.getPersistentOrigins()),
+        SafeCXX(AC.getASTContext().getLangOpts().SafeCXX) {}
   using DataflowAnalysis<AnalysisImpl, Lattice, Direction::Backward>::transfer;
 
   StringRef getAnalysisName() const { return "LiveOrigins"; }
@@ -169,14 +170,19 @@ public:
   // FIXME: Keeping escapes through a parameter live would diagnose stack memory
   // escaping through a reference parameter, e.g. `out = local_view;`. That
   // needs a separate warning.
-  // Safe C++: an __unsafe class object taken by non-const reference may be
-  // given new borrows (the caller assumes the worst), so what it holds at the
-  // end must outlive the function: a local may not escape into it.
+  // Safe C++: an object the caller hands over to be changed (a non-const
+  // reference or pointer, a view that can write) may be given new borrows,
+  // which the caller follows as borrows of the call's other arguments
+  // (handleSafeCXXOutParamFlow). So what it holds at the end must outlive
+  // the function: a local may not escape into it, as it may not be returned.
   Lattice transfer(Lattice In, const OriginEscapesFact &OEF) {
     if (const auto *PE = dyn_cast<ParamEscapeFact>(&OEF)) {
       QualType T = PE->getParam()->getType();
-      if (!T->isReferenceType() || T.getNonReferenceType().isConstQualified() ||
-          !isSafeCXXTrustedClass(T.getNonReferenceType()->getAsCXXRecordDecl()))
+      bool Writable =
+          T->isReferenceType() || T->isPointerType()
+              ? !T->getPointeeType().isConstQualified()
+              : isPointerLikeType(T) && !isSafeCXXReadOnlyView(T);
+      if (!SafeCXX || !Writable)
         return In;
     }
     return addLive(In, OEF.getEscapedOriginID(),
@@ -258,6 +264,7 @@ private:
   /// Origins referenced from more than one basic block; see
   /// `FactManager::getPersistentOrigins`.
   const llvm::BitVector &PersistentOrigins;
+  bool SafeCXX;
 };
 } // namespace
 
