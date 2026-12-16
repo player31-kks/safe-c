@@ -385,12 +385,12 @@ export function selfTest() {
     ["range_rows_inner", [{ bor: "0", e: pl("vv", ["own"]) }, { bor: "1", e: pl("vv", ["own", "own"]) }, { modify: { held: "0", ops: ["thru"] } }, { use: "1" }], false],
   ];
   const views = (k: Kind, second: Ex): Ins[] => [{ bor: "1", e: pl("roots", ["own"]) }, { bor: "2", e: second }, { multi: "0", es: [["1", k], ["2", k]] }];
-  const baxter = (k: Kind) => views(k, pl("roots", ["own", "fld3", "own"]));
+  const nested = (k: Kind) => views(k, pl("roots", ["own", "fld3", "own"]));
   cases.push(
-    ["baxter_views_rule", baxter(wk), false],
+    ["nested_views_rule", nested(wk), false],
     ["disjoint_views", views(wk, pl("others", ["own"])), true],
-    ["const_views", baxter(ck), true],
-    ["int_views", baxter(tk), true],
+    ["const_views", nested(ck), true],
+    ["int_views", nested(tk), true],
     ["visit_accepted", [{ bor: "0", e: pl("pv", ["own", "thru"]) }, { modify: pl("pv", ["own", "thru", "fld3"]) }, { use: "0" }], true],
   );
   const bad = cases.filter(([, is, want]) => (check(is) < 0) !== want).map(([n]) => n);

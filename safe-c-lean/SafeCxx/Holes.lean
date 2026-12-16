@@ -230,23 +230,23 @@ def ck : ElemKind := ⟨false, true⟩
 def tk : ElemKind := ⟨true, false⟩
 
 def mkViews (k : ElemKind) (second : Ex) : List Ins := [bor 1 (pl roots [.own]), bor 2 second, multi 0 [(1, k), (2, k)]]
-def baxterViews (k : ElemKind) : List Ins := mkViews k (pl roots [.own, .fld fC, .own])
+def nestedViews (k : ElemKind) : List Ins := mkViews k (pl roots [.own, .fld fC, .own])
 /-- `Node& y = views[1][0]; views[0][0].children.reserve(100); y;` in the function that made `views`. -/
 def localBody : List Ins := [bor 3 ⟨.held 0, [.thru]⟩, modify ⟨.held 0, [.thru, .fld fC]⟩, use 3]
 
 /-- In one function the union of loans is enough: `y` holds `roots.*.children.*`, which the reserve (at
 `roots.*.children`) invalidates. Rejected even without the overlap rule. -/
-theorem baxter_local : checkFlow cap (baxterViews wk ++ localBody) = false := by decide +kernel
+theorem nested_views_local : checkFlow cap (nestedViews wk ++ localBody) = false := by decide +kernel
 /-- With the second view into another vector the same code is accepted without the rule. -/
 theorem disjoint_local : checkFlow cap (mkViews wk (pl others [.own]) ++ localBody) = true := by decide +kernel
 
 /-- Building the value is accepted without the overlap rule and rejected with it. -/
-theorem baxter_views_flow : checkFlow cap (baxterViews wk) = true := by decide +kernel
-theorem baxter_views_rule : check cap (baxterViews wk) = false := by decide +kernel
+theorem nested_views_flow : checkFlow cap (nestedViews wk) = true := by decide +kernel
+theorem nested_views_rule : check cap (nestedViews wk) = false := by decide +kernel
 /-- It is the second element that fails: `span(roots)` alone passes, and `span(roots[0].children)`
 (`roots.*.children.*`) may overlap it (rule 3 stops at the first `*`). -/
-theorem baxter_first : multiOk [(wk, [ld roots [.own]])] = true := by decide +kernel
-theorem baxter_second : multiOk [(wk, [ld roots [.own]]), (wk, [ld roots [.own, .fld fC, .own]])] = false := by
+theorem nested_views_first : multiOk [(wk, [ld roots [.own]])] = true := by decide +kernel
+theorem nested_views_second : multiOk [(wk, [ld roots [.own]]), (wk, [ld roots [.own, .fld fC, .own]])] = false := by
   decide +kernel
 /-- The fill constructor `vector<span<Node>>(2, s)`: one borrow twice overlaps itself. -/
 theorem fill_rule : check cap [bor 1 (pl roots [.own]), multi 0 [(1, wk), (1, wk)]] = false := by decide +kernel
@@ -262,8 +262,8 @@ theorem mixed_views_rev : check cap [bor 1 (pl roots [.own]), bor 2 (pl roots [.
     multi 0 [(2, ck), (1, wk)]] = false := by decide +kernel
 /-- Safe neighbours, accepted: `optional<span<Node>>` (one element), `span<const Node>`, `span<int>`. -/
 theorem one_view : check cap [bor 1 (pl roots [.own]), multi 0 [(1, wk)]] = true := by decide +kernel
-theorem const_views : check cap (baxterViews ck) = true := by decide +kernel
-theorem int_views : check cap (baxterViews tk) = true := by decide +kernel
+theorem const_views : check cap (nestedViews ck) = true := by decide +kernel
+theorem int_views : check cap (nestedViews tk) = true := by decide +kernel
 
 /-- The body of `visit`, checked on its own: `y` is `pv.*`, the reserve is at `pv.*.children`, and rule 4
 keeps `y` (a sibling element). Accepted. -/
@@ -271,14 +271,14 @@ def visitBody : List Ins := [bor 0 (pl pv [.own, .thru]), modify (pl pv [.own, .
 theorem visit_accepted : check cap visitBody = true := by decide +kernel
 
 /-- What the two borrows of `views` point to in the caller: `roots[0]` and `roots[0].children[0]`. -/
-def baxterTs : List (Base × List CEl) := [(roots, [.elem 0]), (roots, [.elem 0, .fld fC, .elem 0])]
-def σB : Base → List CEl → Base × List CEl := atElems pv baxterTs
+def nestedTs : List (Base × List CEl) := [(roots, [.elem 0]), (roots, [.elem 0, .fld fC, .elem 0])]
+def σB : Base → List CEl → Base × List CEl := atElems pv nestedTs
 /-- The real place of element 1 (`views[1][0]`). -/
 def q1 : List CEl := [.fld 1, .elem 0, .fld fC, .elem 0]
 
 /-- The reserve, through element 0 (a `span<Node>`): a write at `roots[0].children` that frees
 `roots[0].children[0]`. -/
-theorem baxter_write (ks : List ElemKind) (hk : ks[0]? = some wk) :
+theorem nested_views_write (ks : List ElemKind) (hk : ks[0]? = some wk) :
     RealWrite σB pv ks pv [.elem 0, .fld fC] h0 (bump roots q1) := by
   refine ⟨bump_write (b := roots) (p := [.fld 1, .elem 0, .fld fC]) ⟨[], 0, [], rfl⟩, fun k r e _ hp he => ?_⟩
   simp only [List.cons.injEq, CEl.elem.injEq] at hp
@@ -293,7 +293,7 @@ theorem visit_bad_of (ks : List ElemKind) (hk : ks[0]? = some wk) :
   refine .step (.bor (cs := [(pv, [.elem 1])]) (.place (.own 1 (.thru (c0 := []) 1 .nil)))) ?_
   refine .step (.modify (cs := [(pv, [.elem 0, .fld fC])]) (b := pv) (p := [.elem 0, .fld fC])
     (.place (.own 0 (.thru (c0 := []) 0 (.fld .nil)))) (List.mem_singleton.2 rfl)
-    ⟨h0, bump roots q1, rfl, rfl, baxter_write ks hk⟩) ?_
+    ⟨h0, bump roots q1, rfl, rfl, nested_views_write ks hk⟩) ?_
   exact .use (x := (pv, [.elem 1], 0)) (List.mem_singleton.2 rfl) (Or.inr q1_moved)
 
 theorem visit_bad : BadW (RealW σB (RealWrite σB pv [wk, wk])) (CSt.init (h0.view σB)) visitBody :=
@@ -305,29 +305,29 @@ theorem visit_bad_mixed : BadW (RealW σB (RealWrite σB pv [wk, ck])) (CSt.init
 
 /-- What fails is the function's picture of its places: the reserve, a write at `pv.elem 0.children`,
 moves element 1, which is not below it. -/
-theorem baxter_not_faithful : ¬ Faithful σB (RealWrite σB pv [wk, wk]) := fun hf =>
-  q1_moved ((hf _ _ _ _ (baxter_write _ rfl)).inline [.elem 1] fun ⟨_, _, _, he⟩ => by simp at he)
+theorem nested_views_not_faithful : ¬ Faithful σB (RealWrite σB pv [wk, wk]) := fun hf =>
+  q1_moved ((hf _ _ _ _ (nested_views_write _ rfl)).inline [.elem 1] fun ⟨_, _, _, he⟩ => by simp at he)
 
 /-- The unsound reading in full: without the overlap rule the value is built, `visit` is accepted, and the
-run is bad. With the rule the value is rejected (`baxter_views_rule`). -/
-theorem noRule_unsound : checkFlow cap (baxterViews wk) = true ∧ check cap visitBody = true ∧
+run is bad. With the rule the value is rejected (`nested_views_rule`). -/
+theorem noRule_unsound : checkFlow cap (nestedViews wk) = true ∧ check cap visitBody = true ∧
     BadW (RealW σB (RealWrite σB pv [wk, wk])) (CSt.init (h0.view σB)) visitBody :=
-  ⟨baxter_views_flow, visit_accepted, visit_bad⟩
+  ⟨nested_views_flow, visit_accepted, visit_bad⟩
 
 /-- The same places with `span<int>` or `span<const Node>` elements: the value passes the rule, and no run
 of `visit` is bad (the reserve does not apply to an `int`; through a const view no write happens). -/
-def baxterEs (k : ElemKind) : List (ElemKind × List Loan) :=
+def nestedEs (k : ElemKind) : List (ElemKind × List Loan) :=
   [(k, [ld roots [.own]]), (k, [ld roots [.own, .fld fC, .own]])]
-theorem baxter_covers (k : ElemKind) : Covers cap (baxterEs k) baxterTs :=
+theorem nested_views_covers (k : ElemKind) : Covers cap (nestedEs k) nestedTs :=
   .cons ⟨_, List.mem_singleton.2 rfl, rfl, .inl ⟨by decide, .star 0 .nil⟩⟩
     (.cons ⟨_, List.mem_singleton.2 rfl, rfl, .inl ⟨by decide, .star 0 (.fld (.star 0 .nil))⟩⟩ .nil)
 
 theorem visit_ints_safe (h : Heap) :
     ¬ BadW (RealW σB (RealWrite σB pv [tk, tk])) (CSt.init (h.view σB)) visitBody :=
-  callee_sound_atElems (es := baxterEs tk) visit_accepted (by decide +kernel) (baxter_covers tk) h
+  callee_sound_atElems (es := nestedEs tk) visit_accepted (by decide +kernel) (nested_views_covers tk) h
 theorem visit_const_safe (h : Heap) :
     ¬ BadW (RealW σB (RealWrite σB pv [ck, ck])) (CSt.init (h.view σB)) visitBody :=
-  callee_sound_atElems (es := baxterEs ck) visit_accepted (by decide +kernel) (baxter_covers ck) h
+  callee_sound_atElems (es := nestedEs ck) visit_accepted (by decide +kernel) (nested_views_covers ck) h
 
 /-- Two writable spans of `roots` and `others` (`disjoint_views`): wherever at run time the two spans
 point, as long as each points inside its own loan, no run of `visit` is bad. -/
@@ -347,11 +347,11 @@ theorem visit_disjoint_safe0 (h : Heap) :
 
 /-- The same through whole programs: `main` builds the value at the call `visit({span(roots), second})`.
 With `second` a span of `others` both bodies pass the checker, so by `program_sound` no run of the
-program, from either function and on any heap, is bad. Baxter's `second` is rejected at the call. -/
+program, from either function and on any heap, is bad. The overlapping `second` view is rejected at the call. -/
 def visitFn : Fn := ⟨[.many [wk, wk]], visitBody.map .ins⟩
 def progVisit (second : Ex) : Prog := fun f =>
   if f = 1 then visitFn else ⟨[], [.call 1 [.many [pl roots [.own], second]]]⟩
-theorem visit_call_baxter : checkP cap (progVisit (pl roots [.own, .fld fC, .own]))
+theorem visit_call_nested_views : checkP cap (progVisit (pl roots [.own, .fld fC, .own]))
     (progVisit (pl roots [.own, .fld fC, .own]) 0).body = false := by decide +kernel
 theorem visit_call_disjoint_ok (f : Nat) : checkP cap (progVisit (pl others [.own])) (progVisit (pl others [.own]) f).body = true := by
   unfold progVisit; split <;> decide +kernel
