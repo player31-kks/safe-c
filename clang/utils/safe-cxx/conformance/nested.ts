@@ -122,7 +122,11 @@ type Mode = "local" | "val" | "cref" | "ref";
 type Form = "index" | "front" | "rangefor" | "sbind";
 type Write = "none" | "same" | "other" | "outer" | "target" | "target-other" | "target-indep";
 type Data = "indep" | "overlap";
-type Shape = { level: 2 | 3; mid?: "vector" | "span"; mode: Mode; cont: Cont; inner: Inner; t: T; form: Form; child: boolean; write: Write; data: Data };
+// rc: a two-view carrier returned by a helper (dimension "returned"); its two views stand where a
+// 2-element std::array's would. gen: the target type is spelled `T` (dimension "template"); both:
+// the body is written so one template compiles for int and Node (V(x), `if constexpr`, mkv<T>()).
+type RC = "pair" | "tuple" | "cls";
+type Shape = { level: 2 | 3; mid?: "vector" | "span"; mode: Mode; cont: Cont; inner: Inner; t: T; form: Form; child: boolean; write: Write; data: Data; gen?: boolean; both?: boolean; rc?: RC };
 
 const INNER_T: Record<Inner, T[]> = { span: ["Node", "int"], sv: ["char"], iter: ["Node", "int"], vcspan: ["Node", "int"], vcstr: ["char"] };
 const VIEW_CLASS = new Set<string>(["vcspan", "vcstr", "vc"]);
@@ -130,7 +134,7 @@ const VIEW_CLASS = new Set<string>(["vcspan", "vcstr", "vc"]);
 // iterator can write; a string_view cannot. owns: what it points to may own memory (Node).
 const KIND = (inner: Inner, t: T): Kind => ({ mutable: inner !== "sv", owns: t === "Node" });
 
-export const NESTED_INCLUDES = ["array", "optional", "span", "string", "string_view", "vector"].map((h) => `#include <${h}>\n`).join("");
+export const NESTED_INCLUDES = ["array", "optional", "ranges", "span", "string", "string_view", "tuple", "type_traits", "utility", "vector"].map((h) => `#include <${h}>\n`).join("");
 const HEADER =
   NESTED_INCLUDES +
   `struct Node { std::vector<Node> children; int value = 42; };
@@ -141,22 +145,33 @@ inline std::vector<Node> mk() {
 }
 template <class T> class [[gsl::Pointer]] VSp { std::span<T> s_; public: explicit VSp(std::span<T> s) : s_(s) {} std::span<T> get() const { return s_; } };
 class [[gsl::Pointer]] VStr { std::string &s_; public: explicit VStr(std::string &s) : s_(s) {} std::string &get() const { return s_; } };
+// For a template instantiated with both int and Node: one spelling that compiles for either.
+inline int V(const Node &n) { return n.value; }
+inline int V(int i) { return i; }
+template <class T> std::vector<T> mkv() {
+  if constexpr (std::is_same_v<T, Node>) return mk();
+  else return std::vector<T>(4, 1);
+}
+template <class X> class [[gsl::Pointer]] Two { X a_, b_; public: Two(X a, X b) : a_(a), b_(b) {} X a() const { return a_; } X b() const { return b_; } };
 template <class E> class [[gsl::Pointer]] OV { std::span<E> s_; public: explicit OV(std::span<E> s) : s_(s) {} std::span<E> get() const { return s_; } };
 `;
 const MAIN = `#ifdef BODY\nint main() { test(); return 0; }\n#endif\n`;
 
+const tn = (s: Shape) => (s.gen ? "T" : s.t);
+const tyn = (s: Shape) => (s.gen ? "typename " : "");
 const xty = (s: Shape) =>
-  ({ span: `std::span<${s.t}>`, sv: "std::string_view", iter: `std::vector<${s.t}>::iterator`, vcspan: `VSp<${s.t}>`, vcstr: "VStr" })[s.inner];
+  ({ span: `std::span<${tn(s)}>`, sv: "std::string_view", iter: `${tyn(s)}std::vector<${tn(s)}>::iterator`, vcspan: `VSp<${tn(s)}>`, vcstr: "VStr" })[s.inner];
 const mkX = (s: Shape, d: string) =>
-  ({ span: `std::span<${s.t}>(${d})`, sv: `std::string_view(${d})`, iter: `${d}.begin()`, vcspan: `VSp<${s.t}>(std::span<${s.t}>(${d}))`, vcstr: `VStr(${d})` })[s.inner];
+  ({ span: `std::span<${tn(s)}>(${d})`, sv: `std::string_view(${d})`, iter: `${d}.begin()`, vcspan: `VSp<${tn(s)}>(std::span<${tn(s)}>(${d}))`, vcstr: `VStr(${d})` })[s.inner];
 const emptyX = (s: Shape) =>
-  ({ span: `std::span<${s.t}>()`, sv: "std::string_view()", iter: `std::vector<${s.t}>::iterator()`, vcspan: `VSp<${s.t}>(std::span<${s.t}>())`, vcstr: null })[s.inner];
+  ({ span: `std::span<${tn(s)}>()`, sv: "std::string_view()", iter: `${tyn(s)}std::vector<${tn(s)}>::iterator()`, vcspan: `VSp<${tn(s)}>(std::span<${tn(s)}>())`, vcstr: null })[s.inner];
 const midTy = (s: Shape) => (s.mid === "vector" ? `std::vector<${xty(s)}>` : `std::span<${xty(s)}>`);
 // The element type of the outer container, and how many elements it holds.
 const ety = (s: Shape) => (s.level === 2 ? xty(s) : midTy(s));
-const count = (s: Shape) => (s.level === 3 || s.cont === "optional" ? 1 : 2);
+const count = (s: Shape) => (s.rc ? 2 : s.level === 3 || s.cont === "optional" ? 1 : 2);
 const contTy = (s: Shape) => {
   const e = ety(s);
+  if (s.rc) return { pair: `std::pair<${e}, ${e}>`, tuple: `std::tuple<${e}, ${e}>`, cls: `Two<${e}>` }[s.rc];
   return { vector: `std::vector<${e}>`, span: `std::span<${e}>`, array: `std::array<${e}, ${count(s)}>`, optional: `std::optional<${e}>`, vc: `OV<${e}>` }[s.cont];
 };
 const paramTy = (s: Shape) => (s.mode === "val" ? contTy(s) : s.mode === "cref" ? `const ${contTy(s)} &` : `${contTy(s)} &`);
@@ -166,7 +181,7 @@ function build(s: Shape) {
   const data =
     s.t === "char"
       ? `  std::string d1(40, 'a'), d2(40, 'b'), d3(40, 'c');\n`
-      : `  std::vector<${s.t}> d1 = ${s.t === "Node" ? "mk()" : "std::vector<int>(4, 1)"}, d2 = d1, d3 = d1;\n`;
+      : `  std::vector<${tn(s)}> d1 = ${s.both ? "mkv<T>()" : s.t === "Node" ? "mk()" : `std::vector<${tn(s)}>(4, 1)`}, d2 = d1, d3 = d1;\n`;
   const second = s.data === "overlap" ? "d1" : "d3";
   let pre = "";
   let elems: string[];
@@ -180,7 +195,9 @@ function build(s: Shape) {
   const o = {
     vector: `  std::vector<${e}> o;\n${pushes("o")}`,
     array: `  std::array<${e}, ${count(s)}> o{${elems.join(", ")}};\n`,
-    optional: `  std::optional<${e}> o(${elems[0]});\n`,
+    // Braces: `T o(U(d1))` declares a function.
+    optional: `  std::optional<${e}> o{${elems[0]}};\n`,
+    ...(s.rc ? { array: `  ${contTy(s)} o{${elems.join(", ")}};\n` } : {}),
     span: `  std::vector<${e}> c;\n${pushes("c")}  std::span<${e}> o(c);\n`,
     vc: `  std::vector<${e}> c;\n${pushes("c")}  OV<${e}> o{std::span<${e}>(c)};\n`,
   }[s.cont];
@@ -188,20 +205,22 @@ function build(s: Shape) {
 }
 
 // Expressions inside the function that holds `o`.
-const outerAt = (s: Shape, i: number) => (s.cont === "optional" ? "(*o)" : s.cont === "vc" ? `o.get()[${i}]` : `o[${i}]`);
+const RC_AT: Record<RC, (i: number) => string> = { pair: (i) => (i ? "o.second" : "o.first"), tuple: (i) => `std::get<${i}>(o)`, cls: (i) => (i ? "o.b()" : "o.a()") };
+const outerAt = (s: Shape, i: number) => (s.rc ? RC_AT[s.rc](i) : s.cont === "optional" ? "(*o)" : s.cont === "vc" ? `o.get()[${i}]` : `o[${i}]`);
 const outerFront = (s: Shape) => (s.cont === "optional" ? "o.value()" : s.cont === "vc" ? "o.get().front()" : "o.front()");
 // The inner element i (a view), by index.
 const innerAt = (s: Shape, i: number) => (s.level === 2 ? outerAt(s, i) : `${outerAt(s, 0)}[${i}]`);
 // Target element 0 through an inner element.
 const tgtIndex = (s: Shape, x: string) => (s.inner === "iter" ? `(*${x})` : VIEW_CLASS.has(s.inner) ? `${x}.get()[0]` : `${x}[0]`);
 const tgtFront = (s: Shape, x: string) => (s.inner === "iter" ? `(*${x})` : VIEW_CLASS.has(s.inner) ? `${x}.get().front()` : `${x}.front()`);
-const val = (s: Shape, x: string) => (s.t === "Node" ? `${x}.value` : x);
+const val = (s: Shape, x: string) => (s.both ? `V(${x})` : s.t === "Node" ? `${x}.value` : x);
 function realloc(s: Shape, x: string): string {
-  if (s.t === "Node") return `${tgtIndex(s, x)}.children.assign(100, Node{});`;
+  if (s.both) return `if constexpr (std::is_same_v<T, Node>) ${tgtIndex(s, x)}.children.assign(100, T{}); else ${tgtIndex(s, x)} = 5;`;
+  if (s.t === "Node") return `${tgtIndex(s, x)}.children.assign(100, ${tn(s)}{});`;
   if (s.t === "int") return `${tgtIndex(s, x)} = 5;`;
   return s.inner === "vcstr" ? `${x}.get().append(1000, 'x');` : `${tgtIndex(s, x)} = 'x';`;
 }
-const reallocTarget = (s: Shape, d: string) => (s.t === "Node" ? `${d}.assign(100, Node{});` : s.t === "int" ? `${d}.assign(100, 7);` : `${d}.append(1000, 'x');`);
+const reallocTarget = (s: Shape, d: string) => (s.both ? `${d}.assign(100, T{});` : s.t === "Node" ? `${d}.assign(100, ${tn(s)}{});` : s.t === "int" ? `${d}.assign(100, 7);` : `${d}.append(1000, 'x');`);
 
 function writeStmt(s: Shape): string | null {
   if (s.write === "none") return "";
@@ -212,6 +231,7 @@ function writeStmt(s: Shape): string | null {
   if (s.write === "target-indep") return reallocTarget(s, "d2");
   // outer: change the outermost container itself.
   const n = count(s) - 1;
+  if (s.rc) return s.rc === "cls" ? null : s.rc === "pair" ? `o.second = ${mkX(s, "d2")};` : `std::get<1>(o) = ${mkX(s, "d2")};`;
   const neu = s.level === 3 ? `${midTy(s)}()` : s.mode === "local" ? mkX(s, "d2") : emptyX(s);
   if (neu === null) return null;
   if (s.mode === "local") return { vector: `o.push_back(${neu});`, array: `o[${n}] = ${neu};`, optional: `o.emplace(${neu});`, span: `c.push_back(${neu});`, vc: `c.push_back(${neu});` }[s.cont];
@@ -258,7 +278,7 @@ function notModeled(s: Shape): string | undefined {
 
 // Returns the instruction list: test()'s, then (for a parameter) f's. Bases: d1, d2, d3, o, p (f's
 // parameter). Borrow ids: s0, s1 (the inner views), m (depth 3 middle), o, it, x.
-function program(s: Shape): { caller: Ins[]; callee?: Ins[] } {
+function program(s: Shape): { caller: Ins[]; callee?: Ins[]; pre: Ins[]; body: Ins[] } {
   const k = KIND(s.inner, s.t);
   // Every inner view is made from an owner: span(d), string_view(d), d.begin() (rule 2: own adds `*`).
   const caller: Ins[] = [
@@ -292,13 +312,17 @@ function program(s: Shape): { caller: Ins[]; callee?: Ins[] } {
   }
   body.push({ use: "x" });
   // In range-for, the break after the use ends the loop: the iterator is not used again.
-  return s.mode === "local" ? { caller: [...caller, ...body] } : { caller, callee: body };
+  return s.mode === "local" ? { caller: [...caller, ...body], pre: caller, body } : { caller, callee: body, pre: caller, body };
 }
 
-export type NestedProg = { id: string; src: string; expect: "accept" | "refuse"; why: string; ban?: string; shape: string; nm?: string };
+// dim: which dimension made it ("base" is the cross product below; the others are made in the Dimensions section). base: for the template
+// dimension, the id of the same shape without a template, whose compiler verdict it must equal.
+export type NestedProg = { id: string; src: string; expect: "accept" | "refuse"; why: string; ban?: string; shape: string; nm?: string; dim: string; base?: string };
 
 function oracle(s: Shape): { expect: "accept" | "refuse"; why: string } {
-  const p = program(s);
+  return judge(program(s));
+}
+function judge(p: { caller: Ins[]; callee?: Ins[] }): { expect: "accept" | "refuse"; why: string } {
   const c = check(p.caller);
   if (c >= 0) return { expect: "refuse", why: `check: step ${c} of the caller refused (${"multi" in p.caller[c] ? "multiOk" : "rule 4"})` };
   if (p.callee) {
@@ -355,15 +379,178 @@ export function nestedPrograms(): { progs: NestedProg[]; notModeled: NestedProg[
       // Kept to a sample, since they are only run for ASan: view classes at depth 2, and at depth 3
       // the index form alone.
       if (s.level === 3 && (s.form !== "index" || nm.startsWith("view class"))) continue;
-      notModeledList.push({ id, src, expect: "accept", why: `not modeled: ${nm}`, shape, nm });
+      notModeledList.push({ id, src, expect: "accept", why: `not modeled: ${nm}`, shape, nm, dim: "base" });
       continue;
     }
     const o = oracle(s);
     // A parameter that is a non-const reference to a view is refused by its own rule (README).
-    const ban = s.mode === "ref" && s.cont === "span" ? "non-const-ref-to-view" : undefined;
-    progs.push({ id, src, expect: ban ? "refuse" : o.expect, why: ban ? `banned:${ban} (model: ${o.why})` : o.why, ban, shape });
+    const ban = banOf(s);
+    progs.push({ id, src, expect: ban ? "refuse" : o.expect, why: ban ? `banned:${ban} (model: ${o.why})` : o.why, ban, shape, dim: "base" });
+    if (!nm && s.t !== "char") templatePrograms(s, id, progs);
   }
+  returnedPrograms(progs);
+  loopPrograms(progs);
+  rangesPrograms(notModeledList);
   return { progs, notModeled: notModeledList };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dimensions: the base shapes again, each wrapped in one more way a borrow can hide. Where the wrapper
+// does not change what the program does, the expected verdict is the base shape's; where the model has
+// no way to say it, the program is NOT MODELED and only run under ASan if the compiler accepts it.
+
+const banOf = (s: Shape) => (s.mode === "ref" && s.cont === "span" ? "non-const-ref-to-view" : undefined);
+const fnBody = (s: Shape) => `  int sink = 0;\n${body(s)}  (void)sink;\n`;
+const AUTO_PARAM: Record<Mode, string> = { local: "", val: "auto ", cref: "const auto &", ref: "auto &" };
+const renamed = (id: string, dim: string, v: string) => id.replace(/^nested\//, `nested-${dim}/${v}/`);
+
+// template: the same program with the function generic over the target type, instantiated with that
+// type. A template is checked per instantiation, so the verdict is the base program's. `both`
+// instantiates one template with int and then Node, so a verdict kept from the first instantiation
+// shows as a false accept of the second.
+function templatePrograms(s: Shape, baseId: string, out: NestedProg[]) {
+  const o = oracle(s), ban = banOf(s);
+  const g: Shape = { ...s, gen: true };
+  const shape = `template/${s.mode}`;
+  const add = (v: string, src: string, ex = o, base = [baseId]) =>
+    out.push({ id: renamed(baseId, "template", v), src: HEADER + src + MAIN, expect: ban ? "refuse" : ex.expect, why: ban ? `banned:${ban} (model: ${ex.why})` : ex.why, ban, shape: `${shape}/${v}`, dim: "template", base });
+  const t = s.t;
+  if (s.mode === "local") {
+    add("fn", `template <class T> void g() {\n${build(g)}${fnBody(g)}}\nvoid test() { g<${t}>(); }\n`);
+    add("lambda", `void test() {\n  auto g = [](auto tag) {\n    using T = decltype(tag);\n${build(g)}${fnBody(g)}  };\n  g(${t}{});\n}\n`);
+    add("class", `template <class T> struct W {\n  void run() {\n${build(g)}${fnBody(g)}  }\n};\nvoid test() {\n  W<${t}> w;\n  w.run();\n}\n`);
+  } else {
+    add("fn", `template <class T> void f(${paramTy(g)}o) {\n${fnBody(g)}}\nvoid test() {\n${build(s)}  f<${t}>(o);\n}\n`);
+    add("auto", `void f(${AUTO_PARAM[s.mode]}o) {\n${fnBody(s)}}\nvoid test() {\n${build(s)}  f(o);\n}\n`);
+    add("lambda", `void test() {\n${build(s)}  auto f = [](${AUTO_PARAM[s.mode]}o) {\n${fnBody(s)}  };\n  f(o);\n}\n`);
+    add("class", `template <class T> struct W {\n  void run(${paramTy(g)}o) {\n${fnBody(g)}  }\n};\nvoid test() {\n${build(s)}  W<${t}> w;\n  w.run(o);\n}\n`);
+  }
+  // One template, int first and then Node. Only shapes whose body compiles for both (no .children).
+  if (t !== "Node" || s.child) return;
+  const b: Shape = { ...s, gen: true, both: true };
+  const oi = oracle({ ...s, t: "int" });
+  const ex = o.expect === "refuse" || oi.expect === "refuse" ? { expect: "refuse" as const, why: `int: ${oi.why}; Node: ${o.why}` } : o;
+  const intId = baseId.replace("<Node>", "<int>");
+  if (s.mode === "local") add("both", `template <class T> void g() {\n${build(b)}${fnBody(b)}}\nvoid test() {\n  g<int>();\n  g<Node>();\n}\n`, ex, [baseId, intId]);
+  else add("both", `template <class T> void f(${paramTy(b)}o) {\n${fnBody(b)}}\ntemplate <class T> void h() {\n${build(b)}  f<T>(o);\n}\nvoid test() {\n  h<int>();\n  h<Node>();\n}\n`, ex, [baseId, intId]);
+}
+
+// Local level-2 shapes for the dimensions below: (cont, inner, t, child, write, data) with the base
+// family's filters.
+function localShapes(conts: Cont[], inners: Inner[], forms: Form[], writes: Write[]): Shape[] {
+  const r: Shape[] = [];
+  for (const cont of conts)
+    for (const inner of inners)
+      for (const t of INNER_T[inner])
+        for (const form of forms) {
+          if (form === "sbind" && cont !== "array") continue;
+          for (const child of t === "Node" ? [false, true] : [false])
+            for (const write of writes) {
+              if (write === "other" && cont === "optional") continue;
+              for (const data of ["indep", "overlap"] as Data[]) {
+                if (data === "overlap" && !(write === "none" || write === "other")) continue;
+                if (data === "overlap" && cont === "optional") continue;
+                r.push({ level: 2, mode: "local", cont, inner, t, form, child, write, data });
+              }
+            }
+        }
+  return r;
+}
+const ALL_WRITES: Write[] = ["none", "same", "other", "outer", "target", "target-other", "target-indep"];
+const tail = (s: Shape) => `${s.inner}<${T_OF[s.t]}>/${s.form}${s.child ? "-child" : ""}/${s.write}/${s.data}`;
+
+// returned: a helper builds the carrier from the data it is given and returns it by value; test()
+// writes and uses. The helper is transparent to the model (its result holds the loans of what it was
+// given), so the verdict is the inline program's: overlap formed in the helper is refused there or
+// at the caller. A pair, a tuple or a two-view class stands where a 2-element std::array would.
+function returnedPrograms(out: NestedProg[]) {
+  const shapes = [
+    ...localShapes(["vector", "array", "optional"], ["span", "sv", "iter"], ["index", "front", "rangefor", "sbind"], ALL_WRITES),
+    ...(["pair", "tuple", "cls"] as RC[]).flatMap((rc) => localShapes(["array"], ["span", "sv", "iter"], ["index"], ALL_WRITES).map((s) => ({ ...s, rc }))),
+  ];
+  for (const s of shapes) {
+    const b = body(s);
+    if (b === null) continue; // a two-view class has no setter: no outer write
+    const all = build(s), nl = all.indexOf("\n") + 1;
+    // One parameter when both views are of d1: two non-const references to d1 at the call would be
+    // refused by the call rule, which is not what is tested here.
+    const one = count(s) === 1 || s.data === "overlap";
+    const pty = s.t === "char" ? "std::string &" : `std::vector<${s.t}> &`;
+    const helper = `${contTy(s)} mkO(${one ? `${pty}d1` : `${pty}d1, ${pty}d3`}) {\n${all.slice(nl)}  return o;\n}\n`;
+    const test = `void test() {\n${all.slice(0, nl)}  ${contTy(s)} o = mkO(${one ? "d1" : "d1, d3"});\n  int sink = 0;\n${b}  (void)sink;\n}\n`;
+    const o = oracle(s);
+    out.push({ id: `nested-returned/${s.rc ?? s.cont}/${tail(s)}`, src: HEADER + helper + test + MAIN, expect: o.expect, why: o.why, shape: `returned/${s.rc ?? s.cont}`, dim: "returned" });
+  }
+}
+
+// loop: the borrow is taken in one iteration and used in the next, with the write between (a copy
+// of the inner view, or a span of the element's children, kept in a variable declared before the
+// loop); and views pushed into a vector across iterations, used after the loop. The model is
+// straight-line, so the loop is unrolled twice.
+function loopPrograms(out: NestedProg[]) {
+  const loops: Record<string, (it: string) => string> = {
+    for: (it) => `  for (int i = 0; i < 2; i++) {\n${it}  }\n`,
+    while: (it) => `  int i = 0;\n  while (i < 2) {\n${it}    i++;\n  }\n`,
+    rangefor: (it) => `  const std::array<int, 2> idx{0, 1};\n  for (int i : idx) {\n${it}  }\n`,
+  };
+  for (const s of localShapes(["vector", "array", "optional"], ["span", "sv", "iter"], ["index"], ALL_WRITES))
+    for (const [lk, loop] of Object.entries(loops)) {
+      const w = writeStmt(s);
+      if (w === null) continue;
+      const el = tgtIndex(s, innerAt(s, 0));
+      const heldTy = s.child ? "std::span<Node>" : xty(s);
+      const take = s.child ? `held = std::span<Node>(${el}.children);` : `held = ${innerAt(s, 0)};`;
+      const use = s.child ? "held[0].value" : val(s, tgtIndex(s, "held"));
+      const it = `    if (i == 1) sink += ${use};\n    ${take}\n    ${w}\n`;
+      const src = HEADER + `void test() {\n${build(s)}  int sink = 0;\n  ${heldTy} held;\n${loop(it)}  (void)sink;\n}\n` + MAIN;
+      // Iteration 1: take, write. Iteration 2: use, take, write.
+      const p = program(s);
+      const o = judge({ caller: [...p.pre, ...p.body, ...p.body.slice(0, -1)] });
+      out.push({ id: `nested-loop/carried-${lk}/${s.cont}/${tail(s)}`, src, expect: o.expect, why: o.why, shape: `loop/carried-${lk}`, dim: "loop" });
+    }
+  // Views pushed across iterations: iteration 1 pushes a view of d1, iteration 2 one of d1 again
+  // (overlap) or d3, each followed by the write; a borrow through keep[0] is used after the loop.
+  for (const s of localShapes(["vector"], ["span", "sv", "iter"], ["index"], ["none", "same", "target", "target-indep"])) {
+    const second = s.data === "overlap" ? "d1" : "d3";
+    const w = { none: "", same: realloc(s, "keep.back()"), target: reallocTarget(s, "d1"), "target-indep": reallocTarget(s, "d2") }[s.write as "none"];
+    const ch = s.child ? ".children[0]" : "";
+    const src =
+      HEADER +
+      `void test() {\n${build(s).split("\n")[0]}\n  int sink = 0;\n  std::vector<${xty(s)}> keep;\n  for (int i = 0; i < 2; i++) {\n    if (i == 0) keep.push_back(${mkX(s, "d1")});\n    else keep.push_back(${mkX(s, second)});\n    ${w}\n  }\n  auto &x = ${tgtIndex(s, "keep[0]")}${ch};\n  sink += ${val(s, "x")};\n  (void)sink;\n}\n` +
+      MAIN;
+    const k = KIND(s.inner, s.t);
+    const ws: Ins[] =
+      s.write === "same" ? [{ modify: { held: "keep", ops: ["thru", ...(s.t === "Node" ? [FC] : [])] } }]
+      : s.write === "target" ? [{ modify: { place: "d1", ops: [] } }]
+      : s.write === "target-indep" ? [{ modify: { place: "d2", ops: [] } }]
+      : [];
+    const is: Ins[] = [
+      { bor: "v0", e: { place: "d1", ops: ["own"] } }, { multi: "keep", es: [["v0", k]] }, ...ws,
+      { bor: "v1", e: { place: second, ops: ["own"] } }, { multi: "keep", es: [["v0", k], ["v1", k]] }, ...ws,
+      { bor: "x", e: { held: "keep", ops: ["thru", ...(s.child ? [FC, "own"] as Op[] : [])] } }, { use: "x" },
+    ];
+    const o = judge({ caller: is });
+    out.push({ id: `nested-loop/push/${tail(s)}`, src, expect: o.expect, why: o.why, shape: "loop/push", dim: "loop" });
+  }
+}
+
+// ranges: a borrow taken through a range adaptor over the container of views. The model has no
+// adaptors, so these are not modeled: every one the compiler accepts is run under ASan. views::chunk
+// is missing from some libc++ versions; plain C++ rejects those and they count as invalid.
+const RANGES: Record<string, (s: Shape) => { pre: string; x: string }> = {
+  subrange: () => ({ pre: "  auto r = std::ranges::subrange(o.begin(), o.end());\n", x: "(*r.begin())[0]" }),
+  join: () => ({ pre: "  auto r = o | std::views::join;\n", x: "(*r.begin())" }),
+  zip: () => ({ pre: "  auto r = std::views::zip(o[0], o[1]);\n", x: "std::get<0>(*r.begin())" }),
+  transform: (s) => ({ pre: `  int k = 0;\n  auto r = o | std::views::transform([&k](std::span<${s.t}> s) -> ${s.t} & { return s[k]; });\n`, x: "(*r.begin())" }),
+  chunk: () => ({ pre: "  auto r = o | std::views::chunk(1);\n", x: "(*r.begin())[0][0]" }),
+};
+function rangesPrograms(out: NestedProg[]) {
+  for (const s of localShapes(["vector"], ["span"], ["index"], ALL_WRITES))
+    for (const [rk, mk] of Object.entries(RANGES)) {
+      const { pre, x } = mk(s);
+      const src = HEADER + `void test() {\n${build(s)}  int sink = 0;\n${pre}  auto &x = ${x}${s.child ? ".children[0]" : ""};\n  ${writeStmt(s)}\n  sink += ${val(s, "x")};\n  (void)sink;\n}\n` + MAIN;
+      out.push({ id: `nested-ranges/${rk}/${tail(s)}`, src, expect: "accept", why: `not modeled: ranges ${rk}`, shape: `ranges/${rk}`, nm: `ranges: views through std::ranges ${rk}`, dim: "ranges" });
+    }
 }
 
 // Self-test of the transcription on theorems of Holes.lean, so a slip in `hit` or `ov` shows here

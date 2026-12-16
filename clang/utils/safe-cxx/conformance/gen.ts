@@ -1449,17 +1449,37 @@ if (!FAMILY || FAMILY === "libmembers") {
 // kept apart: run only to see whether an accepted one is a memory error.
 let nestedNM: NestedProg[] = [];
 const nestedShape = new Map<string, string>();
+const nestedMeta = new Map<string, { dim: string; base?: string[] }>();
+// Fail closed: a dimension whose generator stops producing programs must not pass. Floors are about
+// two thirds of what each generates (modeled + not modeled), before sampling.
+const NESTED_FLOORS: Record<string, number> = { base: 1000, template: 5000, returned: 500, loop: 350, ranges: 100 };
+// The template dimension is a large multiple of the base one; --nested-sample N keeps one program in N
+// of it (chosen by a hash of the id, so the same ones each run). Default 3, 1 runs all.
+const NESTED_SAMPLE = Number(opt("--nested-sample") ?? 3);
+const keepSampled = (id: string) => NESTED_SAMPLE <= 1 || Number(Bun.hash(id) % BigInt(NESTED_SAMPLE)) === 0;
+const nestedSampled: Record<string, [number, number]> = {};
 if (!FAMILY || FAMILY === "nested") {
   const checked = nestedSelfTest();
   const n = nestedPrograms();
-  // Fail closed: a generator that stops producing programs must not pass.
-  if (n.progs.length < 1000 || !n.progs.some((p) => p.expect === "accept") || !n.progs.some((p) => p.expect === "refuse"))
-    throw new Error(`nested: only ${n.progs.length} modeled programs`);
+  for (const [dim, floor] of Object.entries(NESTED_FLOORS)) {
+    const ps = n.progs.filter((p) => p.dim === dim), nms = n.notModeled.filter((p) => p.dim === dim);
+    if (ps.length + nms.length < floor || (ps.length && (!ps.some((p) => p.expect === "accept") || !ps.some((p) => p.expect === "refuse"))))
+      throw new Error(`nested ${dim}: only ${ps.length} modeled and ${nms.length} not modeled programs (floor ${floor})`);
+  }
   console.log(`nested: oracle agrees with ${checked} Holes.lean theorems; ${n.progs.length} modeled programs, ${n.notModeled.length} not modeled`);
-  for (const { shape, nm, ...p } of n.progs) { progs.push({ ...p, family: "nested" }); nestedShape.set(p.id, shape); }
+  for (const { shape, nm, dim, base, ...p } of n.progs) {
+    const c = (nestedSampled[dim] ??= [0, 0]);
+    c[0]++;
+    if (dim === "template" && !keepSampled(p.id)) continue;
+    c[1]++;
+    progs.push({ ...p, family: "nested" });
+    nestedShape.set(p.id, shape);
+    nestedMeta.set(p.id, { dim, base });
+  }
   nestedNM = n.notModeled.filter((p) => !FILTER || FILTER.test(p.id));
 }
-const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || p.family === FAMILY));
+const nestedBases = new Set(progs.filter((p) => FILTER?.test(p.id) && nestedMeta.get(p.id)?.base).flatMap((p) => nestedMeta.get(p.id)!.base!));
+const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id) || nestedBases.has(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
 if (LIST) {
   for (const p of sel) console.log(`${p.expect}\t${p.id}`);
@@ -1731,9 +1751,11 @@ if (mresults.length) {
 }
 // Nested: false accepts as HOLE (ASan fires) or looser than the model; matches split by whether the
 // refusal is the invalidation or overlap rule; false refusals by shape; the shapes the model leaves out.
-const nres = results.filter((r) => r.family === "nested");
-if (nres.length || nmResults.length) {
-  const ninv = cinvalid.filter((r) => r.family === "nested").length;
+const ndim = (r: { id: string; dim?: string }) => r.dim ?? nestedMeta.get(r.id)?.dim ?? "base";
+const nres = results.filter((r) => r.family === "nested" && ndim(r) === "base");
+const nmBase = nmResults.filter((r) => ndim(r) === "base");
+if (nres.length || nmBase.length) {
+  const ninv = cinvalid.filter((r) => r.family === "nested" && ndim(r) === "base").length;
   const okRefuse = nres.filter((r) => r.expect === "refuse" && r.got === "refuse");
   const rightRule = okRefuse.filter((r) => MODEL_RE.test(r.err ?? "")).length;
   console.log(`\nnested: ${nres.length + ninv} modeled programs, ${ninv} plain C++ rejects (INVALID, left out), ${nres.length} judged`);
@@ -1753,15 +1775,56 @@ if (nres.length || nmResults.length) {
       if (shapes.length > 4) console.log(`         (+${shapes.length - 4} more shapes)`);
     }
   }
-  if (nmResults.length) {
-    console.log(`\nnested not modeled (${nmResults.length}), by reason: invalid / refused / accepted (ASan clean) / accepted with an ASan error`);
-    for (const [k, rs] of groupBy(nmResults, (r) => r.nm!)) {
+  if (nmBase.length) {
+    console.log(`\nnested not modeled (${nmBase.length}), by reason: invalid / refused / accepted (ASan clean) / accepted with an ASan error`);
+    for (const [k, rs] of groupBy(nmBase, (r) => r.nm!)) {
       const n = (f: (r: NmRes) => boolean) => rs.filter(f).length;
       console.log(`  ${pad(k, 50)}${n((r) => r.got === "invalid")} / ${n((r) => r.got === "refuse")} / ${n((r) => r.got === "accept" && !r.asan?.startsWith("ASan"))} / ${n((r) => !!r.asan?.startsWith("ASan"))}`);
     }
-    for (const r of nmHoles) console.log(`  HOLE ${pad(r.asan!, 34)}${r.id}`);
+    for (const r of nmHoles.filter((r) => ndim(r) === "base")) console.log(`  HOLE ${pad(r.asan!, 34)}${r.id}`);
   }
   writeFileSync(join(OUT, "nested-not-modeled.json"), JSON.stringify(nmResults.map(({ src, ...r }) => r), null, 1));
+}
+// Nested dimensions (nested.ts, Dimensions): one block each.
+const verdictOf = new Map<string, string>([...results.map((r) => [r.id, r.got] as [string, string]), ...cinvalid.map((r) => [r.id, "invalid"] as [string, string])]);
+for (const dim of ["template", "returned", "loop", "ranges"]) {
+  const rs = results.filter((r) => r.family === "nested" && ndim(r) === dim);
+  const inv = cinvalid.filter((r) => r.family === "nested" && ndim(r) === dim);
+  const nm = nmResults.filter((r) => ndim(r) === dim);
+  if (!rs.length && !inv.length && !nm.length) continue;
+  const [gen, kept] = nestedSampled[dim] ?? [rs.length + inv.length, rs.length + inv.length];
+  const fa = rs.filter((r) => r.got === "accept" && r.expect === "refuse");
+  const fr = rs.filter((r) => r.got === "refuse" && r.expect === "accept");
+  const acc = rs.filter((r) => r.got === "accept" && r.expect === "accept");
+  console.log(`\nnested-${dim}: ${gen + nm.length} generated${kept < gen ? ` (${kept} of ${gen} modeled kept, 1 in ${NESTED_SAMPLE} by id hash)` : ""}; modeled: ${inv.length} invalid, ${rs.length} judged, ${rs.filter((r) => r.got === r.expect).length} match, ${fa.length} false accept (${fa.filter((r) => r.asan?.startsWith("ASan")).length} ASan-confirmed), ${fr.length} false refuse; accepted by both run under ASan: ${acc.length}, memory errors ${acc.filter((r) => r.asan?.startsWith("ASan")).length}`);
+  for (const r of fa) console.log(`  FALSE-ACCEPT ${pad(r.asan?.startsWith("ASan") ? `HOLE ${r.asan}` : `looser than model (${r.asan})`, 36)}${r.id}  [${r.why}]`);
+  for (const r of acc.filter((r) => r.asan?.startsWith("ASan"))) console.log(`  HOLE (model and compiler both accept) ${pad(r.asan!, 30)}${r.id}`);
+  if (fr.length) {
+    console.log(`  false refusals by first error, with shapes:`);
+    for (const [k, xs] of groupBy(fr, (r) => `${OVERLAP_RE.test(r.err ?? "") ? "invalidation or overlap rule" : "another rule"}: ${strip(r.err ?? "")}`).slice(0, 8)) {
+      console.log(`    ${pad(xs.length, 5)}${k}`);
+      for (const [sh, ys] of groupBy(xs, (r) => nestedShape.get(r.id)!).slice(0, 4)) console.log(`           ${pad(ys.length, 4)}${sh}  e.g. ${ys[0].id}`);
+    }
+  }
+  if (dim === "template") {
+    // The same program without the template: any different compiler verdict is a finding.
+    const diff = rs.filter((r) => {
+      const bs = nestedMeta.get(r.id)?.base ?? [];
+      const bv = bs.map((b) => verdictOf.get(b));
+      if (bv.some((v) => v === undefined || v === "invalid")) return false;
+      return r.got !== (bv.includes("refuse") ? "refuse" : "accept");
+    });
+    console.log(`  compiler verdict differs from the program without the template: ${diff.length} (template accepts, base refuses: ${diff.filter((r) => r.got === "accept").length})`);
+    for (const [k, xs] of groupBy(diff, (r) => `${nestedShape.get(r.id)} ${r.got === "accept" ? "accepts" : `refuses: ${strip(r.err ?? "")}`}`).slice(0, 12)) console.log(`    ${pad(xs.length, 5)}${k}  e.g. ${xs[0].id}`);
+  }
+  if (nm.length) {
+    console.log(`  not modeled, by reason: invalid / refused / accepted (ASan clean) / accepted with an ASan error`);
+    for (const [k, xs] of groupBy(nm, (r) => r.shape)) {
+      const n = (f: (r: NmRes) => boolean) => xs.filter(f).length;
+      console.log(`    ${pad(k, 30)}${n((r) => r.got === "invalid")} / ${n((r) => r.got === "refuse")} / ${n((r) => r.got === "accept" && !r.asan?.startsWith("ASan"))} / ${n((r) => !!r.asan?.startsWith("ASan"))}`);
+    }
+    for (const r of nm.filter((r) => r.asan?.startsWith("ASan"))) console.log(`    HOLE ${pad(r.asan!, 34)}${r.id}`);
+  }
 }
 writeFileSync(join(OUT, "results.json"), JSON.stringify(results.map(({ src, ...r }) => r), null, 1));
 writeFileSync(join(OUT, "model-results.json"), JSON.stringify(mresults.map(({ lib, model, ...r }) => ({ ...r, libErr: lib.err, modelErr: model.err })), null, 1));
@@ -1777,4 +1840,7 @@ if (nestedAccepts.length) {
   console.log(`\nnested accepted by both the model and the compiler, run under ASan: ${nestedAccepts.length}, memory errors: ${modelMisses.length}`);
   for (const r of modelMisses) console.log(`  HOLE (model and compiler both accept) ${pad(r.asan!, 34)}${r.id}`);
 }
-if (CHECK && (falseAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length || modelMisses.length)) process.exit(1);
+// A false accept in a nested dimension other than base fails only when ASan confirms it; the rest are
+// listed (looser than the model, or a verdict that differs from the program without the wrapper).
+const failingAccepts = falseAccepts.filter((r) => r.family !== "nested" || (nestedMeta.get(r.id)?.dim ?? "base") === "base" || r.asan?.startsWith("ASan"));
+if (CHECK && (failingAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length || modelMisses.length)) process.exit(1);
