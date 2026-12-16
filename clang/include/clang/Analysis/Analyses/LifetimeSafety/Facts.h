@@ -487,6 +487,11 @@ public:
     // parameters grouped by container type), or -1. The callee assumes
     // iterators of different ranges do not alias, so they are compared.
     int Range = -1;
+    // A user range iterator given to a constructor of a view class (or an
+    // __unsafe class), which may keep it in a field. The constructor's body
+    // assumes its iterators alias, but the class's methods see the fields as
+    // apart: two writable ones must not overlap.
+    bool Stored = false;
     // In a view-entry fact: how the argument enters the container.
     ViewEntry Entry = ViewEntry::None;
     // Library calls the standard defines for arguments that alias in one

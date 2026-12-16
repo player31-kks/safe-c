@@ -2061,8 +2061,9 @@ static bool isAllowedCast(CastKind K) {
   }
 }
 
-// Library types that may appear in Safe C++ code. Iterators of these (named
-// ...iter...) come with them.
+// Library types that may appear in Safe C++ code. The list is explicit,
+// iterator types included: a library type is reviewed before it is allowed,
+// never let in because its name looks like an iterator's.
 static bool isAllowedStdType(StringRef N) {
   static const llvm::StringSet<> Names = {"function",
                                           "bad_function_call",
@@ -2201,15 +2202,28 @@ static bool isAllowedStdType(StringRef N) {
                                           "in_place_type_t",
                                           "in_place_index_t",
                                           "integral_constant",
+                                          // the public iterator types in use; a
+                                          // container's own iterator is a
+                                          // reserved name (__bounded_iter,
+                                          // __wrap_iter, __tree_iterator)
                                           "reverse_iterator",
                                           "move_iterator",
+                                          "back_insert_iterator",
+                                          "ostream_iterator",
+                                          // only as a range-for range
+                                          // (isLibraryIteratorType)
+                                          "directory_iterator",
+                                          "recursive_directory_iterator",
                                           "insert_return_type",
                                           "strong_ordering",
                                           "weak_ordering",
                                           "partial_ordering"};
   // Library internals are reachable only through the types above (a map's
-  // node, node_type, vector<bool>::reference).
-  return Names.contains(N) || N.contains("iter") || isReservedName(N);
+  // node, node_type, vector<bool>::reference). The gates need them
+  // (vector::iterator is __bounded_iter or __wrap_iter, optional's storage
+  // bases, a map's __tree_node), and their spelling changes between libc++
+  // versions, so they are allowed by their reserved name, not listed.
+  return Names.contains(N) || isReservedName(N);
 }
 
 static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
