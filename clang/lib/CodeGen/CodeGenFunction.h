@@ -2310,6 +2310,26 @@ private:
   llvm::Value *EmitSafeCRangesApart(llvm::Value *Dest, llvm::Value *Src,
                                     llvm::Value *Size);
 
+public:
+  /// Safe C static bounds: the expressions being emitted, innermost last. A
+  /// bounds check belongs to the innermost one, which is how CodeGen finds the
+  /// prover's verdict for it.
+  SmallVector<const Expr *, 16> SafeCEmitStack;
+  llvm::SmallPtrSet<const Expr *, 4> SafeCUnprovenReported;
+  struct SafeCEmitScope {
+    CodeGenFunction &CGF;
+    SafeCEmitScope(CodeGenFunction &CGF, const Expr *E) : CGF(CGF) {
+      CGF.SafeCEmitStack.push_back(E);
+    }
+    ~SafeCEmitScope() { CGF.SafeCEmitStack.pop_back(); }
+  };
+  /// In a function whose bounds are proven (safec::boundsProven), whether to
+  /// leave out the bounds check about to be emitted: yes if the prover proved
+  /// it; no if it is in __unsafe code; for a check the prover never saw, an
+  /// error (a compiler bug) and yes.
+  bool safeCSkipBoundsCheck();
+
+private:
   /// Terminate funclets keyed by parent funclet pad.
   llvm::MapVector<llvm::Value *, llvm::BasicBlock *> TerminateFunclets;
 

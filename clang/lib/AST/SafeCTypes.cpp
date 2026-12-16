@@ -29,7 +29,17 @@ const Expr *peel(const Expr *E) {
   }
 }
 
+bool boundsProven(const Decl *D) {
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+  return FD &&
+         llvm::any_of(FD->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *A) {
+                        return A->getAnnotation() == "safec_bounds_proven";
+                      });
+}
+
 const Expr *peelBounds(const Expr *E) {
+
   for (unsigned I = 0; E && I < 16; ++I) {
     E = E->IgnoreParenCasts();
     if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())
