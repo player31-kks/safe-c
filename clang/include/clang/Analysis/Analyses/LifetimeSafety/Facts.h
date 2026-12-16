@@ -405,6 +405,11 @@ class InvalidateOriginFact : public Fact {
   // (keepsSafeCXXElementReferences), so only iterators and other borrows that
   // are not plain element addresses are invalidated.
   bool KeepsElementReferences;
+  // Safe C++: for a non-const call on a view class object, the origin of what
+  // the object borrows. Those targets lie outside the object, so changing
+  // the object leaves them in place even when their loan is written as a
+  // path below the object's (P.** under P for a parameter's element).
+  std::optional<OriginID> ObjectTargets;
 
 public:
   static bool classof(const Fact *F) {
@@ -413,13 +418,16 @@ public:
 
   InvalidateOriginFact(OriginID OID, const Expr *InvalidationExpr,
                        bool InteriorOnly = false,
-                       bool KeepsElementReferences = false)
+                       bool KeepsElementReferences = false,
+                       std::optional<OriginID> ObjectTargets = std::nullopt)
       : Fact(Kind::InvalidateOrigin), OID(OID),
         InvalidationExpr(InvalidationExpr), InteriorOnly(InteriorOnly),
-        KeepsElementReferences(KeepsElementReferences) {}
+        KeepsElementReferences(KeepsElementReferences),
+        ObjectTargets(ObjectTargets) {}
 
   bool isInteriorOnly() const { return InteriorOnly; }
   bool keepsElementReferences() const { return KeepsElementReferences; }
+  std::optional<OriginID> getObjectTargets() const { return ObjectTargets; }
   OriginID getInvalidatedOrigin() const { return OID; }
   const Expr *getInvalidationExpr() const { return InvalidationExpr; }
   void dump(llvm::raw_ostream &OS, const LoanManager &, const OriginManager &OM,
