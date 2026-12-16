@@ -28,7 +28,8 @@ const uint16_t VERSION_MAJOR = 0;
 /// API notes file minor version number.
 ///
 /// When the format changes IN ANY WAY, this number should be incremented.
-const uint16_t VERSION_MINOR = 43;             // 43 for SafeCXXKind on tags
+const uint16_t VERSION_MINOR = 44; // 43 for SafeCXXKind on tags
+                                   // 44 for SafeCXXEffect on methods
 const uint16_t VERSION_MINOR_PREV_UNUSED = 41; // 39 for BoundsSafety;
                                    // 40 for UnsafeBufferUsageAttr
                                    // 41 for FunctionTableKey parameters

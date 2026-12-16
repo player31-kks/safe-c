@@ -105,6 +105,10 @@ module SafeCXXThread {
   header "SafeCXXThread.h"
 }
 
+module SafeCXXEffect {
+  header "SafeCXXEffect.h"
+}
+
 module SafeCXXKind {
   header "SafeCXXKind.h"
 }

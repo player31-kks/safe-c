@@ -482,6 +482,7 @@ struct Function {
   StringRef SwiftReturnOwnership;
   SwiftSafetyKind SafetyKind = SwiftSafetyKind::None;
   bool UnsafeBufferUsage = false;
+  std::optional<SafeCXXEffectKind> SafeCXXEffect;
   /* TO_UPSTREAM(BoundsSafety) ON */
   std::optional<BoundsSafetyNotes> ReturnBoundsSafety;
   /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -494,6 +495,14 @@ LLVM_YAML_IS_SEQUENCE_VECTOR(Function)
 
 namespace llvm {
 namespace yaml {
+template <> struct ScalarEnumerationTraits<SafeCXXEffectKind> {
+  static void enumeration(IO &IO, SafeCXXEffectKind &K) {
+    IO.enumCase(K, "reads", SafeCXXEffectKind::Reads);
+    IO.enumCase(K, "keeps-elements", SafeCXXEffectKind::KeepsElements);
+    IO.enumCase(K, "invalidates", SafeCXXEffectKind::Invalidates);
+  }
+};
+
 template <> struct MappingTraits<FunctionWhere> {
   static void mapping(IO &IO, FunctionWhere &W) {
     IO.mapOptional("Parameters", W.Parameters);
@@ -518,6 +527,7 @@ template <> struct MappingTraits<Function> {
                    StringRef(""));
     IO.mapOptional("SwiftSafety", F.SafetyKind, SwiftSafetyKind::None);
     IO.mapOptional("UnsafeBufferUsage", F.UnsafeBufferUsage, false);
+    IO.mapOptional("SafeCXXEffect", F.SafeCXXEffect);
     /* TO_UPSTREAM(BoundsSafety) ON */
     IO.mapOptional("BoundsSafety", F.ReturnBoundsSafety);
     /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -1238,11 +1248,16 @@ public:
     /* TO_UPSTREAM(BoundsSafety) OFF */
     std::optional<ParamInfo> This;
     convertParams(Function.Params, FI, This);
-    if constexpr (std::is_same_v<FuncOrMethodInfo, CXXMethodInfo>)
+    if constexpr (std::is_same_v<FuncOrMethodInfo, CXXMethodInfo>) {
       FI.This = This;
-    else if (This)
-      emitError("implicit instance parameter is only permitted on C++ and "
-                "Objective-C methods");
+      FI.SafeCXXEffect = Function.SafeCXXEffect;
+    } else {
+      if (This)
+        emitError("implicit instance parameter is only permitted on C++ and "
+                  "Objective-C methods");
+      if (Function.SafeCXXEffect)
+        emitError("SafeCXXEffect is only permitted on C++ methods");
+    }
     convertNullability(Function.Nullability, Function.NullabilityOfRet, FI,
                        Function.Name);
     FI.ResultType = std::string(Function.ResultType);

@@ -3474,6 +3474,19 @@ def SafeCXXThread : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
+// Safe C++: what a library method does to the elements of its object, which
+// its declaration does not say: reads (an element accessor), keeps_elements
+// (changes the object but references to elements stay valid) or invalidates.
+// Stated for a library through API notes (safecxx-std.apinotes for std).
+def SafeCXXEffect : InheritableAttr {
+  let Spellings = [Clang<"safe_cxx_effect">];
+  let Subjects = SubjectList<[CXXMethod]>;
+  let Args = [EnumArgument<"Effect", "EffectKind", /*is_string=*/false,
+                           ["reads", "keeps_elements", "invalidates"],
+                           ["Reads", "KeepsElements", "Invalidates"]>];
+  let Documentation = [Undocumented];
+}
+
 def SwiftAttr : DeclOrTypeAttr {
   let Spellings = [GNU<"swift_attr">];
   let Args = [StringArgument<"Attribute">];

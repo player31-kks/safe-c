@@ -302,6 +302,22 @@ Namespaces:
         SafeCXXKind: owner
 ```
 
+On an owner's methods, the `SafeCXXEffect` key says what a call does to the elements: `reads` (it hands out or reads
+elements, like `at` or `begin`: a borrow of the object survives it), `keeps-elements` (it adds or relinks elements and
+moves none, like `std::list::push_back`: a reference to an element survives it, an iterator does not) or `invalidates`.
+A non-const method with no entry ends every borrow into the object. `safecxx-std.apinotes` states these for the std
+containers. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
+
+```yaml
+      - Name: Vec
+        SafeCXXKind: owner
+        Methods:
+          - Name: get
+            SafeCXXEffect: reads
+          - Name: grow
+            SafeCXXEffect: invalidates
+```
+
 ## Known over-strict refusals
 
 These are safe programs the checker refuses today. Each has a rewrite that compiles. We keep them refused for now:

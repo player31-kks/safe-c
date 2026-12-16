@@ -879,7 +879,7 @@ public:
   }
 
   unsigned getUnversionedInfoSize(const CXXMethodInfo &MI) {
-    auto size = getFunctionInfoSize(MI) + 1;
+    auto size = getFunctionInfoSize(MI) + 2;
     if (MI.This)
       size += getParamInfoSize(*MI.This);
     return size;
@@ -890,6 +890,8 @@ public:
     llvm::support::endian::Writer writer(OS, llvm::endianness::little);
     flags = (flags << 1) | static_cast<bool>(MI.This);
     writer.write<uint8_t>(flags);
+    writer.write<uint8_t>(
+        MI.SafeCXXEffect ? static_cast<uint8_t>(*MI.SafeCXXEffect) + 1 : 0);
 
     emitFunctionInfo(OS, MI);
     if (MI.This)

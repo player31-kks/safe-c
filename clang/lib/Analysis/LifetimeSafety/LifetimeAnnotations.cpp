@@ -1039,7 +1039,15 @@ static bool isOwnerElementAccessor(const CXXMethodDecl &MD) {
          (hasConstTwin(MD) || isSafeCXXRangeForAccessor(MD));
 }
 
-bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
+// What a library's API notes say the method does (SafeCXXEffect), if they say.
+static std::optional<SafeCXXEffectAttr::EffectKind>
+notedEffect(const CXXMethodDecl &MD) {
+  if (const auto *A = MD.getAttr<SafeCXXEffectAttr>())
+    return A->getEffect();
+  return std::nullopt;
+}
+
+static bool isElementAccessorFromTables(const CXXMethodDecl &MD) {
   if (isOwnerElementAccessor(MD))
     return true;
   if (!isInStlNamespace(MD.getParent()))
@@ -1061,7 +1069,13 @@ bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
   return Accessors.contains(MD.getName());
 }
 
-bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD) {
+bool isSafeCXXElementAccessor(const CXXMethodDecl &MD) {
+  if (auto E = notedEffect(MD))
+    return *E == SafeCXXEffectAttr::Reads;
+  return isElementAccessorFromTables(MD);
+}
+
+static bool keepsElementReferencesFromTables(const CXXMethodDecl &MD) {
   const CXXRecordDecl *RD = MD.getParent();
   StringRef RecordName = getName(*RD);
   enum Family { None, List, ForwardList, Ordered, Unordered, Deque };
@@ -1131,6 +1145,12 @@ bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD) {
     break;
   }
   return false;
+}
+
+bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD) {
+  if (auto E = notedEffect(MD))
+    return *E == SafeCXXEffectAttr::KeepsElements;
+  return keepsElementReferencesFromTables(MD);
 }
 
 bool isSafeCXXElementAddressType(const Type *T) {
@@ -1235,7 +1255,7 @@ bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD) {
   return false;
 }
 
-bool isInvalidationMethod(const CXXMethodDecl &MD) {
+static bool isInvalidationMethodFromTables(const CXXMethodDecl &MD) {
   const CXXRecordDecl *RD = MD.getParent();
 
   // `pop_back` is excluded: it only invalidates references to the removed
@@ -1342,6 +1362,38 @@ bool isInvalidationMethod(const CXXMethodDecl &MD) {
     return false;
 
   return InvalidatingMethods->contains(MD.getName());
+}
+
+bool isInvalidationMethod(const CXXMethodDecl &MD) {
+  if (auto E = notedEffect(MD))
+    return *E == SafeCXXEffectAttr::Invalidates;
+  return isInvalidationMethodFromTables(MD);
+}
+
+std::string checkSafeCXXEffectNote(const CXXMethodDecl &MD) {
+  std::optional<SafeCXXEffectAttr::EffectKind> E = notedEffect(MD);
+  // A method without a note answers from the tables; the note, when there is
+  // one, must give the same three answers, and a method the tables single
+  // out must have one.
+  auto Is = [&](SafeCXXEffectAttr::EffectKind K) { return E && *E == K; };
+  struct {
+    const char *What;
+    bool Tables, Notes;
+  } Answers[] = {
+      {"element accessor", isElementAccessorFromTables(MD),
+       Is(SafeCXXEffectAttr::Reads)},
+      {"keeps element references", keepsElementReferencesFromTables(MD),
+       Is(SafeCXXEffectAttr::KeepsElements)},
+      {"invalidation method", isInvalidationMethodFromTables(MD),
+       Is(SafeCXXEffectAttr::Invalidates)},
+  };
+  std::string Out;
+  for (const auto &A : Answers)
+    if (A.Tables != A.Notes)
+      Out += std::string(Out.empty() ? "" : "; ") + A.What + ": tables say " +
+             (A.Tables ? "yes" : "no") + ", notes say " +
+             (A.Notes ? "yes" : "no");
+  return Out;
 }
 
 bool destructsFirstArg(const FunctionDecl &FD) {
