@@ -1,6 +1,6 @@
 -- Safe C++ borrow rules: known bug patterns are rejected, their safe neighbours accepted, and the readings
 -- of rules 2, 3 and 4 that are unsound, each with a run that reads freed memory or an overlap it misses.
-import SafeCxx.Compose
+import SafeCxx.Recv
 namespace SafeCxx
 
 open Ins
@@ -519,5 +519,121 @@ theorem algVE_bad : PBad progVE Fr.entry (CSt.init h0) (progVE 0).body := by
   refine .ins (.modify (cs := [(.param 1, [])]) (b := .param 1) (p := []) (h' := bump v [.fld 0, .elem 0])
     (.place .nil) (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [], rfl⟩, fun h => by cases h⟩) ?_
   exact .use (x := (.param 2, [], 0)) (List.mem_singleton.2 rfl) (Or.inr (bump_moved v [.fld 0, .elem 0]))
+
+
+/-! ## Recipients
+
+`twoBody` is a function of two writable references to vectors of vectors,
+`void g(std::vector<std::vector<int>>& p, std::vector<std::vector<int>>& q) { auto& y = q[0]; p.push_back({}); (void)y; }`.
+Checked on its own it is accepted: `p` and `q` are different parameters. Its run reads freed memory when `q` is
+`p` or inside it. It is the constructor a library runs, and the callback a library calls, below. -/
+
+def twoBody : List RIns := [.ins (bor 0 (pl (.param 1) [.own])), .ins (modify (pl (.param 0))), .ins (use 0)]
+
+/-! ### A constructor the library runs (`emplace_back`)
+
+`v.emplace_back(a, b)` with `a` a view of `roots` and `b` a view of `roots[0]`, both writable: the library
+forwards both to the constructor (function 1). `w` stands for `v`, which the call may reallocate. -/
+
+def fwdMain : List RIns := [.ins (bor 1 (pl v)), .ins (bor 2 (pl v [.own])), .fwd (pl w) 3 ck 1 [1, 2]]
+def progFwd (k : ElemKind) : RProg := fun f => if f = 1 then ⟨[.ref k, .ref k], twoBody⟩ else ⟨[], fwdMain⟩
+
+/-- With the constructor's kinds the call is rejected; the constructor's body is accepted on its own. -/
+theorem fwd_rejects : checkR cap (progFwd wk) fwdMain = false := by decide +kernel
+theorem fwd_ctor_ok : checkR cap (progFwd wk) twoBody = true := by decide +kernel
+
+/-- The unsound reading: forwarded arguments taken as read-only (the library function's `Args&&...`, which
+writes nothing itself). The checker then accepts every function of the program. -/
+theorem fwd_asConst_accepts (f : Nat) : checkR cap (progFwd ck) (progFwd ck f).body = true := by
+  unfold progFwd; split <;> decide +kernel
+
+/-- And the program it accepted, run with the constructor the library really calls, reads freed memory. -/
+theorem fwd_asConst_bad : PBad (progFwd wk).elab Fr.entry (CSt.init h0) (fwdMain.flatMap (RIns.elab (progFwd ck))) := by
+  refine .ins (.bor (cs := [(v, [])]) (.place .nil)) ?_
+  refine .ins (.bor (cs := [(v, [.elem 0])]) (.place (.own 0 .nil))) ?_
+  refine .callIn (bs := [.ref (v, []), .ref (v, [.elem 0])])
+    (.cons (.ref (cs := [(v, [])]) (.held (.cons ⟨rfl, .nil⟩ .nil)) (List.mem_singleton.2 rfl))
+      (.cons (.ref (cs := [(v, [.elem 0])]) (.held (.cons ⟨rfl, .nil⟩ .nil)) (List.mem_singleton.2 rfl)) .nil))
+    (fun _ _ _ _ => ⟨fun _ => rfl, fun h => by cases h⟩) ?_
+  refine .ins (.bor (cs := [(.param 1, [.elem 0])]) (.place (.own 0 .nil))) ?_
+  refine .ins (.modify (cs := [(.param 0, [])]) (b := .param 0) (p := []) (h' := bump v [.fld 0, .elem 0, .elem 0])
+    (.place .nil) (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [.elem 0], rfl⟩, fun h => by cases h⟩) ?_
+  exact .use (x := (.param 1, [.elem 0], 0)) (List.mem_singleton.2 rfl)
+    (Or.inr (bump_moved v [.fld 0, .elem 0, .elem 0]))
+
+/-! ### A callback the library calls (`std::sort`, `std::equal`)
+
+The library calls the user's function 1 on elements of `v` (`v.*`), possibly the same element for both
+parameters. -/
+
+def cbMain : List RIns := [.callback 1 (pl v [.own])]
+def progCb (k : ElemKind) : RProg := fun f => if f = 1 then ⟨[.ref k, .ref k], twoBody⟩ else ⟨[], cbMain⟩
+
+/-- Writable parameters are rejected at the callback; read-only ones are accepted, and then no run is bad. -/
+theorem callback_writable_rejected : checkR cap (progCb wk) cbMain = false := by decide +kernel
+theorem callback_const_ok (f : Nat) : checkR cap (progCb ck) (progCb ck f).body = true := by
+  unfold progCb; split <;> decide +kernel
+theorem callback_const_safe (f : Nat) (G : Heap) : ¬ PBad (progCb ck).elab Fr.entry (CSt.init G) ((progCb ck).elab f).body :=
+  recipients_sound callback_const_ok f G
+
+/-- The unsound reading: a callback may take writable parameters. There is no checked call site, so nothing
+compares them: the step is the call without the overlap check. It accepts, and so does the callback's body. -/
+def callbackUnchecked (cap : Nat) (P : RProg) (st : St) (f : Nat) (e : Ex) : Option St :=
+  (evalArgs cap st ((P f).params.map fun _ => .ref e) (P f).params).map fun as => kill st (callKill cap as)
+theorem callback_unchecked_accepts : (callbackUnchecked cap (progCb wk) St.init 1 (pl v [.own])).isSome = true := by
+  decide +kernel
+theorem callback_body_ok : checkR cap (progCb wk) twoBody = true := by decide +kernel
+
+/-- The library hands the same element to both parameters, and the run reads freed memory. -/
+theorem callback_writable_bad : PBad (progCb wk).elab Fr.entry (CSt.init h0) (cbMain.flatMap (RIns.elab (progCb wk))) := by
+  refine .callIn (bs := [.ref (v, [.elem 0]), .ref (v, [.elem 0])])
+    (.cons (.ref (cs := [(v, [.elem 0])]) (.place (.own 0 .nil)) (List.mem_singleton.2 rfl))
+      (.cons (.ref (cs := [(v, [.elem 0])]) (.place (.own 0 .nil)) (List.mem_singleton.2 rfl)) .nil))
+    (fun _ _ _ _ => ⟨fun _ => rfl, fun h => by cases h⟩) ?_
+  refine .ins (.bor (cs := [(.param 1, [.elem 0])]) (.place (.own 0 .nil))) ?_
+  refine .ins (.modify (cs := [(.param 0, [])]) (b := .param 0) (p := []) (h' := bump v [.fld 0, .elem 0, .elem 0])
+    (.place .nil) (List.mem_singleton.2 rfl) ⟨rfl, bump_write ⟨[], 0, [], rfl⟩, fun h => by cases h⟩) ?_
+  exact .use (x := (.param 1, [.elem 0], 0)) (List.mem_singleton.2 rfl)
+    (Or.inr (bump_moved v [.fld 0, .elem 0, .elem 0]))
+
+/-! ### The other recipients, on the spike programs
+
+`progR ps main`: function 1 takes `ps` (its body does not matter to the caller), function 0 runs `main`. -/
+
+def progR (ps : List Par) (main : List RIns) : RProg := fun f => if f = 1 then ⟨ps, []⟩ else ⟨[], main⟩
+
+/-- `Two{a, b}` (merge-03, merge-11): two writable views of `roots` and `roots[0]`, rejected; of `roots` and
+`others`, accepted; with read-only views, accepted. -/
+def aggMain (k : ElemKind) (second : Base) : List RIns :=
+  [.ins (bor 1 (pl v)), .ins (bor 2 (pl second [.own])), .agg 3 [(1, k), (2, k)]]
+theorem aggregate_rejected : checkR cap (progR [] (aggMain wk v)) (aggMain wk v) = false := by decide +kernel
+theorem aggregate_apart_ok : checkR cap (progR [] (aggMain wk w)) (aggMain wk w) = true := by decide +kernel
+theorem aggregate_const_ok : checkR cap (progR [] (aggMain ck v)) (aggMain ck v) = true := by decide +kernel
+
+/-- `t[0] = span(roots); t[1] = span(roots[0].children);` (merge-09): the second store is rejected. -/
+def storeMain (second : Base) : List RIns :=
+  [.ins (bor 1 (pl v)), .ins (bor 2 (pl second [.own])), .agg 3 [(1, wk)], .store 3 wk [(2, wk)]]
+theorem store_into_array_rejected : checkR cap (progR [] (storeMain v)) (storeMain v) = false := by decide +kernel
+theorem store_apart_ok : checkR cap (progR [] (storeMain w)) (storeMain w) = true := by decide +kernel
+
+/-- `[&s](std::string_view sv) { s.append(...); sv[3]; }(s)` (merge-08): a capture that can write and a call
+argument into it, rejected; an argument apart from it, accepted. -/
+def lamMain (arg : Base) : List RIns := [.lam 1 [.ref (pl v)] [.ref (pl arg [.own])]]
+theorem lambda_capture_and_param_rejected : checkR cap (progR [.ref wk, .ref ck] (lamMain v)) (lamMain v) = false := by
+  decide +kernel
+theorem lambda_apart_ok : checkR cap (progR [.ref wk, .ref ck] (lamMain w)) (lamMain w) = true := by decide +kernel
+
+/-- `T x(a, b)` (merge-04): a constructor of two writable views of `roots` and `roots[0]`, rejected. -/
+def ctorMain (second : Base) : List RIns := [.ins (bor 1 (pl v)), .ins (bor 2 (pl second [.own])), .ctor 3 1 [1, 2]]
+theorem ctor_rejected : checkR cap (progR [.ref wk, .ref wk] (ctorMain v)) (ctorMain v) = false := by decide +kernel
+theorem ctor_apart_ok : checkR cap (progR [.ref wk, .ref wk] (ctorMain w)) (ctorMain w) = true := by decide +kernel
+
+/-- `push(v, v[0])` with `s [[clang::lifetime_capture_by(out)]]` (capture-by-09): rejected; `push(v, w[0])`
+accepted, and then `v` holds the loans of `w[0]`. -/
+def capMain (src : Base) : List RIns :=
+  [.ins (bor 1 (pl src [.own])), .captureBy 1 [.ref (pl v), heldArg 1] 4 ck [(1, ck)]]
+theorem capture_by_overlap_rejected : checkR cap (progR [.ref wk, .ref ck] (capMain v)) (capMain v) = false := by
+  decide +kernel
+theorem capture_by_apart_ok : checkR cap (progR [.ref wk, .ref ck] (capMain w)) (capMain w) = true := by decide +kernel
 
 end SafeCxx

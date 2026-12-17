@@ -14,6 +14,8 @@ the proofs assume about the library.
 | `Defs.lean` | Paths and loans, the checker (rules 1 to 6), and the abstract heap and concrete runs it is judged by |
 | `Sound.lean` | The soundness theorems |
 | `Compose.lean` | Programs of functions and calls, the checker at a call, runs of a whole program, and `program_sound` |
+| `Recv.lean` | One recipient judgement (`Recv.check`), programs written with every recipient the compiler lists (`RIns`), and `recipients_sound` |
+| `Recipients.lean` | The compiler's `Merge` kinds, each with the constructs and theorems that cover it; `check.sh` fails on a kind with no row |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
 ## What is modeled
@@ -81,6 +83,29 @@ the proofs assume about the library.
   call-site rule with the captures as extra arguments (`alg_step`, by definition), so `call_bridge` and
   `program_sound` cover it (`alg_bridge`). Rule 5 then compares each capture with the range and each pair
   of captures (finding 9).
+- **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
+  on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
+  `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
+  one of them (a frame: the parameter's kind; a value: a write through the element may move memory). A body is
+  written with `RIns`, one construct per recipient, and each elaborates to a call or a value built:
+  - `call`: a function, method (object first), operator, user-defined literal, or coroutine call (`call_recv`);
+  - `ctor x f rs`: `T x(a, b)`, a call of the constructor `f`, after which `x` holds the borrows;
+  - `fwd obj x kx f rs`: `v.emplace_back(a, b)`, `std::optional<T>(std::in_place, a, b)`, `o.emplace(a, b)`. A
+    library call whose recipient is the constructor `f`: the forwarded borrows are checked with `f`'s parameter
+    kinds, not the library function's, then `obj` is changed and `x` holds the borrows;
+  - `agg`: `Two{a, b}`, an array or list of views (`multi_recv`);
+  - `store x kx es`: `t[i] = s`, `v.push_back(s)`: the value `x` receives its own contents and the new borrows.
+    Checking each store against everything the value holds gives the finished value the overlap property, element
+    by element, in both directions (`store_recv`);
+  - `lam f caps args`: a lambda that runs only during the call (given to an algorithm, a `noescape` parameter, or
+    called at once), a call of its body with the captures then the arguments. The compiler refuses a lambda that
+    borrows and may outlive the call;
+  - `callback f e`: the library calls `f` with elements `e` of a range, possibly the same one for every
+    parameter. The check passes only if the parameters cannot write, which is the compiler's rule for callbacks;
+  - `captureBy f args x kx es`: a call with a `[[clang::lifetime_capture_by(out)]]` argument, then a store into
+    `out`. This ties the out-parameter step to a call: a store has the effect of `outFlow` (`store_effect`).
+
+  `recv_checked`: every recipient the checker accepts passes `Recv.check` on its inputs.
 
 ## Calls
 
@@ -145,11 +170,23 @@ assumed:
   refuses returning one, by keeping a changeable parameter's contents live to the end); a trusted callee
   (a declaration, an `__unsafe` body) is trusted to keep to it, or to its `[[clang::lifetime_capture_by]]`
   attributes, which narrow `ins` per argument. That a run in which the callee stores fewer places is
-  covered (the may-point set only shrinks) is not proved as a lemma, and the `outFlow` step is not yet
-  tied to `call` in `Compose.lean`: a caller's call is modeled as the `call` step followed by an
-  `outFlow`.
+  covered (the may-point set only shrinks) is not proved as a lemma. `RIns.captureBy` in `Recv.lean` ties the
+  step to a call: the call, then a store into `out`, whose effect is `outFlow` (`store_effect`).
 
-`program_sound` rests on these assumptions, beyond the library assumption below:
+For every recipient:
+
+```lean
+theorem recipients_sound {cap : Nat} {P : RProg} (hP : ∀ f, checkR cap P (P f).body = true) (f : Nat) (G : Heap) :
+    ¬ PBad P.elab Fr.entry (CSt.init G) (P.elab f).body
+```
+
+A program of plain calls is a program of recipients, so it implies `program_sound`
+(`program_sound_of_recipients`). `Recipients.lean` lists each kind the compiler marks `Merge` in
+`clang/include/clang/Sema/SafeCXXKinds.def` with the constructs and theorems that cover it; `check.sh` fails if
+a `Merge` kind has no row or a row is not a `Merge` kind, and the build fails if a row names a construct or
+theorem that does not exist.
+
+`program_sound` and `recipients_sound` rest on these assumptions, beyond the library assumption below:
 
 - **Kinds are right.** A write goes only where the place's kind allows it (the compiler's const check),
   and a write where the kind owns nothing moves nothing (`FW`). A call binds a parameter only to a place
@@ -167,6 +204,17 @@ assumed:
   exemption. Two iterators of one range may point to the same element, so the callee's picture is not
   `Faithful` there; the compiler instead gives each iterator the loans of the others and checks at the
   call that the two ends have the same loan path. A proof would need a relation that allows that aliasing.
+- **A library function that forwards arguments to a constructor runs that constructor on them** (`emplace_back`,
+  `emplace`, `std::in_place`) and does nothing else with them, so the recipient is the constructor and its
+  parameter kinds are the ones checked (`RIns.fwd`). Reading the forwarded arguments as read-only, because the
+  library function only forwards them, is unsound (`fwd_asConst_bad`).
+- **A library callback may get any elements of its range**, the same one for several parameters. The model
+  binds every parameter to some element (`RIns.callback`), which covers that; a library that passes a callback
+  something else (a copy, an accumulator) is outside it.
+- **A value keeps the loans its elements had when they went in.** It holds copies of the views, so rebinding the
+  borrow a copy was made from does not change it. The model checks a value where it is built or stored into
+  (`agg`, `store`) and again where a function is given it as elements (a `.many` argument); that the second check
+  always passes when the first did is argued, not proved over runs.
 
 ## The library assumption
 
@@ -241,6 +289,10 @@ For a function given a value holding several borrows, the proofs also assume:
 | `modify_range_kills_iter`, `modify_elem_keeps_iter` | (g) A change to the container invalidates the loop's iterator; a change to the pass's element does not. |
 | `alg_step` | (h) The rule at a call of an algorithm with a lambda is the checker's call step with the captures as extra arguments. |
 | `alg_bridge`, `alg_keeps_no_borrow` | (h) At an algorithm call the rule accepts, the callee's frame is right (`call_bridge`); after it the caller holds no borrow of the lambda. |
+| `recv_checked` | Every recipient the checker accepts passes the one overlap check (`Recv.check`) on its inputs, with the recipient's kinds. |
+| `call_recv`, `multi_recv` | A call is the recipient whose kinds are the callee's parameters; building a value is the recipient whose kinds are "a write through it may move memory". |
+| `store_recv`, `store_effect` | A store checked against everything the value holds gives the value the overlap property element by element; its effect is `outFlow`. |
+| `recipients_sound`, `program_sound_of_recipients` | No run of a program written with every recipient kind, accepted by the checker, uses a dangling borrow; this implies `program_sound`. |
 
 `Holes.lean` checks, with the checker as written: `int& r = v[0]; v.push_back(1); r` (rejected);
 `f(v, v[0])` (rejected); `s.v[0]` then `s.v.push_back` (rejected) and `s.w.push_back` (accepted); `vv[0][0]`
@@ -277,6 +329,15 @@ program, filling `views` in a loop and calling `visit(views)` passes the checker
 compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_back(1); e; })`
 (`rangeOnly_accepts`), whose run reads freed memory (`algVE_bad`); the call-site rule rejects it
 (`alg_captures_overlap`, `alg_rejects`).
+Recipients, on the spike programs: `v.emplace_back(a, b)` with writable views of `roots` and `roots[0]` is
+rejected with the constructor's kinds (`fwd_rejects`); read as read-only forwarded arguments it is accepted
+(`fwd_asConst_accepts`) and the run with the real constructor reads freed memory (`fwd_asConst_bad`). A
+callback with writable parameters is rejected (`callback_writable_rejected`); a step that skips the check
+accepts it (`callback_unchecked_accepts`), its body passes, and the library handing it one element twice reads
+freed memory (`callback_writable_bad`); with read-only parameters it is accepted and no run is bad
+(`callback_const_safe`). `Two{a, b}`, `T x(a, b)`, a second store into an array of views, a capture with a call
+argument into it, and `push(v, v[0])` with `lifetime_capture_by` are rejected; the same with places apart are
+accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 
 ## Where the rules had to be read one way
 
@@ -336,8 +397,8 @@ compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_bac
 - Shared ownership (`shared_ptr`, any type whose copies share storage).
 - View classes (user-written view types, view fields, lifetimebound annotations and their checks).
 - `__unsafe` blocks and signatures.
-- Lambdas and captures beyond a lambda passed straight to an algorithm (a named lambda appears only as the
-  view examples in `Holes.lean`), coroutines beyond `co_await` (a `suspend` step: other code runs that
+- Lambdas beyond one that runs only during a call (`RIns.lam`; the compiler refuses a lambda that borrows and
+  may outlive the call), coroutines beyond `co_await` (a `suspend` step: other code runs that
   writes only storage of its own, so every loan stays as it was), and borrows stored in objects or globals.
 - Templates: the model is of one instantiated function.
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
@@ -358,10 +419,8 @@ compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_bac
 - Of the overlap rule: how the compiler decides an element's kind from its type (non-const, not trivially
   destructible, reached through a reference, pointer, iterator, span, std holder, base or field of a
   checked view class); the model takes the kind as given. That `optional`, `unique_ptr` and `shared_ptr`
-  hold one view at most is the one-element case. A library that hands two elements of one value to a
-  callback (`std::ranges::is_sorted`) gives the callback two parameters rather than one parameter with two
-  elements; the argument is the same, but only the one-parameter form is modeled. The rule is checked on
-  values formed by `multi` or as a `.many` argument at a call, all elements at once; a value built by a
-  sequence of insertions (`push_back`, `emplace`, assigning an element) is the same check once every
-  insertion compares in both directions (finding 7). Parameter and return types are covered only as the
+  hold one view at most is the one-element case. A library that hands elements of a range to a
+  callback is `RIns.callback`. A value built by a sequence of insertions (`push_back`, `emplace`, assigning an
+  element) is checked at each insertion against everything already in it, which gives the finished value the
+  overlap property in both directions (`store_recv`, finding 7). Parameter and return types are covered only as the
   value a caller formed; a value later changed (an element replaced, removed or reordered) is not modeled.
