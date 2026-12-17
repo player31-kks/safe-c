@@ -2290,6 +2290,62 @@ static StringRef stdRecordName(QualType T) {
   return getSafeCXXStdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+std::optional<bool> getSafeCXXOwnsNote(const CXXRecordDecl *RD) {
+  // Trusted only for a library class, as the effect notes are.
+  auto From = [](const CXXRecordDecl *D) -> std::optional<bool> {
+    const auto *A = D ? D->getAttr<SafeCXXOwnsAttr>() : nullptr;
+    if (A && A->isImplicit() &&
+        D->getASTContext().getSourceManager().isInSystemHeader(
+            D->getLocation()))
+      return A->getOwns();
+    return std::nullopt;
+  };
+  if (!RD || !isInStd(RD))
+    return std::nullopt;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Candidates = {RD};
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    Candidates.push_back(CTSD->getSpecializedTemplate()->getTemplatedDecl());
+  if (const CXXRecordDecl *P = RD->getTemplateInstantiationPattern())
+    Candidates.push_back(P);
+  // The note may sit on any declaration: libc++ declares a class template
+  // first in a forward header, and a specialization not yet instantiated
+  // names that declaration.
+  for (const CXXRecordDecl *C : Candidates)
+    for (const CXXRecordDecl *D = C->getMostRecentDecl(); D;
+         D = D->getPreviousDecl())
+      if (auto O = From(D))
+        return O;
+  return std::nullopt;
+}
+
+// The std classes Safe C++ knows hold a borrow by what they are, before any
+// note: a view, an iterator, a reference proxy, a non-owning callable.
+static bool isKnownStdBorrower(QualType T, StringRef N) {
+  if (isGslPointerType(T))
+    return true;
+  if (N == "subrange" || N == "ref_view" ||
+      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
+       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+    return true;
+  return !N.empty() && (N == "reference_wrapper" || N == "initializer_list" ||
+                        N == "move_only_function" || N == "function_ref" ||
+                        N.contains("reference") || isLibraryIteratorType(T));
+}
+
+// A class with no data (a comparator, an allocator, a tag, a ranges
+// algorithm object) holds nothing, so it holds no borrow.
+static bool holdsNoData(const CXXRecordDecl *RD) {
+  return RD->hasDefinition() && RD->isEmpty();
+}
+
+bool hasSafeCXXStdBorrowDecision(QualType T) {
+  T = T.getCanonicalType().getNonReferenceType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  StringRef N = getSafeCXXStdRecordName(RD);
+  return N.empty() || isKnownStdBorrower(T, N) || holdsNoData(RD) ||
+         getSafeCXXOwnsNote(RD).has_value();
+}
+
 static bool
 containsSafeCXXBorrow(QualType T, unsigned Depth,
                       llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
@@ -2312,21 +2368,28 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
   // looked at once.
   if (!Seen.insert(RD->getCanonicalDecl()).second)
     return false;
-  if (isGslPointerType(T))
-    return true;
   StringRef N = stdRecordName(T);
-  // A node handle owns the node it holds.
-  if (N.contains("node_handle"))
-    return false;
   // Range views (take_view, ref_view, subrange, ...) refer to their range.
-  if (N == "subrange" || N == "ref_view" ||
-      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
-       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+  if (isKnownStdBorrower(T, N))
     return true;
-  if (!N.empty() && (N == "reference_wrapper" || N == "initializer_list" ||
-                     N == "move_only_function" || N == "function_ref" ||
-                     N.contains("reference") || isLibraryIteratorType(T)))
-    return true;
+  // Fails closed: a std class holds a borrow unless its note says it owns
+  // its data (std::error_code points at its category; its name says
+  // nothing).
+  if (!N.empty() && getSafeCXXOwnsNote(RD) != true)
+    return !holdsNoData(RD);
+  // A node handle owns its node, whose element is the container's: its
+  // template arguments are the library's node types, which hold raw
+  // pointers to their neighbours.
+  if (N.contains("node_handle")) {
+    for (StringRef Member : {"value_type", "key_type", "mapped_type"})
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get(Member)))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND);
+            TD && containsSafeCXXBorrow(TD->getUnderlyingType(), Depth + 1,
+                                        Seen))
+          return true;
+    return false;
+  }
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
     for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
       if (A.getKind() == TemplateArgument::Type &&
