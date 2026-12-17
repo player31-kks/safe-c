@@ -373,6 +373,8 @@ export const LIBMEMBERS_KNOWN: [RegExp, string][] = [
   [/\/(data|get)\(\)/, "another rule: a raw pointer result"],
   [/^shared_ptr\//, "another rule: a shared_ptr to a non-const object"],
   [/\/(and_then|transform|or_else)\(/, "another rule: a callable with writable reference parameters"],
+  [/^string\/operator\[\]\(size_type\)\//, "another rule: writing a std::string through []"],
+  [/^unique_ptr\/operator\*\(\)c\//, "another rule: a non-const object through a const unique_ptr"],
 ];
 
 export type LibProg = { id: string; src: string; expect: "accept" | "refuse"; why: string; known?: string };
