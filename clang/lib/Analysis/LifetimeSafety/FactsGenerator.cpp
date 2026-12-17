@@ -249,26 +249,44 @@ void FactsGenerator::run() {
     EscapesInCurrentBlock.clear();
     CurrentBlock = Block;
     // Safe C++: an exception leaves the try block without its scope ends, so
-    // entering a handler ends everything declared inside the try block.
+    // entering a handler ends everything declared inside the try block,
+    // including the temporaries its references extend.
+    // The temporaries come from the AST, not ExtendedTemporaries: without EH
+    // edges a handler can come before the try body in the block order, so the
+    // map may not hold them yet.
     if (AC.getASTContext().getLangOpts().SafeCXX)
       if (const auto *Catch = dyn_cast_or_null<CXXCatchStmt>(Block->getLabel()))
         if (const auto *Try = dyn_cast_or_null<CXXTryStmt>(
                 AC.getParentMap().getParent(Catch))) {
           struct Locals : RecursiveASTVisitor<Locals> {
             llvm::SmallVector<const VarDecl *, 8> Vars;
+            llvm::SmallVector<const MaterializeTemporaryExpr *, 4> Temps;
             bool TraverseLambdaExpr(LambdaExpr *) { return true; }
             bool VisitVarDecl(VarDecl *VD) {
               if (VD->isLocalVarDecl() || VD->isExceptionVariable())
                 Vars.push_back(VD);
               return true;
             }
+            bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *MTE) {
+              if (MTE->getStorageDuration() == SD_Automatic &&
+                  MTE->getExtendingDecl())
+                Temps.push_back(MTE);
+              return true;
+            }
           } L;
           L.TraverseStmt(const_cast<CompoundStmt *>(Try->getTryBlock()));
           for (const VarDecl *VD : L.Vars)
             invalidateAtTrustedDestructor(VD, Catch->getBeginLoc());
+          for (const MaterializeTemporaryExpr *MTE : L.Temps)
+            if (OriginList *List = getOriginsList(*MTE))
+              invalidateAtTrustedDestructor(MTE->getType(),
+                                            List->peelOuterOrigin(), MTE);
           for (const VarDecl *VD : L.Vars)
             CurrentBlockFacts.push_back(FactMgr.createFact<ExpireFact>(
                 AccessPath(VD), Catch->getBeginLoc(), std::nullopt));
+          for (const MaterializeTemporaryExpr *MTE : L.Temps)
+            CurrentBlockFacts.push_back(FactMgr.createFact<ExpireFact>(
+                AccessPath(MTE), Catch->getBeginLoc()));
         }
     if (Block == &Cfg.getEntry())
       CurrentBlockFacts.append(PlaceholderLoanFacts.begin(),
