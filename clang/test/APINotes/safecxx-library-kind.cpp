@@ -1,21 +1,25 @@
-// API notes keys for a library's classes and functions under -fsafe-cxx:
-//   SafeCXXKind: library   a plain library class (a mutex, an executor): checked
-//                          code may call its methods; unlike owner it claims no
-//                          container semantics, unlike view no borrow, and its
-//                          fields hold no borrows. A method's result that may
-//                          hold a borrow borrows the object.
-//   SafeCXXCallable: false checked code may not call this function; the
-//                          library's own templates still may (Availability:
-//                          none would break them too).
-//   SafeCXXCallable: true  vouches for a free function its parameters do not.
-// Each key attaches the attribute a library may write in its header instead
-// ([[clang::safe_cxx_kind(library)]], [[clang::safe_cxx_callable(yes|no)]]);
-// SemaCXX/safe-cxx-library-kind-attr.cpp checks the same file with those.
+// Safe C++ library marks, written two ways: as API notes (notes/) and as
+// attributes in the library's own header (attrs/). use.cpp is one file, run
+// against each, and gets the same verdicts.
+//
+//   notes key                attribute in the header
+//   TrustedInterface: true   [[clang::trusted_interface]], on a class or a
+//                            function; or capability("...") on a lock class
+//   UnsafeBufferUsage: true  [[clang::unsafe_buffer_usage]]
+//
+// On a class, TrustedInterface means: checked code may call its methods;
+// unlike owner it claims no container semantics, unlike view no borrow, and
+// its fields hold no borrows. A method's result that may hold a borrow borrows the object. A
+// lock (Thread Safety Analysis capability) is a library class without a mark.
+// On a function, TrustedInterface vouches for it where its parameters do not.
+// unsafe_buffer_usage keeps a function from checked code; the library's own
+// templates still call it (Availability: none would break them too).
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -fapinotes -isystem %t/sys -verify %t/use.cpp
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -isystem %t/sys -verify=nonotes %t/plain.cpp
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -fapinotes -isystem %t/common -isystem %t/notes -verify %t/use.cpp
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -isystem %t/common -isystem %t/attrs -verify %t/use.cpp
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -isystem %t/common -isystem %t/notes -verify=nonotes %t/plain.cpp
 
-//--- sys/coroutine
+//--- common/coroutine
 #pragma clang system_header
 #pragma once
 #define _LIBCPP_VERSION 1
@@ -50,7 +54,7 @@ struct suspend_always {
 };
 } // namespace std
 
-//--- sys/lib.h
+//--- notes/lib.h
 #pragma clang system_header
 #pragma once
 #include <coroutine>
@@ -70,7 +74,6 @@ struct task {
   void resume();
   void *h_ = nullptr;
 };
-class pool;
 class mutex;
 struct lock_op {
   lock_op(mutex &m) : m_(&m) {}
@@ -97,28 +100,75 @@ template <class F> void drive(F f) {
 }
 } // namespace lib
 
-//--- sys/APINotes.apinotes
+//--- notes/APINotes.apinotes
 Name: lib
 Namespaces:
   - Name: lib
     Functions:
       - Name: code
-        SafeCXXCallable: true
+        TrustedInterface: true
       - Name: drive
-        SafeCXXCallable: true
+        TrustedInterface: true
     Tags:
       - Name: task
         SafeCXXKind: owner
         Methods:
           - Name: resume
-            SafeCXXCallable: false
+            UnsafeBufferUsage: true
       - Name: mutex
-        SafeCXXKind: library
+        TrustedInterface: true
         Methods:
           - Name: native_handle
-            SafeCXXCallable: false
+            UnsafeBufferUsage: true
       - Name: lock_op
-        SafeCXXKind: library
+        TrustedInterface: true
+
+//--- attrs/lib.h
+#pragma clang system_header
+#pragma once
+#include <coroutine>
+namespace lib {
+struct [[gsl::Owner]] task {
+  struct promise_type {
+    task get_return_object() noexcept;
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() noexcept {}
+    void unhandled_exception() noexcept {}
+  };
+  task(task &&o) noexcept : h_(o.h_) { o.h_ = nullptr; }
+  task(const task &) = delete;
+  ~task();
+  bool done() const;
+  [[clang::unsafe_buffer_usage]] void resume();
+  void *h_ = nullptr;
+};
+class mutex;
+struct [[clang::trusted_interface]] lock_op {
+  lock_op(mutex &m) : m_(&m) {}
+  bool await_ready() const noexcept;
+  mutex *m_;
+};
+// A lock: Thread Safety Analysis capability makes it a library class.
+class __attribute__((capability("mutex"))) mutex {
+public:
+  mutex();
+  bool try_lock();
+  void unlock();
+  lock_op lock() { return lock_op(*this); }
+  [[clang::unsafe_buffer_usage]] void *native_handle();
+private:
+  void *state_ = nullptr;
+};
+enum class status { ok, failed };
+[[clang::trusted_interface]] int code(status s);
+int other(status s);
+// Library code: calls what checked code may not.
+template <class F> [[clang::trusted_interface]] void drive(F f) {
+  task t = f();
+  t.resume();
+}
+} // namespace lib
 
 //--- use.cpp
 #include <lib.h>
@@ -128,10 +178,10 @@ int use(lib::mutex &m) {
     m.unlock();
   auto op = m.lock();
   (void)op.await_ready();
-  (void)m.native_handle(); // expected-error {{'native_handle' is not allowed in Safe C++; the library's API notes say checked code may not call it (SafeCXXCallable: false)}}
+  (void)m.native_handle(); // expected-error {{'native_handle', marked [[clang::unsafe_buffer_usage]], is not allowed in Safe C++}}
   lib::drive(work);        // calls task::resume inside the library: fine
   lib::task t = work();
-  t.resume(); // expected-error {{'resume' is not allowed in Safe C++; the library's API notes say checked code may not call it}}
+  t.resume(); // expected-error {{'resume', marked [[clang::unsafe_buffer_usage]], is not allowed in Safe C++}}
   (void)t.done();
   (void)lib::other(lib::status::ok); // expected-error {{'other' is not allowed in Safe C++; it is not on the Safe C++ library list}}
   return lib::code(lib::status::ok);
@@ -150,3 +200,4 @@ void use(lib::mutex &m) { // nonotes-error {{a parameter that is a non-const ref
   m.unlock(); // nonotes-error {{'unlock' is not allowed in Safe C++; it is not on the Safe C++ library list}}
   (void)lib::code(lib::status::ok); // nonotes-error {{'code' is not allowed in Safe C++}}
 }
+

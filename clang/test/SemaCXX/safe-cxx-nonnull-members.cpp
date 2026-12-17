@@ -19,7 +19,7 @@ struct NoInit {
   int get() { return *p; }
 };
 int noInit() {
-  NoInit t; // expected-error {{the constructor the compiler writes for 'NoInit', which leaves non-null member 'p' empty is not allowed in Safe C++; give 'p' a default member initializer (= std::make_unique<...>(...)), write a constructor that sets it, or declare it _Nullable}} expected-note {{in implicit default constructor for 'NoInit' first required here}}
+  NoInit t; // expected-error {{the constructor the compiler writes for 'NoInit', which leaves non-null member 'p' empty is not allowed in Safe C++; give 'p' a default member initializer (= std::make_unique<...>(...)), write a constructor that sets it, or declare it 'std::unique_ptr<int> _Nullable p'}} expected-note {{in implicit default constructor for 'NoInit' first required here}}
   return t.get();
 }
 
@@ -29,7 +29,7 @@ struct Middle {
   std::unique_ptr<int> p = std::make_unique<int>(1);
   int get() { return *p; }
   void refill() {
-    p.reset(); // expected-error {{resetting non-null member 'p' is not allowed in Safe C++; assign a new value with std::make_unique, or declare it _Nullable and check it before use}}
+    p.reset(); // expected-error {{resetting non-null member 'p' is not allowed in Safe C++; assign a new value with std::make_unique, or declare it 'std::unique_ptr<int> _Nullable p' and check it before use}}
     int v = get();
     p = std::make_unique<int>(v + 1);
   }
@@ -39,7 +39,7 @@ struct Middle {
 struct Ctors {
   std::unique_ptr<int> p;
   std::shared_ptr<int> s;
-  Ctors() : s(std::make_shared<int>(1)) {} // expected-error {{a constructor that leaves non-null member 'p' empty or possibly null is not allowed in Safe C++; initialize it in the member initializer list or with a default member initializer, from std::make_unique(...) or a pointer checked non-null, or declare it _Nullable}}
+  Ctors() : s(std::make_shared<int>(1)) {} // expected-error {{a constructor that leaves non-null member 'p' empty or possibly null is not allowed in Safe C++; initialize it in the member initializer list or with a default member initializer, from std::make_unique(...) or a pointer checked non-null, or declare it 'std::unique_ptr<int> _Nullable p'}}
   explicit Ctors(int) : p(nullptr), s(std::make_shared<int>(1)) {} // expected-error {{a constructor that leaves non-null member 'p' empty or possibly null}}
   // A parameter may be empty, _Nonnull or not.
   explicit Ctors(std::unique_ptr<int> q) : p(std::move(q)), s(std::make_shared<int>(2)) {} // expected-error {{a constructor that leaves non-null member 'p' empty or possibly null}}
@@ -58,27 +58,27 @@ struct Agg {
   std::unique_ptr<int> p;
   int n = 0;
 };
-Agg aggNull() { return Agg{nullptr, 1}; } // expected-error {{initializing non-null member 'p' with a value that may be null is not allowed in Safe C++; initialize it with std::make_unique(...) or a pointer checked non-null, or declare it _Nullable}}
+Agg aggNull() { return Agg{nullptr, 1}; } // expected-error {{initializing non-null member 'p' with a value that may be null is not allowed in Safe C++; initialize it with std::make_unique(...) or a pointer checked non-null, or declare it 'std::unique_ptr<int> _Nullable p'}}
 Agg aggEmpty() { return Agg{}; } // expected-error {{initializing non-null member 'p' with a value that may be null}}
 
 // What may empty a non-null member is refused where it happens.
 struct Ops {
   std::unique_ptr<T> p = std::make_unique<T>();
   std::shared_ptr<T> s = std::make_shared<T>();
-  T *release() { return p.release(); } // expected-error {{releasing non-null member 'p' is not allowed in Safe C++; assign a new value with std::make_unique, or declare it _Nullable and check it before use}}
-  void assignNull() { p = nullptr; } // expected-error {{assigning a value that may be null to non-null member 'p' is not allowed in Safe C++; assign std::make_unique(...) or a pointer checked non-null first, or declare it _Nullable}}
+  T *release() { return p.release(); } // expected-error {{releasing non-null member 'p' is not allowed in Safe C++; assign a new value with std::make_unique, or declare it 'std::unique_ptr<T> _Nullable p' and check it before use}}
+  void assignNull() { p = nullptr; } // expected-error {{assigning a value that may be null to non-null member 'p' is not allowed in Safe C++; assign std::make_unique(...) or a pointer checked non-null first, or declare it 'std::unique_ptr<T> _Nullable p'}}
   void assignEmpty() { p = {}; } // expected-error {{assigning a value that may be null to non-null member 'p'}}
   void assignParam(std::unique_ptr<T> q) { p = std::move(q); } // expected-error {{assigning a value that may be null to non-null member 'p'}}
   void swapParam(std::unique_ptr<T> q) { p.swap(q); } // expected-error {{swapping non-null member 'p' with a value that may be null is not allowed in Safe C++; swap it with another non-null member or a pointer checked non-null, or declare it _Nullable}}
   void stdSwap(std::unique_ptr<T> _Nullable &r) { std::swap(p, r); } // expected-error {{swapping non-null member 'p' with a value that may be null}}
   std::unique_ptr<T> moveOut() { return std::move(p); } // expected-error {{moving out of non-null member 'p' is not allowed in Safe C++; it would be empty afterwards; use std::exchange(p, std::make_unique(...)) to take it and put a new value in, or declare it _Nullable}}
-  std::unique_ptr<T> exchangeNull() { return std::exchange(p, nullptr); } // expected-error {{std::exchange of non-null member 'p' with a value that may be null is not allowed in Safe C++; exchange it with std::make_unique(...) or a pointer checked non-null, or declare it _Nullable}}
+  std::unique_ptr<T> exchangeNull() { return std::exchange(p, nullptr); } // expected-error {{std::exchange of non-null member 'p' with a value that may be null is not allowed in Safe C++; exchange it with std::make_unique(...) or a pointer checked non-null, or declare it 'std::unique_ptr<T> _Nullable p'}}
   std::unique_ptr<T> &handOut() { return p; } // expected-error {{a non-const reference to non-null member 'p' is not allowed in Safe C++; the code holding it could reset it; pass it as a const reference, or pass *p}}
   void viaRef() {
     auto &r = p; // expected-error {{a non-const reference to non-null member 'p'}}
     r.reset();
   }
-  void sharedReset() { s.reset(); } // expected-error {{resetting non-null member 's' is not allowed in Safe C++; assign a new value with std::make_shared, or declare it _Nullable and check it before use}}
+  void sharedReset() { s.reset(); } // expected-error {{resetting non-null member 's' is not allowed in Safe C++; assign a new value with std::make_shared, or declare it 'std::shared_ptr<T> _Nullable s' and check it before use}}
   void sharedNull() { s = nullptr; } // expected-error {{assigning a value that may be null to non-null member 's'}}
   void sharedMove() { std::shared_ptr<T> w = std::move(s); } // expected-error {{moving out of non-null member 's'}}
   void otherObject(Ops &o) { o.p.reset(); } // expected-error {{resetting non-null member 'p'}}

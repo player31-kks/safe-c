@@ -483,7 +483,7 @@ struct Function {
   SwiftSafetyKind SafetyKind = SwiftSafetyKind::None;
   bool UnsafeBufferUsage = false;
   std::optional<SafeCXXEffectKind> SafeCXXEffect;
-  std::optional<bool> SafeCXXCallable;
+  bool TrustedInterface = false;
   /* TO_UPSTREAM(BoundsSafety) ON */
   std::optional<BoundsSafetyNotes> ReturnBoundsSafety;
   /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -529,7 +529,7 @@ template <> struct MappingTraits<Function> {
     IO.mapOptional("SwiftSafety", F.SafetyKind, SwiftSafetyKind::None);
     IO.mapOptional("UnsafeBufferUsage", F.UnsafeBufferUsage, false);
     IO.mapOptional("SafeCXXEffect", F.SafeCXXEffect);
-    IO.mapOptional("SafeCXXCallable", F.SafeCXXCallable);
+    IO.mapOptional("TrustedInterface", F.TrustedInterface, false);
     /* TO_UPSTREAM(BoundsSafety) ON */
     IO.mapOptional("BoundsSafety", F.ReturnBoundsSafety);
     /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -683,6 +683,7 @@ struct Tag {
   std::optional<std::string> SwiftDestroyOp;
   std::optional<SafeCXXThreadKind> SafeCXXThread;
   std::optional<SafeCXXKind> SafeCXXKindInfo;
+  bool TrustedInterface = false;
   std::optional<std::string> SwiftDefaultOwnership;
   std::optional<std::string> SwiftConformance;
   std::optional<EnumExtensibilityKind> EnumExtensibility;
@@ -708,16 +709,15 @@ template <> struct ScalarEnumerationTraits<SafeCXXKind> {
   static void enumeration(IO &IO, SafeCXXKind &K) {
     IO.enumCase(K, "owner", SafeCXXKind::Owner);
     IO.enumCase(K, "view", SafeCXXKind::View);
-    IO.enumCase(K, "library", SafeCXXKind::Library);
   }
 };
 
 template <> struct ScalarEnumerationTraits<SafeCXXThreadKind> {
   static void enumeration(IO &IO, SafeCXXThreadKind &K) {
-    IO.enumCase(K, "not-send", SafeCXXThreadKind::NotSend);
-    IO.enumCase(K, "shared-owner", SafeCXXThreadKind::SharedOwner);
-    IO.enumCase(K, "send", SafeCXXThreadKind::Send);
-    IO.enumCase(K, "sync", SafeCXXThreadKind::Sync);
+    IO.enumCase(K, "one_thread", SafeCXXThreadKind::NotSend);
+    IO.enumCase(K, "shared_owner", SafeCXXThreadKind::SharedOwner);
+    IO.enumCase(K, "movable", SafeCXXThreadKind::Send);
+    IO.enumCase(K, "shareable", SafeCXXThreadKind::Sync);
   }
 };
 
@@ -743,8 +743,9 @@ template <> struct MappingTraits<Tag> {
     IO.mapOptional("SwiftReleaseOp", T.SwiftReleaseOp);
     IO.mapOptional("SwiftRetainOp", T.SwiftRetainOp);
     IO.mapOptional("SwiftDestroyOp", T.SwiftDestroyOp);
-    IO.mapOptional("SafeCXXThread", T.SafeCXXThread);
+    IO.mapOptional("ThreadAccess", T.SafeCXXThread);
     IO.mapOptional("SafeCXXKind", T.SafeCXXKindInfo);
+    IO.mapOptional("TrustedInterface", T.TrustedInterface, false);
     IO.mapOptional("SwiftDefaultOwnership", T.SwiftDefaultOwnership);
     IO.mapOptional("SwiftConformsTo", T.SwiftConformance);
     IO.mapOptional("EnumExtensibility", T.EnumExtensibility);
@@ -1240,7 +1241,7 @@ public:
     if (Function.SafetyKind != SwiftSafetyKind::None)
       FI.setSwiftSafety(Function.SafetyKind);
     FI.SwiftName = std::string(Function.SwiftName);
-    FI.SafeCXXCallable = Function.SafeCXXCallable;
+    FI.TrustedInterface = Function.TrustedInterface;
     /* TO_UPSTREAM(BoundsSafety) ON */
     if (Function.ReturnBoundsSafety) {
       BoundsSafetyInfo BSI;
@@ -1303,6 +1304,7 @@ public:
       TI.SafeCXXThread = T.SafeCXXThread;
     if (T.SafeCXXKindInfo)
       TI.SafeCXXKindInfo = T.SafeCXXKindInfo;
+    TI.TrustedInterface = T.TrustedInterface;
     if (T.SwiftDefaultOwnership)
       TI.SwiftDefaultOwnership = T.SwiftDefaultOwnership;
 

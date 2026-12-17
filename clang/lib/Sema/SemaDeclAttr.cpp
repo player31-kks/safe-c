@@ -1133,7 +1133,7 @@ static void handleSafeCXXThreadAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
       !S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getExpansionLoc(AL.getLoc()))) {
     S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
-        << "[[clang::safe_cxx_thread]] in checked code"
+        << "[[clang::thread_access]] in checked code"
         << "state it for a library class in the library's API notes";
     return;
   }
@@ -1154,7 +1154,7 @@ static void handleSafeCXXEffectAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
         << AL << IL->getIdentifierInfo();
     return;
   }
-  // As for safe_cxx_thread: reads or keeps_elements in checked code would be
+  // As for thread_access: reads or keeps_elements in checked code would be
   // an unchecked claim that a member leaves borrows alone.
   if (S.getLangOpts().SafeCXX &&
       !S.getSourceManager().isInSystemHeader(
@@ -1167,34 +1167,19 @@ static void handleSafeCXXEffectAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   D->addAttr(::new (S.Context) SafeCXXEffectAttr(S.Context, AL, Kind));
 }
 
-// [[clang::safe_cxx_kind(library)]], [[clang::safe_cxx_callable(yes|no)]]:
-// like safe_cxx_thread, a claim about a library, so only in a system header.
-template <class A, class K>
-static void handleSafeCXXLibraryAttr(Sema &S, Decl *D, const ParsedAttr &AL,
-                                     bool (*Convert)(StringRef, K &),
-                                     const char *Written, const char *Notes) {
-  if (!AL.isArgIdent(0)) {
-    S.Diag(AL.getLoc(), diag::err_attribute_argument_type)
-        << AL << AANT_ArgumentIdentifier;
-    return;
-  }
-  IdentifierLoc *IL = AL.getArgAsIdent(0);
-  K Kind;
-  if (!Convert(IL->getIdentifierInfo()->getName(), Kind)) {
-    S.Diag(IL->getLoc(), diag::warn_attribute_type_not_supported)
-        << AL << IL->getIdentifierInfo();
-    return;
-  }
+// [[clang::trusted_interface]] on a class or function: like thread_access,
+// a claim about a library, so under -fsafe-cxx only in a system header.
+static void handleTrustedInterfaceAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   if (S.getLangOpts().SafeCXX &&
       !S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getExpansionLoc(AL.getLoc()))) {
     S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
-        << (std::string(Written) + " in checked code")
-        << (std::string("state it in the library's header or API notes (") +
-            Notes + ")");
+        << "[[clang::trusted_interface]] in checked code"
+        << "state it in the library's header or API notes "
+           "(TrustedInterface: true)";
     return;
   }
-  D->addAttr(::new (S.Context) A(S.Context, AL, Kind));
+  D->addAttr(::new (S.Context) TrustedInterfaceAttr(S.Context, AL));
 }
 
 static bool checkForConsumableClass(Sema &S, const CXXMethodDecl *MD,
@@ -9985,15 +9970,8 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
   case ParsedAttr::AT_SafeCXXEffect:
     handleSafeCXXEffectAttr(S, D, AL);
     break;
-  case ParsedAttr::AT_SafeCXXKind:
-    handleSafeCXXLibraryAttr<SafeCXXKindAttr>(
-        S, D, AL, &SafeCXXKindAttr::ConvertStrToLibraryKind,
-        "[[clang::safe_cxx_kind]]", "SafeCXXKind: library");
-    break;
-  case ParsedAttr::AT_SafeCXXCallable:
-    handleSafeCXXLibraryAttr<SafeCXXCallableAttr>(
-        S, D, AL, &SafeCXXCallableAttr::ConvertStrToCallableKind,
-        "[[clang::safe_cxx_callable]]", "SafeCXXCallable");
+  case ParsedAttr::AT_TrustedInterface:
+    handleTrustedInterfaceAttr(S, D, AL);
     break;
   case ParsedAttr::AT_SYCLKernel:
     S.SYCL().handleKernelAttr(D, AL);
