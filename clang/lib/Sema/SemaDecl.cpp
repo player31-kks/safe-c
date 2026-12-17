@@ -8108,7 +8108,12 @@ void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
 
 QualType Sema::safeCTypeForUse(const ValueDecl *D, QualType Ty,
                                SourceLocation UseLoc) {
-  if (SafeCSystemDeclaredTypes.empty() || Ty != D->getType())
+  // A parameter keeps the program's type: a call checks its arguments against
+  // the callee's parameter declarations, which keep it too, so the header's
+  // own parameters must match them when passed on (stdio's __sputc passes its
+  // FILE * to __swbuf).
+  if (SafeCSystemDeclaredTypes.empty() || Ty != D->getType() ||
+      isa<ParmVarDecl>(D))
     return Ty;
   auto It = SafeCSystemDeclaredTypes.find(D);
   if (It == SafeCSystemDeclaredTypes.end() ||
