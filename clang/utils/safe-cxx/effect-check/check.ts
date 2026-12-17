@@ -24,8 +24,10 @@
 // cases than MIN_CASES, or fewer entries checked or skipped than the notes have.
 //
 // Then coverage: the fork compiler lists every std member the spike programs
-// and ports call that needs a note and has none (-fsafe-cxx-check-effect-notes).
-// Any such member fails the gate, as does a file it did not finish.
+// and ports call by name with no SafeCXXEffect or SafeCXXMember note, and every
+// std class they use with no SafeCXXOwns note and no borrow rule
+// (-fsafe-cxx-check-effect-notes). Any such member or class fails the gate, as
+// does a file it did not finish.
 
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir, availableParallelism } from "os";
@@ -477,6 +479,7 @@ async function coverage(): Promise<boolean> {
     "-isystem", join(REPO, "safe-cxx-std"), "-isysroot", SDK, "-isystem", `${SDK}/usr/include/c++/v1`,
     "-Xclang", "-fsafe-cxx-check-effect-notes"];
   const missing = new Map<string, string[]>();
+  const undecided = new Map<string, string[]>();
   const silent: string[] = [];
   let calls = 0;
   await pool(files, JOBS, async ({ src, cwd }) => {
@@ -490,14 +493,18 @@ async function coverage(): Promise<boolean> {
     calls += +done[1];
     for (const m of err.matchAll(/no effect note for 'std::([^']+)'/g))
       missing.set(m[1], [...(missing.get(m[1]) ?? []), src.slice(REPO.length + 1)]);
+    for (const m of err.matchAll(/no owns note for 'std::([^']+)'/g))
+      undecided.set(m[1], [...(undecided.get(m[1]) ?? []), src.slice(REPO.length + 1)]);
   });
-  console.log(`\nnote coverage: ${files.length} files, ${calls} std member calls, ${missing.size} members with no note`);
+  console.log(`\nnote coverage: ${files.length} files, ${calls} std member calls, ${missing.size} members with no note, ${undecided.size} classes with no owns note`);
   for (const [k, fs] of [...missing].sort())
     console.log(`  NO NOTE std::${k} (${fs.length} files, e.g. ${fs[0]})`);
+  for (const [k, fs] of [...undecided].sort())
+    console.log(`  NO OWNS NOTE std::${k} (${fs.length} files, e.g. ${fs[0]})`);
   for (const f of silent.slice(0, 10)) console.log(`  NOT CHECKED ${f}`);
   const few = files.length < MIN_COVERAGE_FILES;
   if (few) console.log(`  only ${files.length} files, expected at least ${MIN_COVERAGE_FILES}`);
-  return !(missing.size || silent.length || few || calls === 0);
+  return !(missing.size || undecided.size || silent.length || few || calls === 0);
 }
 
 async function main() {
