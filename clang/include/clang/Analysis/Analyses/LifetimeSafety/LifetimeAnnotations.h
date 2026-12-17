@@ -179,30 +179,24 @@ bool isUniquePtrRelease(const CXXMethodDecl &MD);
 // https://en.cppreference.com/w/cpp/container#Iterator_invalidation
 bool isInvalidationMethod(const CXXMethodDecl &MD);
 
-// Safe C++: returns true for a non-const method of a standard library type that
-// hands out an element or iterator without changing the container's structure
-// (operator[], at, front, begin, data, find, ...). Every other non-const call
-// invalidates borrows into the object.
+// Safe C++: returns true for a method that hands out an element or iterator
+// without changing the container's structure (operator[], at, front, begin,
+// data, find, ...). For a standard library member only its SafeCXXEffect API
+// note (reads) says so. Every other non-const call invalidates borrows into the
+// object.
 bool isSafeCXXElementAccessor(const CXXMethodDecl &MD);
 
-// Safe C++: the one table of non-const standard container members that the
-// standard says destroy, move and assign no element, so a reference, span or
-// string_view of an element stays valid (inserting into list, map,
-// unordered_*; at a deque end; unordered rehash). Iterators are not covered:
-// some of these calls invalidate them.
+// Safe C++: the non-const standard container members whose API note says
+// keeps-elements: the standard says they destroy, move and assign no element,
+// so a reference, span or string_view of an element stays valid (inserting
+// into list, map, unordered_*; at a deque end; unordered rehash). Iterators
+// are not covered: some of these calls invalidate them.
 bool keepsSafeCXXElementReferences(const CXXMethodDecl &MD);
 
 // Safe C++: whether a borrow of type \p T holds only addresses of elements
 // (a reference, a pointer, std::span, std::basic_string_view), never an
 // iterator, so it survives a call keepsSafeCXXElementReferences accepts.
 bool isSafeCXXElementAddressType(const Type *T);
-
-// API notes may state a method's effect (SafeCXXEffectAttr: reads,
-// keeps_elements, invalidates); isInvalidationMethod,
-// isSafeCXXElementAccessor and keepsSafeCXXElementReferences answer from the
-// note first and from their tables otherwise. Returns where \p MD's note and
-// the tables disagree, or an empty string (-fsafe-cxx-check-effect-notes).
-std::string checkSafeCXXEffectNote(const CXXMethodDecl &MD);
 
 // Safe C++: true if \p D, or a class or namespace around it, is __unsafe
 // ([[clang::suppress("safe-c")]] or ("safe-cxx")), looking through template

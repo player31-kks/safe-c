@@ -1829,8 +1829,8 @@ defm safe_cxx : BoolFOption<"safe-cxx",
 // LifetimeAnnotations.cpp do (clang/test/SemaCXX/safe-cxx-effect-notes.cpp).
 def fsafe_cxx_check_effect_notes : Flag<["-"], "fsafe-cxx-check-effect-notes">,
   Visibility<[CC1Option]>,
-  HelpText<"Safe C++: report standard library methods whose SafeCXXEffect API "
-           "note disagrees with the compiler's tables">,
+  HelpText<"Safe C++: list the standard library members this file calls that "
+           "need a SafeCXXEffect API note and have none">,
   MarshallingInfoFlag<LangOpts<"SafeCXXCheckEffectNotes">>;
 defm nullability_safety : BoolFOption<"nullability-safety",
   LangOpts<"NullabilitySafety">, DefaultFalse,

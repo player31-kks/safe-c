@@ -51,8 +51,9 @@ GATES=(
   "cxxjudge|bash clang/utils/safe-cxx/holes/selftest.sh"
   # The SafeCXXEffect notes (reads, keeps-elements) against libc++ at run time: a reference taken before
   # the call must name the same live element after it, under ASan (Homebrew clang++, the SDK's libc++); for reads an
-  # iterator must too, and libc++ must declare the member const.
-  "effects|bun clang/utils/safe-cxx/effect-check/check.ts"
+  # iterator must too, and libc++ must declare the member const. Then coverage: no std member the spike programs
+  # and ports call is missing a note it needs (Safe C++ takes such a member at its worst).
+  "effects|SAFECXX=$B/bin/clang++ bun clang/utils/safe-cxx/effect-check/check.ts"
 )
 
 want=" $* "

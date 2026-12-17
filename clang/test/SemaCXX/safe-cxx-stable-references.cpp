@@ -33,23 +33,23 @@ template <class T> struct [[gsl::Owner]] vector {
   T &front();
   void push_back(const T &);
 };
-template <class T> struct [[gsl::Owner]] list {
+template <class _Tp, class _Alloc = void> struct [[gsl::Owner]] list {
   struct [[gsl::Pointer]] __list_iterator {
-    T &operator*() const;
+    _Tp &operator*() const;
     __list_iterator &operator++();
     bool operator==(const __list_iterator &) const;
   };
   using iterator = __list_iterator;
   list();
   ~list();
-  T &front();
+  _Tp &front();
   iterator begin();
   iterator end();
-  void push_back(const T &);
-  void push_front(const T &);
-  template <class... A> T &emplace_back(A &&...a);
+  void push_back(const _Tp &);
+  void push_front(const _Tp &);
+  template <class... A> _Tp &emplace_back(A &&...a);
   void pop_front();
-  void merge(list &other);
+  void merge(list<_Tp, _Alloc> &other);
   void swap(list &other);
   void reverse();
   void sort();

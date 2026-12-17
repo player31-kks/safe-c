@@ -311,7 +311,8 @@ On an owner's methods, the `SafeCXXEffect` key says what a call does to the elem
 elements, like `at` or `begin`: a borrow of the object survives it), `keeps-elements` (it adds or relinks elements and
 moves none, like `std::list::push_back`: a reference to an element survives it, an iterator does not) or `invalidates`.
 A non-const method with no entry ends every borrow into the object. `safecxx-std.apinotes` states these for the std
-containers. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
+containers and iterators, and is the only place the compiler learns them: a std member with no entry gets the worst
+case. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
 
 ```yaml
       - Name: Vec

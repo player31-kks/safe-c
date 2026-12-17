@@ -40,6 +40,7 @@
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -9654,95 +9655,75 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
       "lacks; build with -stdlib=libc++ (safec++ does)");
 }
 
+// -fsafe-cxx-check-effect-notes: names each standard library member this file
+// calls that has no SafeCXXEffect API note. Safe C++ takes such a member at
+// its worst (it changes the object and ends every borrow into it), so a
+// missing note refuses code rather than accepting it; the effects gate runs
+// this over the Safe C++ programs and ports and fails on any name it prints.
 void clang::SafeCXXCheckEffectNotes(Sema &S) {
-  NamespaceDecl *Std = S.getStdNamespace();
-  if (!Std)
-    return;
-  // The classes the tables name, and the ones whose members the accessor
-  // names (at, front, value, operator*, ...) reach. The accessor table also
-  // covers every other std class by name (iterators under internal names);
-  // those are not checked here and keep answering from the table.
-  static const llvm::StringSet<> Checked = {"vector",
-                                            "basic_string",
-                                            "deque",
-                                            "list",
-                                            "forward_list",
-                                            "array",
-                                            "set",
-                                            "multiset",
-                                            "map",
-                                            "multimap",
-                                            "unordered_set",
-                                            "unordered_multiset",
-                                            "unordered_map",
-                                            "unordered_multimap",
-                                            "flat_set",
-                                            "flat_multiset",
-                                            "flat_map",
-                                            "flat_multimap",
-                                            "priority_queue",
-                                            "queue",
-                                            "stack",
-                                            "unique_ptr",
-                                            "shared_ptr",
-                                            "optional",
-                                            "expected",
-                                            "span",
-                                            "basic_string_view",
-                                            "valarray",
-                                            "bitset"};
-  unsigned Methods = 0, Classes = 0, Wrong = 0;
-  unsigned BadID = S.Diags.getCustomDiagID(
-      DiagnosticsEngine::Error,
-      "API note for '%0' disagrees with the tables: %1");
+  const SourceManager &SM = S.getSourceManager();
+  unsigned MissingID = S.Diags.getCustomDiagID(
+      DiagnosticsEngine::Remark, "no effect note for 'std::%0::%1'");
   unsigned DoneID = S.Diags.getCustomDiagID(
       DiagnosticsEngine::Remark,
-      "checked the effect notes of %0 methods in %1 classes, %2 disagree");
-  auto CheckMethod = [&](const CXXMethodDecl *MD) {
-    // API notes cannot name what they do not see declared (an implicit
-    // operator=); those keep answering from the tables.
-    if (!MD || MD->isImplicit() ||
-        isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(MD))
-      return;
-    ++Methods;
-    std::string Why = lifetimes::checkSafeCXXEffectNote(*MD);
-    if (Why.empty())
-      return;
-    ++Wrong;
-    S.Diag(MD->getLocation(), BadID) << MD->getQualifiedNameAsString() << Why;
-  };
-  llvm::SmallPtrSet<const CXXRecordDecl *, 32> Seen;
-  auto CheckClass = [&](const CXXRecordDecl *RD) {
-    if (!RD->getIdentifier() || !Checked.contains(RD->getName()) ||
-        !Seen.insert(RD).second)
-      return;
-    ++Classes;
-    for (const Decl *D : RD->decls()) {
-      if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D)) {
-        CheckMethod(dyn_cast<CXXMethodDecl>(FTD->getTemplatedDecl()));
-        for (const FunctionDecl *Spec : FTD->specializations())
-          CheckMethod(dyn_cast<CXXMethodDecl>(Spec));
-      } else {
-        CheckMethod(dyn_cast<CXXMethodDecl>(D));
-      }
+      "checked the effect notes of %0 standard library members, %1 missing");
+  struct V : RecursiveASTVisitor<V> {
+    const SourceManager &SM;
+    llvm::SetVector<const CXXMethodDecl *> Called;
+    V(const SourceManager &SM) : SM(SM) {}
+    bool shouldVisitTemplateInstantiations() const { return true; }
+    bool shouldVisitImplicitCode() const { return true; }
+    bool TraverseDecl(Decl *D) {
+      // The library's own calls are its business: only what user code calls
+      // is checked against the notes.
+      if (D && !isa<TranslationUnitDecl>(D) &&
+          SM.isInSystemHeader(D->getLocation()))
+        return true;
+      return RecursiveASTVisitor::TraverseDecl(D);
     }
-  };
-  std::function<void(const DeclContext *)> Walk = [&](const DeclContext *DC) {
-    for (const Decl *D : DC->decls()) {
-      if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
-        if (NS->isInline())
-          Walk(NS);
-      } else if (const auto *CTD = dyn_cast<ClassTemplateDecl>(D)) {
-        for (const ClassTemplateSpecializationDecl *Spec :
-             CTD->specializations())
-          if (Spec->isCompleteDefinition())
-            CheckClass(Spec);
-      }
+    bool VisitCallExpr(CallExpr *CE) {
+      const auto *MD = dyn_cast_or_null<CXXMethodDecl>(CE->getCalleeDecl());
+      // API notes cannot name an implicit member or a special member; Safe
+      // C++ rules on those without a note.
+      if (MD && MD->isInstance() && !MD->isImplicit() &&
+          !isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(
+              MD) &&
+          lifetimes::isInStlNamespace(MD->getParent()) && mayNeedNote(MD))
+        Called.insert(MD);
+      return true;
     }
-  };
-  for (const NamespaceDecl *N : Std->redecls())
-    Walk(N);
-  S.Diag(Std->getLocation(), DoneID) << Methods << Classes << Wrong;
+    // A non-const member of a class the notes describe must have a note of
+    // its own: without one it ends every borrow into the object, and the
+    // note is where a reviewer says whether it does. A const member never
+    // ends a borrow; without a reads note its result is only taken as
+    // borrowing at any depth, which refuses more and accepts nothing new.
+    static bool mayNeedNote(const CXXMethodDecl *MD) {
+      if (MD->isConst())
+        return false;
+      const CXXRecordDecl *RD = MD->getParent();
+      if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+        RD = Spec->getSpecializedTemplate()->getTemplatedDecl();
+      for (const Decl *D : RD->decls()) {
+        const auto *FD = D->getAsFunction();
+        if (FD && FD->hasAttr<SafeCXXEffectAttr>())
+          return true;
+      }
+      return false;
+    }
+  } Visit(SM);
+  Visit.TraverseDecl(S.Context.getTranslationUnitDecl());
+  llvm::StringSet<> Seen;
+  unsigned Missing = 0;
+  for (const CXXMethodDecl *MD : Visit.Called) {
+    if (MD->hasAttr<SafeCXXEffectAttr>())
+      continue;
+    std::string Name = MD->getDeclName().getAsString();
+    if (!Seen.insert(MD->getParent()->getName().str() + "::" + Name).second)
+      continue;
+    ++Missing;
+    S.Diag(MD->getLocation(), MissingID) << MD->getParent()->getName() << Name;
+  }
+  S.Diag(SourceLocation(), DoneID) << Visit.Called.size() << Missing;
 }
 
 // Callers use whichever declaration they see, and the body is checked against
