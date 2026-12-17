@@ -2105,6 +2105,7 @@ static bool isRawLifetimeFunction(const FunctionDecl *FD) {
 // a misspelled, abstract or doubled entry fails it too.
 enum class KindStatus {
   Modeled,         // the borrow checker follows it
+  Merge,           // modeled, and borrows meet there: overlap-checked or refused
   Irrelevant,      // it cannot carry or create a borrow
   Refused,         // never accepted
   RefusedOwn,      // a BanVisitor visitor refuses it with its own message
@@ -2708,6 +2709,7 @@ public:
     auto [Status, Fix] = kindStatus(St->getStmtClass());
     switch (Status) {
     case KindStatus::Modeled:
+    case KindStatus::Merge:
     case KindStatus::Irrelevant:
     case KindStatus::RefusedOwn:
       return true;
