@@ -117,10 +117,18 @@ struct Walk : RecursiveASTVisitor<Walk> {
     }
     return true;
   }
+  // Bounds checks visit a call's arguments before the call, so a name is
+  // judged once the whole file has been seen.
+  llvm::SmallVector<const DeclRefExpr *, 16> Names;
   bool VisitDeclRefExpr(DeclRefExpr *E) {
-    if (const auto *F = dyn_cast<FunctionDecl>(E->getDecl()); F && !Placed.count(E))
-      Escapes.try_emplace(F->getCanonicalDecl(), E);
+    if (isa<FunctionDecl>(E->getDecl()))
+      Names.push_back(E);
     return true;
+  }
+  void finish() {
+    for (const DeclRefExpr *E : Names)
+      if (!Placed.count(E))
+        Escapes.try_emplace(cast<FunctionDecl>(E->getDecl())->getCanonicalDecl(), E);
   }
 };
 
@@ -173,12 +181,18 @@ struct Promise : RecursiveASTVisitor<Promise> {
     }
     return true;
   }
+  llvm::SmallVector<const DeclRefExpr *, 4> Refs;
   bool VisitDeclRefExpr(DeclRefExpr *E) {
-    // (An '__unsafe { }' block is the program's word, as a library's is.)
-    if ((E->getDecl() == Cb || E->getDecl() == User) && !Allowed.count(E) &&
-        !Broken && !S.isInSafeCUnsafeRegion(E->getExprLoc()))
-      Broken = E;
+    if (E->getDecl() == Cb || E->getDecl() == User)
+      Refs.push_back(E);
     return true;
+  }
+  void finish() {
+    // (An '__unsafe { }' block is the program's word, as a library's is.)
+    for (const DeclRefExpr *E : Refs)
+      if (!Allowed.count(E) && !Broken &&
+          !S.isInSafeCUnsafeRegion(E->getExprLoc()))
+        Broken = E;
   }
 };
 
@@ -211,6 +225,7 @@ void clang::checkSafeCCallbacks(Sema &S) {
   SourceManager &SM = S.getSourceManager();
   Walk W(SM);
   W.TraverseDecl(Ctx.getTranslationUnitDecl());
+  W.finish();
 
   for (const FunctionDecl *F : W.Annotated) {
     std::optional<safec::CallbackPair> P = safec::callbackPair(F);
@@ -227,6 +242,7 @@ void clang::checkSafeCCallbacks(Sema &S) {
     Pr.User = F->getParamDecl(P->User);
     Pr.Pair = *P;
     Pr.TraverseStmt(const_cast<Stmt *>(Body));
+    Pr.finish();
     if (Pr.Broken)
       S.SafeCDiag(Pr.Broken->getExprLoc(), "callback-promise")
           << F << Pr.Cb << Pr.User;

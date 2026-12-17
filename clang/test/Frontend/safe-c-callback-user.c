@@ -48,6 +48,20 @@ static int on_plain(void *user, const char *name) {
   (void)name;
   return 1;
 }
+// A bounds check around the call visits its arguments before the call.
+void sort_with(void *__sized_by(n * w) base, size_t n, size_t w, void *thunk,
+               int (*compar)(void *, const void *, const void *) _Noescape)
+    __attribute__((callback(compar, thunk, __, __)));
+struct order { int desc; };
+static int by_order(void *thunk, const void *a, const void *b) {
+  struct order *o = (struct order *)thunk;
+  (void)a; (void)b;
+  return o->desc;
+}
+void sort3(int *__counted_by(3) v) {
+  struct order o = {1};
+  sort_with(v, 3, sizeof v[0], &o, by_order);
+}
 int main(void) {
   struct cfg c = {0, 0};
   c.p = calloc(1, sizeof(int));
