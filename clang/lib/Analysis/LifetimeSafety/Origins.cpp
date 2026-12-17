@@ -341,7 +341,8 @@ OriginList *OriginManager::getOrCreateList(const Expr *E) {
   // co_await E is the value of awaiter.await_resume(), which the CFG
   // evaluates as its own statement (the awaiter is an OpaqueValueExpr of E):
   // what it returns borrows what that call's result borrows.
-  if (const auto *CA = dyn_cast<CoawaitExpr>(E))
+  // Safe C++ only, so plain Clang keeps upstream's reading.
+  if (const auto *CA = dyn_cast<CoawaitExpr>(E); CA && AST.getLangOpts().SafeCXX)
     if (const Expr *R = CA->getResumeExpr())
       return getOrCreateList(R);
 
