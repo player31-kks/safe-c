@@ -1,13 +1,20 @@
 // Under Safe C++ the invalidation error names the borrow that dangles, says
 // what the call may do, and gives the fix.
-// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -verify %s
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -isystem %t/sys -verify %t/use.cpp
 
+//--- sys/std
+#pragma clang system_header
+#define _LIBCPP_VERSION 210000
 namespace std {
 template <class T> struct vector {
   T &operator[](unsigned long i);
   void push_back(const T &x);
 };
 } // namespace std
+
+//--- use.cpp
+#include <std>
 
 int f() {
   std::vector<int> v;
@@ -16,13 +23,15 @@ int f() {
   return r;       // expected-note {{'r' is used here; keep an index instead of a reference, iterator or view, or take it again after the call}}
 }
 
-// Adding a view to a container of views taken by reference: the borrows the
-// container already holds are only known as "under 'v'", so the error says
-// what the function may not do instead of "'v' points into 'v'".
+
+// Adding a view to a container of views taken by reference changes nothing
+// the container already borrows (that is the caller's): the caller follows
+// the new borrow instead (safe-cxx-outparam-flow.cpp). Only the parameter
+// type is refused here.
 struct [[gsl::Pointer]] Ref {
   Ref(const int &x [[clang::lifetimebound]]);
 };
-void put(std::vector<Ref> &v, // expected-error {{the borrows 'v' holds are not followed across a call that changes 'v'; a function may not add a view to a container it takes by reference}} expected-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++}}
+void put(std::vector<Ref> &v, // expected-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++}}
          const int &x) {
-  v.push_back(x); // expected-note {{this call may move or free what 'v' holds}} expected-note {{'v' is used here; return the new view and add it in the caller}}
+  v.push_back(x);
 }

@@ -1,4 +1,4 @@
-// expect: passing a range of our own class to a library function
+// expect: a range whose begin() and end() may come from different containers
 // Checked code misusing a trusted [[gsl::Owner]] container (include/ownvec.h): ranges find end.
 #include <ownvec.h>
 #include <algorithm>

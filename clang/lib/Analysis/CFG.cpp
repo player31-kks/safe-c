@@ -5339,6 +5339,25 @@ tryAgain:
       // will be wrapped in their own ExprWithCleanups.
       return Block;
 
+    case Stmt::CoawaitExprClass:
+    case Stmt::CoyieldExprClass: {
+      // Safe C++: the operand is also a subexpression of the common
+      // expression (await_transform(operand), yield_value(operand)); visiting
+      // both children destroys each of its temporaries twice, the second time
+      // after the temporaries it borrows from are gone. Kept to -fsafe-cxx,
+      // whose borrow checker reads these destructors.
+      auto *CSE = cast<CoroutineSuspendExpr>(E);
+      if (!this->Context->getLangOpts().SafeCXX || !CSE->getCommonExpr())
+        return VisitChildrenForTemporaries(E, false, Context);
+      CFGBlock *B = Block;
+      for (Expr *Child : {CSE->getCommonExpr(), CSE->getReadyExpr(),
+                          CSE->getSuspendExpr(), CSE->getResumeExpr()})
+        if (Child)
+          if (CFGBlock *R = VisitForTemporaries(Child, false, Context))
+            B = R;
+      return B;
+    }
+
     case Stmt::CXXDefaultArgExprClass:
       E = cast<CXXDefaultArgExpr>(E)->getExpr();
       goto tryAgain;

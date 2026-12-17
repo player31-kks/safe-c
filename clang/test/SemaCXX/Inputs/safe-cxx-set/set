@@ -9,10 +9,11 @@ template <class T> class set {
   T *data_ = nullptr;
 
 public:
-  struct iterator {
+  struct __tree_const_iterator {
     T *p;
     const T &operator*() const { return *p; }
   };
+  using iterator = __tree_const_iterator;
   pair<iterator, bool> insert(const T &v);
 };
 } // namespace std

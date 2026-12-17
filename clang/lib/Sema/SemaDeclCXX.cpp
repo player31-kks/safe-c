@@ -7175,8 +7175,10 @@ void Sema::CheckCompletedCXXClass(Scope *S, CXXRecordDecl *Record) {
   if (!Record)
     return;
 
-  if (getLangOpts().SafeCXX)
+  if (getLangOpts().SafeCXX) {
     SafeCXXInferViewClass(*this, Record);
+    SafeCXXCheckLibraryPose(*this, Record);
+  }
   if (getLangOpts().SafeCXX && !Record->isDependentContext())
     SafeCXXCheckRecord(*this, Record);
 

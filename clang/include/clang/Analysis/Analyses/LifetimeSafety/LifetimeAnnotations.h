@@ -207,6 +207,11 @@ bool isSafeCXXRangeForAccessor(const CXXMethodDecl &MD);
 // but never guessing a narrower source). The body is checked against it.
 bool safeCXXElidedLifetimeBound(const FunctionDecl *FD);
 
+// Safe C++: \p FD is a coroutine, or may be one (its result type has a
+// promise_type). Its result borrows every parameter that can carry a borrow,
+// and *this for a member coroutine, since the frame keeps them.
+bool isSafeCXXCoroutine(const FunctionDecl *FD);
+
 // std::source_location::file_name() or function_name(): they point at strings
 // the compiler emitted for the whole program run, not into the object.
 bool isSourceLocationStaticName(const FunctionDecl *FD);
@@ -318,6 +323,48 @@ struct AssignmentOperands {
 };
 std::optional<AssignmentOperands> getAssignmentOperands(const Expr *E);
 
+// Safe C++: an overloaded operator call however it is spelled. a[i],
+// a.operator[](i), (a.operator[])(i) and operator==(a, b) all give the same
+// view, laid out as a CXXOperatorCallExpr: operand 0 is the object (or the
+// first operand of a free operator), the rest follow. Every rule that asks
+// "is this *p, p->m or s[i]" asks here, so a by-name spelling cannot slip past
+// one rule that only matched the operator syntax.
+// p->operator[](i) and a member's own operator[](i) name the object through
+// a pointer; they give no view (see isSafeCXXOperatorCallThroughPointer).
+struct SafeCXXCall {
+  const CallExpr *Call = nullptr;
+  const FunctionDecl *Callee = nullptr;
+  OverloadedOperatorKind Op = OO_None;
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 2> Args;
+
+  OverloadedOperatorKind getOperator() const { return Op; }
+  unsigned getNumArgs() const { return Args.size() + 1; }
+  const Expr *getArg(unsigned I) const { return I ? Args[I - 1] : Object; }
+  const FunctionDecl *getDirectCallee() const { return Callee; }
+  SourceLocation getBeginLoc() const;
+  SourceLocation getExprLoc() const;
+};
+std::optional<SafeCXXCall> getSafeCXXCall(const Stmt *S);
+// Safe C++: the constructor a construction really runs. One inherited with
+// 'using Base::Base' is the base's constructor (through any chain of such
+// classes): struct D : std::map<K, V> { using map::map; } builds D(f, l)
+// with std::map's range constructor, and the rules keyed on that constructor
+// must see it.
+const CXXConstructorDecl *
+getSafeCXXTargetConstructor(const CXXConstructorDecl *C);
+
+// Safe C++: the object an assignment or call writes, however it is named.
+// Strips parentheses, implicit casts, std::move and std::forward, *&x and
+// *std::addressof(x), and explicit casts to a reference to the object's own
+// type (static_cast<T&>(x), const_cast, C-style and functional casts), which
+// all name x itself. Anything else is returned as is.
+const Expr *getSafeCXXWriteTarget(const Expr *E);
+
+// p->operator[](i), this->operator*() or, in a member, operator[](i): an
+// operator called by name on an object reached through a pointer.
+bool isSafeCXXOperatorCallThroughPointer(const Expr *E);
+
 // Safe C++: for an element of a std container of views named through the
 // container (o.value(), *o, v[i], v.front()), the container expression; else
 // null. std::move(o).value() and *std::move(o) name the element of o.
@@ -358,6 +405,24 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 // what they point to, so a std type counts only through its template
 // arguments or by being a known borrower.
 bool containsSafeCXXBorrow(QualType T);
+
+// Safe C++: the shape of the borrows a value of type T carries, one answer
+// for every type. Each kind names where the borrows sit, so a caller can
+// switch over it with no default case; Unknown is a type that holds a borrow
+// in none of these shapes (or a dependent one), and a caller must treat it as
+// the worst case: it may borrow anything, and write through all of it.
+enum class SafeCXXBorrowShape {
+  None,          // holds no borrow
+  Reference,     // T&: the referent, then what it holds
+  Closure,       // a lambda: its captures
+  ViewContainer, // a std container, optional or span of views
+                 // (getSafeCXXContainedView): the element's borrows
+  Iterator,      // a library iterator: the elements it walks
+  View,          // a gsl::Pointer (std view or view class): what it views
+  Pointer,       // a raw pointer or nullptr_t: the pointee
+  Unknown,       // holds a borrow in no shape above
+};
+SafeCXXBorrowShape getSafeCXXBorrowShape(QualType T);
 
 // Safe C++: whether a view or iterator of type T only reads what it points
 // at, judged by what it is, not by how it is spelled: const T*, string_view,
@@ -418,6 +483,10 @@ const Expr *ignoreParensAndImpCasts(const Expr *E);
 /// Declared in std or a namespace nested in it (std::ranges, std::__1), unlike
 /// Decl::isInStdNamespace, which looks only at the enclosing namespace.
 bool isInStd(const Decl *D);
+
+/// Safe C++: the name of a std class (the "which std entity is this"
+/// question), after isInStd; empty for any other class.
+StringRef getSafeCXXStdRecordName(const CXXRecordDecl *RD);
 
 /// The name a library function is called by: its own name, or for the call
 /// operator of a std::ranges algorithm or customization point object, the

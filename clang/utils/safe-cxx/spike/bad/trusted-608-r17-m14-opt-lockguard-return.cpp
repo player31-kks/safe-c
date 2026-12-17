@@ -1,4 +1,4 @@
-// expect: the borrows 'g' holds are not followed across a call that changes 'g'; a functio
+// expect: local variable 'm' does not live long enough
 // checked code: function returns optional<lock_guard<L>>... via parameter by reference to a local of caller scope
 #ifndef __SAFE_CXX__
 #define __unsafe

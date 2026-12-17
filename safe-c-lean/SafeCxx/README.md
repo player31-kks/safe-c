@@ -129,6 +129,26 @@ are on one base and one is at or inside the other, their loans may overlap (`may
 is conservative). That is proved for the path model from `prefix_ov`, not assumed. The overlap rule
 compares every element that can move memory with every other element, so the places are apart.
 
+**Out-parameters** (`outFlow outs ins`). A callee may store a borrow it is given into an argument it may
+change (a non-const reference or pointer, a span of views, the object of a non-const method). The
+checker's rule: after the call, the loans each such argument holds are its own and those of the call's
+other arguments. The step adds them (`stepA`), and in a run the borrow may then point to any of those
+places (`StepW.outFlow`). `step_pres` covers the step, so `check_sound` and `program_sound` hold for
+programs with it; `outparam_flow` and `outparam_no_flow` in `Holes.lean` show a use after the stored
+borrow's scope ends is rejected with the step and accepted without it. What is proved and what is
+assumed:
+
+- Proved: a run in which the argument may afterwards point to any place its old loans or the other
+  arguments' loans name, and nowhere else, never uses a dangling borrow.
+- Assumed, not proved: that is what a callee can do. A checked callee may store only its arguments'
+  borrows there (the compiler refuses storing a borrow of its own local or a by-value parameter, as it
+  refuses returning one, by keeping a changeable parameter's contents live to the end); a trusted callee
+  (a declaration, an `__unsafe` body) is trusted to keep to it, or to its `[[clang::lifetime_capture_by]]`
+  attributes, which narrow `ins` per argument. That a run in which the callee stores fewer places is
+  covered (the may-point set only shrinks) is not proved as a lemma, and the `outFlow` step is not yet
+  tied to `call` in `Compose.lean`: a caller's call is modeled as the `call` step followed by an
+  `outFlow`.
+
 `program_sound` rests on these assumptions, beyond the library assumption below:
 
 - **Kinds are right.** A write goes only where the place's kind allows it (the compiler's const check),
@@ -317,7 +337,8 @@ compared only with the range accept `int& e = v[0]; for_each(w, [&] { v.push_bac
 - View classes (user-written view types, view fields, lifetimebound annotations and their checks).
 - `__unsafe` blocks and signatures.
 - Lambdas and captures beyond a lambda passed straight to an algorithm (a named lambda appears only as the
-  view examples in `Holes.lean`), coroutines, and borrows stored in objects or globals.
+  view examples in `Holes.lean`), coroutines beyond `co_await` (a `suspend` step: other code runs that
+  writes only storage of its own, so every loan stays as it was), and borrows stored in objects or globals.
 - Templates: the model is of one instantiated function.
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
   in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own

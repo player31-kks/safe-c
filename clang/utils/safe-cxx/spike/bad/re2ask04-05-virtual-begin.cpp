@@ -1,4 +1,4 @@
-// expect: passing a range of our own class to a library function
+// expect: a range whose begin() and end() may come from different containers
 // Ask 04 hostile: a virtual begin() overridden to another field.
 #include <algorithm>
 #include <cstddef>

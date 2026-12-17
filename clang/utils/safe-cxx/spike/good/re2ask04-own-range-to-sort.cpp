@@ -1,5 +1,5 @@
-// std::ranges::sort over an owner container of our own is refused ("passing
-// a range of our own class to a library function"). RE2 needed a sort member.
+// std::ranges::sort over an owner container of our own that forwards begin()
+// and end() to one member is accepted. RE2 needed a sort member.
 #include <algorithm>
 #include <vector>
 class Set {
