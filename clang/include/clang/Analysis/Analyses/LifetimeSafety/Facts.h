@@ -15,6 +15,7 @@
 #define LLVM_CLANG_ANALYSIS_ANALYSES_LIFETIMESAFETY_FACTS_H
 
 #include "clang/AST/Decl.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Loans.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Origins.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Utils.h"
@@ -187,6 +188,10 @@ class ExpireFact : public Fact {
   // Expired origin (e.g., its variable goes out of scope).
   std::optional<OriginID> OID;
   SourceLocation ExpiryLoc;
+  // Safe C++: set at the entry of one of this try statement's handlers. The
+  // fact then ends every loan not proven to be taken outside the try block,
+  // whatever it points to, and AP is unused (see LifetimeChecker::checkExpiry).
+  const CXXTryStmt *Try = nullptr;
 
 public:
   static bool classof(const Fact *F) { return F->getKind() == Kind::Expire; }
@@ -194,7 +199,11 @@ public:
   ExpireFact(AccessPath AP, SourceLocation ExpiryLoc,
              std::optional<OriginID> OID = std::nullopt)
       : Fact(Kind::Expire), AP(AP), OID(OID), ExpiryLoc(ExpiryLoc) {}
+  ExpireFact(const CXXTryStmt *Try, SourceLocation HandlerLoc)
+      : Fact(Kind::Expire), AP(static_cast<const ValueDecl *>(nullptr)),
+        ExpiryLoc(HandlerLoc), Try(Try) {}
 
+  const CXXTryStmt *getHandledTry() const { return Try; }
   const AccessPath &getAccessPath() const { return AP; }
   std::optional<OriginID> getOriginID() const { return OID; }
   SourceLocation getExpiryLoc() const { return ExpiryLoc; }

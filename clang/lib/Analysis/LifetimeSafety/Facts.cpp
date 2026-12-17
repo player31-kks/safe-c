@@ -103,7 +103,10 @@ void ExpireFact::dump(llvm::raw_ostream &OS, const LoanManager &LM,
                       const OriginManager &OM,
                       const LoanPropagationAnalysis *LPA) const {
   OS << "Expire (";
-  getAccessPath().dump(OS);
+  if (getHandledTry())
+    OS << "loans taken in the try block";
+  else
+    getAccessPath().dump(OS);
   if (auto OID = getOriginID()) {
     OS << ", Origin: ";
     OM.dump(*OID, OS);

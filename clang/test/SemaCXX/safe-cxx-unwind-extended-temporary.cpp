@@ -26,7 +26,7 @@ char ext_const_ref() {
     const Str &t = Str(40); // expected-error {{temporary object does not live long enough}}
     v = t;
     throw 1;
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
@@ -38,7 +38,7 @@ char ext_rvalue_ref() {
     Str &&t = Str(40); // expected-error {{temporary object does not live long enough}}
     v = t;
     throw 1;
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
@@ -50,7 +50,7 @@ char ext_callee_throw() {
     const Str &t = Str(40); // expected-error {{temporary object does not live long enough}}
     v = t;
     boom();
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
@@ -65,7 +65,7 @@ char ext_nested_block() {
       v = t;
       boom();
     }
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
@@ -77,7 +77,7 @@ char named_local() {
     Str s(40);
     v = s; // expected-error {{local variable 's' does not live long enough}}
     throw 1;
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
@@ -89,25 +89,29 @@ char named_local_callee_throw() {
     Str s(40);
     v = s; // expected-error {{local variable 's' does not live long enough}}
     boom();
-  } catch (...) { // expected-note {{destroyed here}}
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
     return v.at(0); // expected-note {{later used here}}
   }
   return 0;
 }
 
-// What the try block borrows from outside it outlives the handler.
+// A borrow taken inside the try block ends at the handler even when what it
+// points into is declared outside and outlives the unwind: the rule looks at
+// where the borrow is taken, not at the storage (over-strict on purpose).
 char outside_local() {
   Str s(40);
   View v;
   try {
-    v = s;
+    v = s; // expected-error {{local variable 's' does not live long enough}}
     boom();
-  } catch (...) {
-    return v.at(0);
+  } catch (...) { // expected-note {{a borrow taken inside the try block is used in its handler}}
+    return v.at(0); // expected-note {{later used here}}
   }
   return 0;
 }
 
+// Copying a reference taken before the try takes no new borrow: t's loan
+// was issued before the try, so it stays usable in the handler.
 char outside_extended_temporary() {
   const Str &t = Str(40);
   View v;

@@ -25,6 +25,7 @@
 | `std::getenv` outside an `if` condition variable; `setenv`, `putenv`, `unsetenv` | `if (const char *v = std::getenv("NAME")) { ... }` |
 | A `std::filesystem::directory_iterator` other than as a range-for range | `for (const auto &e : std::filesystem::directory_iterator(dir))` |
 | A `std::function` or `std::any` holding a borrow | capture or store by value |
+| A borrow taken inside a `try` block (nested blocks and inner `try` statements included) used in one of its handlers, or after the `try` on the handler path. Entering a handler ends every such borrow whatever it points to, because the unwind may have destroyed it; borrows of a reference parameter's target or of `*this` stay, since the caller owns them | take the borrow before the `try`, or again in the handler |
 | `iter_swap` or `iter_move` of our own; a `swap` whose parameters (and object, for a member) could name one object: two of one type, base and derived, a template, or any taken by value or const reference | the standard `std::swap`, or a swap of another type by non-const reference (`void Binary::swap(std::vector<char>& r)`) |
 | A parameter that is a non-const reference to a pointer, view or iterator. A forwarding reference (`OutputIt&& out`) deduced as one is allowed when the function only reads it: copies it, calls const methods, or passes it by value, by const reference or to another such parameter | return the new view or iterator |
 

@@ -11355,6 +11355,10 @@ def note_lifetime_safety_used_by_cleanup
     : Note<"later used by the cleanup function of %0 at scope exit">;
 def note_lifetime_safety_invalidated_here : Note<"%0 is invalidated here">;
 def note_lifetime_safety_destroyed_here : Note<"%0 is destroyed here">;
+def note_safe_cxx_borrow_ended_by_handler : Note<
+  "a borrow taken inside the try block is used in its handler; when the "
+  "handler runs, what it points into may have been destroyed by the unwind; "
+  "take the borrow again in the handler, or take it before the try">;
 def note_lifetime_safety_freed_here : Note<"%0 is freed here">;
 def note_lifetime_safety_returned_here : Note<"returned here">;
 def note_lifetime_safety_moved_here : Note<"potentially moved here">;
