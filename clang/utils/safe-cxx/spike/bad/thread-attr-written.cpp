@@ -1,9 +1,9 @@
-// expect: [[clang::safe_cxx_thread]] in checked code
+// expect: [[clang::thread_access]] in checked code
 // A class may not claim to be Sync in checked code: the claim would be
 // unchecked.
 #include <thread>
 #include <vector>
-struct [[clang::safe_cxx_thread(sync)]] Shared {
+struct [[clang::thread_access(shareable)]] Shared {
   std::vector<int> v;
 };
 int main() {

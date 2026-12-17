@@ -9,6 +9,7 @@ More:
 
 - [What is refused, and what to write instead](safe-cxx-rules.md), and the `safe::` headers that fill the gaps
 - [Trusted code](safe-cxx-trusted.md): `__unsafe`, and trusting your own container library
+- [Every annotation](annotations.md#c-1): the attributes and API notes keys Safe C++ reads, with an example each
 - [Adopting Safe C++](adoption-cxx.md)
 
 ## Trying it

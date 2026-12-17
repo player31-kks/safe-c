@@ -55,9 +55,6 @@ enum class RetainCountConventionKind {
 enum class SafeCXXKind : uint8_t {
   Owner, ///< owns what it holds, as [[gsl::Owner]] (a container)
   View,  ///< borrows what it refers to, as [[gsl::Pointer]] (a view)
-  /// A plain library class (a mutex, an executor): checked code may call its
-  /// methods; it owns no borrowed data and is not a view.
-  Library,
 };
 
 /// Safe C++ thread rules for a type (see SafeCXXThreadAttr).
@@ -681,9 +678,10 @@ public:
   LLVM_PREFERRED_TYPE(bool)
   unsigned UnsafeBufferUsage : 1;
 
-  /// Safe C++: whether checked code may call this library function (true
-  /// vouches for it, false refuses it in checked code only).
-  std::optional<bool> SafeCXXCallable;
+  /// Safe C++: TrustedInterface, checked code may call this library function
+  /// though its parameters do not vouch for it.
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned TrustedInterface : 1;
 
   // NullabilityKindSize bits are used to encode the nullability. The info
   // about the return type is stored at position 0, followed by the nullability
@@ -708,7 +706,7 @@ public:
 
   FunctionInfo()
       : NullabilityAudited(false), NumAdjustedNullable(0),
-        RawRetainCountConvention(), UnsafeBufferUsage(0) {}
+        RawRetainCountConvention(), UnsafeBufferUsage(0), TrustedInterface(0) {}
 
   static unsigned getMaxNullabilityIndex() {
     return ((sizeof(NullabilityPayload) * CHAR_BIT) / NullabilityKindSize);
@@ -781,7 +779,7 @@ inline bool operator==(const FunctionInfo &LHS, const FunctionInfo &RHS) {
   return static_cast<const CommonEntityInfo &>(LHS) == RHS &&
          LHS.NullabilityAudited == RHS.NullabilityAudited &&
          LHS.UnsafeBufferUsage == RHS.UnsafeBufferUsage &&
-         LHS.SafeCXXCallable == RHS.SafeCXXCallable &&
+         LHS.TrustedInterface == RHS.TrustedInterface &&
          LHS.NumAdjustedNullable == RHS.NumAdjustedNullable &&
          LHS.NullabilityPayload == RHS.NullabilityPayload &&
          LHS.ResultType == RHS.ResultType && LHS.Params == RHS.Params &&
@@ -913,6 +911,10 @@ public:
   /// Safe C++: an owner or view class, as [[gsl::Owner]] or [[gsl::Pointer]]
   /// written on it; with them its methods may be called from checked code.
   std::optional<SafeCXXKind> SafeCXXKindInfo;
+  /// Safe C++: TrustedInterface, checked code may call this library class's
+  /// methods; it is neither an owner nor a view and its fields hold no
+  /// borrows.
+  bool TrustedInterface = false;
 
   std::optional<EnumExtensibilityKind> EnumExtensibility;
 
@@ -967,6 +969,7 @@ public:
       SafeCXXThread = RHS.SafeCXXThread;
     if (!SafeCXXKindInfo)
       SafeCXXKindInfo = RHS.SafeCXXKindInfo;
+    TrustedInterface |= RHS.TrustedInterface;
 
     if (!HasFlagEnum)
       setFlagEnum(RHS.isFlagEnum());
@@ -997,6 +1000,7 @@ inline bool operator==(const TagInfo &LHS, const TagInfo &RHS) {
          LHS.SwiftDefaultOwnership == RHS.SwiftDefaultOwnership &&
          LHS.SafeCXXThread == RHS.SafeCXXThread &&
          LHS.SafeCXXKindInfo == RHS.SafeCXXKindInfo &&
+         LHS.TrustedInterface == RHS.TrustedInterface &&
          LHS.isFlagEnum() == RHS.isFlagEnum() &&
          LHS.isSwiftCopyable() == RHS.isSwiftCopyable() &&
          LHS.isSwiftEscapable() == RHS.isSwiftEscapable() &&

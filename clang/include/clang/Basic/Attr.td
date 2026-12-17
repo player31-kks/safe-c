@@ -3465,11 +3465,14 @@ def SwiftAsyncName : InheritableAttr {
 // Safe C++: what threads may do with an object of this class, stated where it
 // cannot be computed from the fields: on an __unsafe class (audited, like
 // Rust's unsafe impl Send/Sync), or for a library type through API notes.
+// Spelled [[clang::thread_access(...)]], API notes ThreadAccess:. The enum
+// names keep Rust's terms: one_thread is NotSend, movable Send, shareable
+// Sync.
 def SafeCXXThread : InheritableAttr {
-  let Spellings = [Clang<"safe_cxx_thread">];
+  let Spellings = [Clang<"thread_access">];
   let Subjects = SubjectList<[Record]>;
   let Args = [EnumArgument<"Kind", "ThreadKind", /*is_string=*/false,
-                           ["not_send", "shared_owner", "send", "sync"],
+                           ["one_thread", "shared_owner", "movable", "shareable"],
                            ["NotSend", "SharedOwner", "Send", "Sync"]>];
   let Documentation = [Undocumented];
 }
@@ -3487,26 +3490,18 @@ def SafeCXXEffect : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
-// Safe C++: a plain library class (a mutex, an executor): checked code may
-// call its methods; it is neither an owner nor a view, and its fields hold no
-// borrows. Written in a library's header, or as API notes SafeCXXKind:
-// library (owner and view there are [[gsl::Owner]] and [[gsl::Pointer]]).
-def SafeCXXKind : InheritableAttr {
-  let Spellings = [Clang<"safe_cxx_kind">];
-  let Subjects = SubjectList<[Record]>;
-  let Args = [EnumArgument<"Kind", "LibraryKind", /*is_string=*/false,
-                           ["library"], ["Library"]>];
-  let Documentation = [Undocumented];
-}
-
-// Safe C++: whether checked code may call a library function: yes vouches
-// for one its parameters do not, no refuses it in checked code while the
-// library's own templates still call it. API notes: SafeCXXCallable.
-def SafeCXXCallable : InheritableAttr {
-  let Spellings = [Clang<"safe_cxx_callable">];
-  let Subjects = SubjectList<[Function]>;
-  let Args = [EnumArgument<"Callable", "CallableKind", /*is_string=*/false,
-                           ["yes", "no"], ["Yes", "No"]>];
+// Safe C++: a library interface checked code may use as written. On a
+// class (an event, an executor): checked code may call its methods; it is
+// neither an owner nor a view, and its fields hold no borrows (a lock class
+// may say this with Thread Safety Analysis capability instead). On a
+// function: checked code may call it though its parameters do not vouch for
+// it. Written in a library's header, or as API notes TrustedInterface: true
+// (owner and view there are SafeCXXKind, as [[gsl::Owner]] and
+// [[gsl::Pointer]]; refusing a function is [[clang::unsafe_buffer_usage]],
+// notes UnsafeBufferUsage).
+def TrustedInterface : InheritableAttr {
+  let Spellings = [Clang<"trusted_interface">];
+  let Subjects = SubjectList<[Record, Function]>;
   let Documentation = [Undocumented];
 }
 

@@ -119,9 +119,9 @@ Namespaces:
       - Name: awaitable
         SafeCXXKind: owner
       - Name: holder
-        SafeCXXKind: library
+        TrustedInterface: true
       - Name: event
-        SafeCXXKind: library
+        TrustedInterface: true
 
 //--- use.cpp
 #include <lib.h>
