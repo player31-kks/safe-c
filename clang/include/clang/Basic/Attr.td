@@ -3487,6 +3487,19 @@ def SafeCXXEffect : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
+// Safe C++: what API notes say about a library class or function that its
+// declaration does not: a plain library class whose methods checked code may
+// call (SafeCXXKind: library), or a function checked code may (callable) or
+// may not (not_callable) call (SafeCXXCallable). Only API notes add it.
+def SafeCXXLibrary : InheritableAttr {
+  let Spellings = [];
+  let SemaHandler = 0;
+  let Args = [EnumArgument<"Kind", "LibraryKind", /*is_string=*/false,
+                           ["class", "callable", "not_callable"],
+                           ["Class", "Callable", "NotCallable"]>];
+  let Documentation = [InternalOnly];
+}
+
 def SwiftAttr : DeclOrTypeAttr {
   let Spellings = [GNU<"swift_attr">];
   let Args = [StringArgument<"Attribute">];

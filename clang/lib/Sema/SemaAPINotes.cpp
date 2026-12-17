@@ -702,6 +702,16 @@ static void ProcessAPINotes(Sema &S, FunctionOrMethod AnyFunc,
   if (Info.NullabilityAudited)
     applyNullability(S, D, Info.getReturnTypeInfo(), Metadata);
 
+  // Safe C++: whether checked code may call this library function. Trusted
+  // only for a library (a system header), as SafeCXXEffect is.
+  if (auto Callable = Info.SafeCXXCallable;
+      Callable && FD && !FD->hasAttr<SafeCXXLibraryAttr>() &&
+      S.getSourceManager().isInSystemHeader(
+          S.getSourceManager().getExpansionLoc(FD->getLocation())))
+    FD->addAttr(SafeCXXLibraryAttr::CreateImplicit(
+        S.Context, *Callable ? SafeCXXLibraryAttr::Callable
+                             : SafeCXXLibraryAttr::NotCallable));
+
   // Add [[clang::unsafe_buffer_usage]]
   if (Info.UnsafeBufferUsage && !D->getAttr<UnsafeBufferUsageAttr>()) {
     handleAPINotedAttribute<UnsafeBufferUsageAttr>(S, D, true, Metadata, [&]() {
@@ -880,11 +890,16 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
     addSwiftAttrIfAbsent(S, D, "release:" + ReleaseOp.value());
   if (auto DestroyOp = Info.SwiftDestroyOp)
     addSwiftAttrIfAbsent(S, D, "destroy:" + DestroyOp.value());
-  // An owner or view class, as if [[gsl::Owner]] or [[gsl::Pointer]] were
-  // written on it (a class template's entry covers its specializations).
+  // An owner, view or plain library class, the first two as if [[gsl::Owner]]
+  // or [[gsl::Pointer]] were written on it (a class template's entry covers
+  // its specializations).
   if (auto Kind = Info.SafeCXXKindInfo;
-      Kind && !D->hasAttr<OwnerAttr>() && !D->hasAttr<PointerAttr>()) {
-    if (*Kind == api_notes::SafeCXXKind::Owner)
+      Kind && !D->hasAttr<OwnerAttr>() && !D->hasAttr<PointerAttr>() &&
+      !D->hasAttr<SafeCXXLibraryAttr>()) {
+    if (*Kind == api_notes::SafeCXXKind::Library)
+      D->addAttr(SafeCXXLibraryAttr::CreateImplicit(
+          S.Context, SafeCXXLibraryAttr::Class));
+    else if (*Kind == api_notes::SafeCXXKind::Owner)
       D->addAttr(OwnerAttr::CreateImplicit(S.Context, nullptr));
     else
       D->addAttr(PointerAttr::CreateImplicit(S.Context, nullptr));

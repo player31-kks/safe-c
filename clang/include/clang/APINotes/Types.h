@@ -55,6 +55,9 @@ enum class RetainCountConventionKind {
 enum class SafeCXXKind : uint8_t {
   Owner, ///< owns what it holds, as [[gsl::Owner]] (a container)
   View,  ///< borrows what it refers to, as [[gsl::Pointer]] (a view)
+  /// A plain library class (a mutex, an executor): checked code may call its
+  /// methods; it owns no borrowed data and is not a view.
+  Library,
 };
 
 /// Safe C++ thread rules for a type (see SafeCXXThreadAttr).
@@ -678,6 +681,10 @@ public:
   LLVM_PREFERRED_TYPE(bool)
   unsigned UnsafeBufferUsage : 1;
 
+  /// Safe C++: whether checked code may call this library function (true
+  /// vouches for it, false refuses it in checked code only).
+  std::optional<bool> SafeCXXCallable;
+
   // NullabilityKindSize bits are used to encode the nullability. The info
   // about the return type is stored at position 0, followed by the nullability
   // of the parameters.
@@ -774,6 +781,7 @@ inline bool operator==(const FunctionInfo &LHS, const FunctionInfo &RHS) {
   return static_cast<const CommonEntityInfo &>(LHS) == RHS &&
          LHS.NullabilityAudited == RHS.NullabilityAudited &&
          LHS.UnsafeBufferUsage == RHS.UnsafeBufferUsage &&
+         LHS.SafeCXXCallable == RHS.SafeCXXCallable &&
          LHS.NumAdjustedNullable == RHS.NumAdjustedNullable &&
          LHS.NullabilityPayload == RHS.NullabilityPayload &&
          LHS.ResultType == RHS.ResultType && LHS.Params == RHS.Params &&

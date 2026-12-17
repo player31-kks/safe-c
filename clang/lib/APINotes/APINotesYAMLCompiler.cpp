@@ -483,6 +483,7 @@ struct Function {
   SwiftSafetyKind SafetyKind = SwiftSafetyKind::None;
   bool UnsafeBufferUsage = false;
   std::optional<SafeCXXEffectKind> SafeCXXEffect;
+  std::optional<bool> SafeCXXCallable;
   /* TO_UPSTREAM(BoundsSafety) ON */
   std::optional<BoundsSafetyNotes> ReturnBoundsSafety;
   /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -528,6 +529,7 @@ template <> struct MappingTraits<Function> {
     IO.mapOptional("SwiftSafety", F.SafetyKind, SwiftSafetyKind::None);
     IO.mapOptional("UnsafeBufferUsage", F.UnsafeBufferUsage, false);
     IO.mapOptional("SafeCXXEffect", F.SafeCXXEffect);
+    IO.mapOptional("SafeCXXCallable", F.SafeCXXCallable);
     /* TO_UPSTREAM(BoundsSafety) ON */
     IO.mapOptional("BoundsSafety", F.ReturnBoundsSafety);
     /* TO_UPSTREAM(BoundsSafety) OFF */
@@ -706,6 +708,7 @@ template <> struct ScalarEnumerationTraits<SafeCXXKind> {
   static void enumeration(IO &IO, SafeCXXKind &K) {
     IO.enumCase(K, "owner", SafeCXXKind::Owner);
     IO.enumCase(K, "view", SafeCXXKind::View);
+    IO.enumCase(K, "library", SafeCXXKind::Library);
   }
 };
 
@@ -1237,6 +1240,7 @@ public:
     if (Function.SafetyKind != SwiftSafetyKind::None)
       FI.setSwiftSafety(Function.SafetyKind);
     FI.SwiftName = std::string(Function.SwiftName);
+    FI.SafeCXXCallable = Function.SafeCXXCallable;
     /* TO_UPSTREAM(BoundsSafety) ON */
     if (Function.ReturnBoundsSafety) {
       BoundsSafetyInfo BSI;

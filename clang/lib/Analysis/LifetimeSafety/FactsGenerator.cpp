@@ -4234,6 +4234,23 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
             AnyDepthCall && !WholeObject));
         KillSrc = false;
       }
+    } else if (const ParmVarDecl *PVD =
+                   SafeCXX && ShouldTrackArg && Args[I]->isGLValue() &&
+                           isSafeCXXLibraryDefaultTie(FD)
+                       ? getParamForArg(*FD, I)
+                       : nullptr;
+               PVD && PVD->getType()->isRValueReferenceType() &&
+               !PVD->getType().getNonReferenceType().isConstQualified()) {
+      // Safe C++: a value handed to the library by rvalue reference
+      // (when_all(std::move(t)), wrap_all(make_task(x)), result(U &&) with
+      // an int) is moved in, as if by value: the result takes what the object
+      // borrows, not a borrow of the object, which is often a temporary.
+      if (OriginList *Held = ArgList->peelOuterOrigin()) {
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), Held->getOuterOriginID(), KillSrc,
+            /*Interior=*/false, nullptr, /*AnyDepth=*/true));
+        KillSrc = false;
+      }
     } else if (shouldTrackPointerImplicitObjectArg(I) && SafeCXX &&
                returnsRefToOwnClass(cast<CXXMethodDecl>(FD)) &&
                Args[0]->isGLValue() &&

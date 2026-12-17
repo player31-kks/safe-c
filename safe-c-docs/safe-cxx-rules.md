@@ -321,6 +321,31 @@ containers. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
             SafeCXXEffect: invalidates
 ```
 
+A class that is neither a container nor a view (a mutex, an event, an executor) is `SafeCXXKind: library`: checked
+code may call its methods, it promises nothing about elements, and its own fields count as holding no borrows. On any
+library function or method, `SafeCXXCallable: false` refuses calls from checked code while the library's own templates
+still make them, and `SafeCXXCallable: true` vouches for a free function its parameters do not (one taking a
+`std::vector` of the library's tasks).
+
+A library function or constructor whose declaration states no lifetimes, given an argument that may hold a borrow (a
+reference, a view, or a library class such as a task whose frame borrows), and returning a library class or one that
+holds a view, is taken to keep every such argument: its result borrows them, and a method's result borrows the object
+too. A library class passed by rvalue reference is moved in, so the result takes what it borrows. `Lifetimebound` in
+the notes, `[[clang::lifetimebound]]` or `[[clang::lifetimes]]` say exactly what it keeps instead. Because the borrow
+checker cannot follow a construction inside `std::make_unique`, `std::make_shared` or `emplace`, a library class with
+such a constructor may be built there only from no arguments.
+
+```yaml
+      - Name: thread_pool
+        SafeCXXKind: library
+        SafeCXXThread: sync
+      - Name: task
+        SafeCXXKind: owner
+        Methods:
+          - Name: resume
+            SafeCXXCallable: false
+```
+
 ## Known over-strict refusals
 
 These are safe programs the checker refuses today. Each has a rewrite that compiles. We keep them refused for now:

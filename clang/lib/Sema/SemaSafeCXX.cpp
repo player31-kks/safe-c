@@ -416,7 +416,8 @@ static bool isSystemViewClass(const CXXRecordDecl *RD) {
 }
 
 static bool isSystemVouchedClass(const CXXRecordDecl *RD) {
-  return lifetimes::isSafeCXXSystemOwnerClass(RD) || isSystemViewClass(RD);
+  return lifetimes::isSafeCXXSystemOwnerClass(RD) || isSystemViewClass(RD) ||
+         lifetimes::isSafeCXXLibraryClass(RD);
 }
 
 // A free function of a trusted container library (hxswap(a, b) on two
@@ -4691,7 +4692,8 @@ public:
   // directory can be named there.
   static bool isVouchedLibraryDecl(const FunctionDecl *FD) {
     if (isInStd(FD) || isOwnerLibraryFunction(FD) ||
-        lifetimes::isSafeCXXUnsafeDecl(FD))
+        lifetimes::isSafeCXXUnsafeDecl(FD) ||
+        lifetimes::getSafeCXXLibraryCallable(FD).value_or(false))
       return true;
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
       return isSystemVouchedClass(MD->getParent()) ||
@@ -4717,8 +4719,9 @@ public:
     if (!isVouchedLibraryDecl(FD) && !usingOwnerOfCall())
       return false;
     // Its author vouches for exactly this function, as for an __unsafe
-    // function in a checked file.
-    if (lifetimes::isSafeCXXUnsafeDecl(FD))
+    // function in a checked file (or its API notes say SafeCXXCallable).
+    if (lifetimes::isSafeCXXUnsafeDecl(FD) ||
+        lifetimes::getSafeCXXLibraryCallable(FD).value_or(false))
       return true;
     // std::ranges algorithms are objects (libc++: std::ranges::__sort with
     // an operator()); the algorithm's name decides. This comes before the
@@ -4817,10 +4820,48 @@ public:
     }
   }
 
+  // make_shared<C>(a), make_unique<C>(a), v.emplace_back(a): the library
+  // builds C from the arguments where the borrow checker cannot see it. A
+  // library class whose constructor may keep a borrow of its arguments (it
+  // states no lifetimes) would then hold one nothing tracks, so it may only
+  // be built so from no arguments.
+  void checkLibraryClassForwarded(const FunctionDecl *FD,
+                                  ArrayRef<const Expr *> Args, unsigned Shift,
+                                  SourceLocation Loc) {
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    if (Args.size() <= Shift || !Pattern ||
+        llvm::none_of(Pattern->parameters(), [](const ParmVarDecl *P) {
+          return P->isParameterPack();
+        }))
+      return;
+    auto Check = [&](ArrayRef<TemplateArgument> TA) {
+      for (const TemplateArgument &A : TA)
+        if (A.getKind() == TemplateArgument::Type &&
+            lifetimes::safeCXXLibraryCtorMayKeepBorrow(
+                A.getAsType()->getAsCXXRecordDecl())) {
+          ban(S, Loc,
+              "building a library class that may keep a borrow of its "
+              "arguments inside a standard library object",
+              "nothing would track that borrow; build it as a local variable "
+              "(its borrows are then tracked), or from owned values");
+          return true;
+        }
+      return false;
+    };
+    if (const TemplateArgumentList *TA = FD->getTemplateSpecializationArgs();
+        TA && Check(TA->asArray()))
+      return;
+    if (const auto *CTSD =
+            dyn_cast<ClassTemplateSpecializationDecl>(FD->getDeclContext()))
+      Check(CTSD->getTemplateArgs().asArray());
+  }
+
   void checkArgs(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                  unsigned Shift, SourceLocation Loc) {
     checkDirectoryIteratorUse(FD, Args, Loc);
     checkThreadPackArgs(FD, Args, Shift);
+    if (isInStd(FD))
+      checkLibraryClassForwarded(FD, Args, Shift, Loc);
     checkFixedFormCall(FD, Args, Loc);
     if (isInStd(FD))
       checkLibraryPointerArgs(FD, Args, Shift);
@@ -5138,6 +5179,13 @@ public:
         return;
       }
       T = T.getNonReferenceType();
+      if (lifetimes::isSafeCXXLibraryClass(RD) && !Bound(P) &&
+          (T->isPointerType() || containsBorrow(T))) {
+        ban(S, Loc, "a method of a library class that takes a view or pointer",
+            "the class may keep it, and nothing tracks that borrow; pass an "
+            "owned value, or note the parameter Lifetimebound");
+        return;
+      }
       if (lifetimes::isSafeCXXSystemOwnerClass(RD) && !Bound(P) &&
           (T->isPointerType() || containsBorrow(T))) {
         ban(S, Loc,
@@ -5270,6 +5318,14 @@ public:
                            FD->getName())) {
       ban(S, Loc, ("std::" + FD->getName()).str(),
           "use a lambda instead, e.g. [x](auto y) { return f(x, y); }");
+      return;
+    }
+    // The library's API notes keep this one from checked code; the library's
+    // own templates still call it.
+    if (lifetimes::getSafeCXXLibraryCallable(FD) == false) {
+      ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
+          "the library's API notes say checked code may not call it "
+          "(SafeCXXCallable: false); use the library's safe operations");
       return;
     }
     if (!isAllowedLibraryCall(FD)) {
