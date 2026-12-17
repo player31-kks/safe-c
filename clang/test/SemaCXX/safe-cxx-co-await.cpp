@@ -120,6 +120,9 @@ template <class C> struct [[gsl::Pointer]] basic_string_view {
   basic_string_view(const basic_string<C> &s [[clang::lifetimebound]]);
 };
 using string_view = basic_string_view<char>;
+template <class T> struct [[gsl::Pointer]] span {
+  span(vector<T> &v [[clang::lifetimebound]]);
+};
 template <class T> struct shared_ptr {
   shared_ptr();
   shared_ptr(const shared_ptr &);
@@ -269,8 +272,23 @@ safe::task<int> temporary_across() {
   co_return take(std::shared_ptr<int>(), co_await one()); // expected-error {{a value that is not safe to send to another thread alive across co_await}}
 }
 
-safe::task<int> view_parameter(std::string_view s) { // expected-error {{a task parameter that is not safe to send to another thread is not allowed in Safe C++}}
-  co_return 0;
+// A view is a reference to its elements: read-only chars may be read from
+// any thread, and a writable span of ints may move with the task. How long
+// the borrow lasts is the task's borrow of its arguments. A writable view
+// is still refused by the rule for coroutine parameters it can write through.
+safe::task<int> view_parameter(std::string_view s) {
+  co_return co_await one();
+}
+safe::task<int> writable_span_parameter(std::span<int> s) { // expected-error {{a coroutine parameter it can write through is not allowed in Safe C++}}
+  co_return co_await one();
+}
+safe::task<int> span_of_shared_parameter(
+    std::span<const std::shared_ptr<int>> s) { // expected-error {{a task parameter that is not safe to send to another thread}}
+  co_return co_await one();
+}
+safe::task<int> view_of_temporary() {
+  safe::task<int> t = view_parameter(std::string("abc")); // expected-error {{temporary object does not live long enough}} expected-error {{a variable whose destructor may read what it borrows}} expected-note {{destroyed here}}
+  co_return co_await t; // expected-note {{later used here}}
 }
 
 safe::task<int> reference_to_non_sync(const std::shared_ptr<int> &p) { // expected-error {{a task parameter that is not safe to send to another thread}}
