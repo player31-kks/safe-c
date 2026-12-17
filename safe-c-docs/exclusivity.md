@@ -343,13 +343,24 @@ has separate thread rules for those (rule 1).
 **Growing a vector inside a loop over it.** `push_back` may move the buffer the loop is reading: a use after free.
 
 ```cpp
-void f(std::vector<int> &v) { for (int &x : v) if (x == 0) v.push_back(1); }
+int main() {
+  std::vector<int> v = {0, 1};
+  for (int &x : v)
+    if (x == 0)
+      v.push_back(1);
+}
 ```
 
 ```text
-example.cpp:3:8: error: the range-for loop's iterator points into 'v', which a later call may move or free before the range-for loop's iterator is used
-    3 | void f(std::vector<int> &v) { for (int &x : v) if (x == 0) v.push_back(1); }
-      |        ^~~~~~~~~~~~~~~~~~~
+example.cpp:4:17: error: the range-for loop's iterator points into 'v', which a later call may move or free before the range-for loop's iterator is used
+    4 |   for (int &x : v)
+      |                 ^
+example.cpp:6:9: note: this call may move or free what 'v' holds
+    6 |       v.push_back(1);
+      |       ~~^~~~~~~~~~~~
+example.cpp:4:15: note: the range-for loop's iterator is used here; loop over indexes instead, or collect the changes and make them after the loop
+    4 |   for (int &x : v)
+      |               ^
 ```
 
 <!-- cpp-example: 3b -->
