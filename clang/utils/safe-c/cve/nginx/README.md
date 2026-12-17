@@ -27,10 +27,10 @@ bash asan.sh         # each bug.c shows its error under ASan (../../ref-flags) a
 | 2026-137663 | use after free (request count dropped twice) | `ngx_http_request.c` `ngx_http_finalize_connection` | compile time | `'main' stores a borrow, which nothing can end when its owner does; ...` | requests in a `pool.h` pool; `r->main` and `c->data` are handles |
 | 2026-141132 | heap overflow (length counted with other links) | `ngx_http_variables.c` `ngx_http_variable_unknown_header`, `ngx_http_fastcgi_module.c` `ngx_http_fastcgi_create_request` | run time | `Bounds check failed` | `next` is an index; the link is made through the last index, not a pointer to `next` |
 | 2026-141128 | wrong type (handler restored after keepalive) | `ngx_event_openssl.c` `ngx_ssl_handle_recv` | compile time | `'ngx_http_request_t' ... holds pointers, and as a 'void *' kept here its bytes could be overwritten ...` | `c->data` is a struct with one nullable owner per type |
-| 2026-141135 | use after free (connection drained in the OCSP callback) | `ngx_event_quic.c` `ngx_quic_new_connection` | **not caught** | none | none: OpenSSL's `void *` argument goes through `__unsafe` helpers |
+| 2026-141135 | use after free (connection drained in the OCSP callback) | `ngx_event_quic.c` `ngx_quic_new_connection` | compile time | `'qc' is used after the call to 'ngx_ssl_handshake' on line 77` | the handshake wrapper takes the callback and its `void *` together (`callback(cb, arg)`); qc looked up again after the handshake |
 | 2026-141138 | heap overflow (atom read after the buffer was refilled) | `ngx_http_mp4_module.c` `ngx_http_mp4_read_atom`, `ngx_http_mp4_update_mdhd_atom` | run time | `Bounds check failed` | atom fields by offset (a struct cannot be laid over the bytes); positions as offsets |
 
-Totals: 5 refused at compile time, 3 stopped at run time, 1 harmless (zeroed), 1 not caught. Each `fix-safe.c` builds
+Totals: 6 refused at compile time, 3 stopped at run time, 1 harmless (zeroed). Each `fix-safe.c` builds
 and runs.
 
 ## The pool
@@ -73,14 +73,11 @@ In both, Safe C catches the bug by refusing nginx's design, not by spotting the 
 
 ## Not caught, or caught only partly
 
-- **CVE-2026-141135, not caught.** The QUIC connection is freed from OpenSSL's OCSP status callback. OpenSSL is a plain C
-  library and passes the callback the `void *` nginx gave it; [adoption.md](../../../../../safe-c-docs/adoption.md)
-  turns that back into a typed pointer with a one-line `__unsafe` function. The handshake call does not take the
-  cycle, so the checker keeps `qc` valid across it, and the callback frees it through the cycle it got from the
-  `void *`. `bug-safe.c` is accepted and runs; built as plain C with `safec.h` under ASan it shows the
-  heap-use-after-free (`asan.sh`). Passing the cycle to the handshake wrapper would make this a compile-time
-  refusal, but nothing makes the port do that. The plan in later.md for callbacks (`__attribute__((callback(...)))`)
-  would be where this belongs.
+(CVE-2026-141135 was here until callbacks were checked: the connection is freed from OpenSSL's OCSP status callback,
+which gets the cycle as a `void *`. The handshake wrapper is now declared `__attribute__((callback(cb, arg)))`, so the
+checker reads the handshake as running the callback with the cycle, and `qc` is refused after it. The fixed version
+looks `qc` up again after the handshake, as in CVE-2026-121810.)
+
 - **CVE-2026-141133, not caught, but nothing leaks.** Copying a name with a null byte in it leaves part of the copy
   unwritten. Safe C allocates with `calloc`, so the client gets zeros where nginx sends old heap memory. No error is
   reported. A pool that reuses its blocks (`ngx_reset_pool`) would leak old bytes again.

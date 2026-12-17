@@ -530,4 +530,52 @@ bool returnsOwner(const FunctionDecl *F) {
   return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;
 }
 
+std::optional<CallbackPair> callbackPair(const FunctionDecl *F) {
+  if (F)
+    F = F->getMostRecentDecl();
+  const CallbackAttr *A = F ? F->getAttr<CallbackAttr>() : nullptr;
+  if (!A || A->encoding_size() < 2)
+    return std::nullopt;
+  int Cb = *A->encoding_begin();
+  std::optional<CallbackPair> P;
+  unsigned Pos = 0;
+  for (const int *I = A->encoding_begin() + 1; I != A->encoding_end(); ++I, ++Pos) {
+    if (*I < 0)
+      continue;
+    if (P || unsigned(*I) >= F->getNumParams())
+      return std::nullopt;
+    P = CallbackPair{unsigned(Cb), unsigned(*I), Pos, true};
+  }
+  if (!P || P->Callback >= F->getNumParams() ||
+      !F->getParamDecl(P->User)->getType()->isVoidPointerType())
+    return std::nullopt;
+  const auto *Proto =
+      F->getParamDecl(P->Callback)->getType()->getPointeeType()->getAs<FunctionProtoType>();
+  if (!Proto || P->Position >= Proto->getNumParams() ||
+      !Proto->getParamType(P->Position)->isVoidPointerType())
+    return std::nullopt;
+  // A null 'user' would reach a callback that takes it as non-null.
+  auto Nullable = [](QualType T) {
+    auto K = T->getNullability();
+    return K && *K != NullabilityKind::NonNull;
+  };
+  if (Nullable(F->getParamDecl(P->User)->getType()) &&
+      !Nullable(Proto->getParamType(P->Position)))
+    return std::nullopt;
+  for (const FunctionDecl *D : F->redecls())
+    if (D->getNumParams() == F->getNumParams() &&
+        D->getParamDecl(P->Callback)->hasAttr<NoEscapeAttr>())
+      P->Later = false;
+  return P;
+}
+
+bool checkedCallbackUser(const ParmVarDecl *P) {
+  if (!P)
+    return false;
+  for (const auto *A : P->specific_attrs<AnnotateAttr>())
+    if (A->getAnnotation() == CheckedCallbackUser)
+      return true;
+  return false;
+}
+
 } // namespace clang::safec

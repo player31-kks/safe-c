@@ -12,5 +12,5 @@ CVE-2026-141133 zeroed
 CVE-2026-137663 rejected 'main' stores a borrow
 CVE-2026-141132 stopped
 CVE-2026-141128 rejected as a 'void *' kept here its bytes could be overwritten
-CVE-2026-141135 missed
+CVE-2026-141135 rejected 'qc' is used after the call to 'ngx_ssl_handshake'
 CVE-2026-141138 stopped
