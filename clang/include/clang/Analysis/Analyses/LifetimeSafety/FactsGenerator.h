@@ -53,6 +53,7 @@ public:
   void VisitBinaryOperator(const BinaryOperator *BO);
   void VisitAbstractConditionalOperator(const AbstractConditionalOperator *CO);
   void VisitCXXOperatorCallExpr(const CXXOperatorCallExpr *OCE);
+  void VisitCXXRewrittenBinaryOperator(const CXXRewrittenBinaryOperator *RBO);
   void VisitCXXFunctionalCastExpr(const CXXFunctionalCastExpr *FCE);
   void VisitInitListExpr(const InitListExpr *ILE);
   void VisitCXXStdInitializerListExpr(const CXXStdInitializerListExpr *E);

@@ -81,6 +81,7 @@ static const unsigned SafeCXXFindings[] = {
 
 bool clang::isSafeCXXDiag(unsigned ID) {
   return ID == diag::err_safe_cxx_banned ||
+         ID == diag::err_safe_cxx_unchecked_kind ||
          ID == diag::err_safe_cxx_unchecked_pointer_arg ||
          ID == diag::err_safe_cxx_posix_pointer_arg ||
          ID == diag::err_safe_cxx_use_after_move ||
@@ -2067,108 +2068,34 @@ static bool isRawLifetimeFunction(const FunctionDecl *FD) {
 // else is an error until it is audited and added. A missing entry is a false
 // positive; a construct the checker does not understand would be a hole.
 
-static bool isAllowedStmt(Stmt::StmtClass C) {
+// What Safe C++ does with each statement and expression kind: every kind in
+// StmtNodes.td is classified once, with the reason, in SafeCXXKinds.def. The
+// switch has no default and -Wswitch is an error here, so a kind added
+// upstream fails the build until someone decides what Safe C++ does with it;
+// a misspelled, abstract or doubled entry fails it too.
+enum class KindStatus {
+  Modeled,         // the borrow checker follows it
+  Irrelevant,      // it cannot carry or create a borrow
+  Refused,         // never accepted
+  RefusedOwn,      // a BanVisitor visitor refuses it with its own message
+  RefusedIfBorrow, // the borrow checker does not follow it: accepted only
+                   // where it is a prvalue whose type cannot hold a borrow
+  NotCxx,          // another language's kind
+};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+static std::pair<KindStatus, StringRef> kindStatus(Stmt::StmtClass C) {
   switch (C) {
-  // Statements (no goto, no asm).
-  case Stmt::CompoundStmtClass:
-  case Stmt::DeclStmtClass:
-  case Stmt::NullStmtClass:
-  case Stmt::IfStmtClass:
-  case Stmt::SwitchStmtClass:
-  case Stmt::CaseStmtClass:
-  case Stmt::DefaultStmtClass:
-  case Stmt::WhileStmtClass:
-  case Stmt::DoStmtClass:
-  case Stmt::ForStmtClass:
-  case Stmt::CXXForRangeStmtClass:
-  case Stmt::BreakStmtClass:
-  case Stmt::ContinueStmtClass:
-  case Stmt::ReturnStmtClass:
-  case Stmt::AttributedStmtClass:
-  case Stmt::CXXTryStmtClass:
-  case Stmt::CXXCatchStmtClass:
-  // Names, literals, operators.
-  case Stmt::DeclRefExprClass:
-  case Stmt::IntegerLiteralClass:
-  case Stmt::FloatingLiteralClass:
-  case Stmt::CharacterLiteralClass:
-  case Stmt::StringLiteralClass:
-  case Stmt::CXXBoolLiteralExprClass:
-  case Stmt::CXXNullPtrLiteralExprClass:
-  case Stmt::GNUNullExprClass:
-  case Stmt::UserDefinedLiteralClass:
-  case Stmt::PredefinedExprClass:
-  case Stmt::ParenExprClass:
-  case Stmt::ParenListExprClass:
-  case Stmt::UnaryOperatorClass:
-  case Stmt::BinaryOperatorClass:
-  case Stmt::CompoundAssignOperatorClass:
-  case Stmt::ConditionalOperatorClass:
-  case Stmt::CXXRewrittenBinaryOperatorClass:
-  case Stmt::UnaryExprOrTypeTraitExprClass:
-  case Stmt::TypeTraitExprClass:
-  case Stmt::CXXNoexceptExprClass:
-  case Stmt::ConceptSpecializationExprClass:
-  case Stmt::RequiresExprClass:
-  // Calls, members, objects.
-  case Stmt::CallExprClass:
-  case Stmt::CXXMemberCallExprClass:
-  case Stmt::CXXOperatorCallExprClass:
-  case Stmt::MemberExprClass:
-  case Stmt::CXXThisExprClass:
-  case Stmt::CXXConstructExprClass:
-  case Stmt::CXXTemporaryObjectExprClass:
-  case Stmt::CXXInheritedCtorInitExprClass:
-  case Stmt::CXXScalarValueInitExprClass:
-  case Stmt::CXXDefaultArgExprClass:
-  case Stmt::CXXDefaultInitExprClass:
-  case Stmt::InitListExprClass:
-  case Stmt::CXXParenListInitExprClass:
-  case Stmt::DesignatedInitExprClass:
-  case Stmt::ImplicitValueInitExprClass:
-  case Stmt::CXXStdInitializerListExprClass:
-  case Stmt::LambdaExprClass:
-  case Stmt::CXXThrowExprClass:
-  // Temporaries and the compiler's own nodes around them.
-  case Stmt::MaterializeTemporaryExprClass:
-  case Stmt::CXXBindTemporaryExprClass:
-  case Stmt::ExprWithCleanupsClass:
-  case Stmt::ConstantExprClass:
-  case Stmt::OpaqueValueExprClass:
-  case Stmt::SubstNonTypeTemplateParmExprClass:
-  case Stmt::SizeOfPackExprClass:
-  case Stmt::CXXFoldExprClass:
-  case Stmt::PackExpansionExprClass:
-  // Casts; the kind is checked separately.
-  case Stmt::ImplicitCastExprClass:
-  case Stmt::CStyleCastExprClass:
-  case Stmt::CXXFunctionalCastExprClass:
-  case Stmt::CXXStaticCastExprClass:
-  case Stmt::CXXDynamicCastExprClass:
-  // Coroutines (a generator); co_await stays refused: no trusted awaitable is
-  // listed.
-  case Stmt::CoroutineBodyStmtClass:
-  case Stmt::CoyieldExprClass:
-  case Stmt::CoreturnStmtClass:
-  // Allowed only on an awaitable from a trusted header (VisitCoawaitExpr), with
-  // what the frame holds across it checked by AwaitFrameChecker.
-  case Stmt::CoawaitExprClass:
-  // Refused with their own message elsewhere.
-  case Stmt::CXXNewExprClass:
-  case Stmt::CXXDeleteExprClass:
-  case Stmt::CXXReinterpretCastExprClass:
-  case Stmt::CXXConstCastExprClass:
-  case Stmt::ArraySubscriptExprClass:
-  case Stmt::VAArgExprClass:
-  case Stmt::GCCAsmStmtClass:
-  case Stmt::MSAsmStmtClass:
-  case Stmt::CXXPseudoDestructorExprClass:
-  case Stmt::BuiltinBitCastExprClass:
-    return true;
-  default:
-    return false;
+  case Stmt::NoStmtClass:
+    break;
+#define SAFE_CXX_KIND(Kind, Status, Fix, Why)                                  \
+  case Stmt::Kind##Class:                                                      \
+    return {KindStatus::Status, Fix};
+#include "clang/Sema/SafeCXXKinds.def"
   }
+  return {KindStatus::Refused, ""};
 }
+#pragma GCC diagnostic pop
 
 static bool isAllowedCast(CastKind K) {
   switch (K) {
@@ -2748,10 +2675,27 @@ public:
   }
 
   bool VisitStmt(Stmt *St) {
-    if (!isAllowedStmt(St->getStmtClass()))
-      ban(S, St->getBeginLoc(),
-          ("'" + std::string(St->getStmtClassName()) + "'").c_str(),
-          "Safe C++ accepts only the constructs it can check");
+    auto [Status, Fix] = kindStatus(St->getStmtClass());
+    switch (Status) {
+    case KindStatus::Modeled:
+    case KindStatus::Irrelevant:
+    case KindStatus::RefusedOwn:
+      return true;
+    case KindStatus::RefusedIfBorrow: {
+      // A glvalue names an object, so it borrows it as a reference would.
+      const auto *E = dyn_cast<Expr>(St);
+      if (E && (E->isTypeDependent() ||
+                (!E->isGLValue() && !containsBorrow(E->getType()))))
+        return true;
+      break;
+    }
+    case KindStatus::Refused:
+    case KindStatus::NotCxx:
+      break;
+    }
+    S.Diag(St->getBeginLoc(), diag::err_safe_cxx_unchecked_kind)
+        << isa<Expr>(St) << St->getStmtClassName()
+        << (Fix.empty() ? "move it into an unchecked function" : Fix);
     return true;
   }
   bool VisitCastExpr(CastExpr *E) {
@@ -9902,9 +9846,19 @@ void clang::SafeCXXCheckErasedStores(Sema &S) {
 
 void clang::SafeCXXCheckStaticTable(Sema &S, const VarDecl *VD) {
   if (!VD->hasGlobalStorage() || isa<ParmVarDecl>(VD) || !VD->getInit() ||
-      isTrusted(S, VD->getLocation()) || isSuppressed(VD) ||
-      isStringConstantVar(VD) || !containsBorrow(VD->getType()))
+      isTrusted(S, VD->getLocation()) || isSuppressed(VD))
     return;
+  if (isStringConstantVar(VD) || !containsBorrow(VD->getType())) {
+    // Any other namespace-scope or static member initializer gets the checks
+    // a function body gets as well: without this walk, a kind the table
+    // refuses was accepted there (a static local's is part of its function
+    // body already).
+    if (!VD->isLocalVarDecl()) {
+      BanVisitor V(S);
+      V.TraverseStmt(const_cast<Expr *>(VD->getInit()));
+    }
+    return;
+  }
   // A mutable one is refused by SafeCXXCheckVar already.
   if (!VD->isConstexpr() && !isImmutableStatic(VD, true))
     return;

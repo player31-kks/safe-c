@@ -2162,6 +2162,15 @@ bool FactsGenerator::handleAssignmentCall(const CallExpr *Call,
   return false;
 }
 
+// a != b, a < b written for operator== or operator<=>: the CFG visits the
+// rewritten form (a call, or a comparison of its result) on its own, and this
+// node's value is that form's value (Safe C++ only, like the other additions).
+void FactsGenerator::VisitCXXRewrittenBinaryOperator(
+    const CXXRewrittenBinaryOperator *RBO) {
+  if (AC.getASTContext().getLangOpts().SafeCXX)
+    flowThrough(RBO, RBO->getSemanticForm());
+}
+
 void FactsGenerator::VisitCXXFunctionalCastExpr(
     const CXXFunctionalCastExpr *FCE) {
   // Check if this is a test point marker. If so, we are done with this

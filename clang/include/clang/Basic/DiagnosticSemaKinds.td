@@ -11214,6 +11214,9 @@ def warn_dangling_reference_captured_by_unknown : Warning<
 // Safe C++ (-fsafe-cxx)
 def err_safe_cxx_banned : Error<
   "%0 is not allowed in Safe C++; %1">;
+def err_safe_cxx_unchecked_kind : Error<
+  "this kind of %select{statement|expression}0 is not checked by Safe C++ "
+  "('%1'); %2">;
 def err_safe_cxx_use_after_move : Error<
   "'%0' is used after it was moved from; assign it a new value first">;
 def note_safe_cxx_moved_here : Note<"moved from here">;
