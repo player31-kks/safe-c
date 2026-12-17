@@ -3505,6 +3505,16 @@ public:
     if (!Fn)
       return true;
     auto ReadsOnly = [](QualType T) {
+      // A reference to a class the library's notes declare shareable
+      // (ThreadAccess: shareable, std::atomic, safe::guarded): any number of
+      // threads may already call its non-const members at once through a
+      // std::shared_ptr while others hold borrows from it, so such a call
+      // ends no borrow the caller holds (Rust: &T to a Sync T). Only the
+      // notes count: not an attribute written in source, not a base's note,
+      // not a class inferred to be a monitor.
+      if (T->isLValueReferenceType() &&
+          isLibrarySyncType(T->getPointeeType().getUnqualifiedType()))
+        return true;
       if (T->isReferenceType() || T->isPointerType()) {
         QualType E = T->getPointeeType();
         return E.isConstQualified() &&
@@ -3550,6 +3560,26 @@ public:
                                          "view or iterator");
     return true;
   }
+  // co_await m.lock() whose awaiter is a view class (it holds the mutex it
+  // was built from) and whose result is a reference or a view: the borrow
+  // checker reads the result as the call awaiter.await_resume(), which
+  // borrows what the awaiter borrows (here the mutex), and checks it like
+  // any other borrow of that object. An awaiter that owns what it hands
+  // back (a task, whose value comes out of another frame) is not followed.
+  static bool awaitResultFollowsView(const CoawaitExpr *E) {
+    const Expr *Common = E->getCommonExpr();
+    const auto *Resume =
+        dyn_cast_or_null<CXXMemberCallExpr>(E->getResumeExpr()
+                                                ? E->getResumeExpr()
+                                                      ->IgnoreImplicit()
+                                                : nullptr);
+    if (!Common || !Resume || Resume->getNumArgs() != 0)
+      return false;
+    const auto *RD = Common->getType()->getAsCXXRecordDecl();
+    if (!RD || !lifetimes::isSafeCXXViewClass(RD))
+      return false;
+    return E->isGLValue() || isTrackedBorrow(E->getType());
+  }
   // co_await E: the awaiter decides when the frame resumes and on which
   // thread, and nothing checks it, so every part of it (await_transform or
   // operator co_await, await_ready, await_suspend, await_resume) must come
@@ -3588,7 +3618,7 @@ public:
       ban(S, E->getKeywordLoc(),
           "co_await of an awaitable that is not from a trusted header",
           "await a safe::task<T> from <safe/task.hpp>");
-    else
+    else if (!awaitResultFollowsView(E))
       checkCoroutineValue(E, "co_await of a reference, pointer, view or "
                              "iterator");
     return true;
