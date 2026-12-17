@@ -56,6 +56,7 @@ the full program in the [Rust Playground](https://play.rust-lang.org) and in the
 Rule 2 only works if a function can't reach your object some way other than its arguments. So the other ways are
 closed:
 
+<!-- example: 1 -->
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
 <tr><td>
@@ -98,8 +99,38 @@ Why that's enough: a borrow can now live in only three places: a local in the fu
 its arguments (rule 4), or a view object that is itself a tracked borrow. None of them lets memory be reached
 unseen.
 
+### C++ this rule refuses
+
+<!-- cpp-example: 1a -->
+**Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it, which then points at freed memory.
+
+```cpp
+std::vector<std::string> names;
+void add(const std::string &n) { names.push_back(n); }
+```
+
+```text
+example.cpp:4:26: error: a mutable global or static variable is not allowed in Safe C++; pass it as a parameter, make it const, or for a number, bool or enum shared across threads use std::atomic<T>
+    4 | std::vector<std::string> names;
+      |                          ^
+```
+
+<!-- cpp-example: 1b -->
+**Pointer field.** `last` can outlive the string it points to with nothing at the use showing it, so a later `*last` reads freed memory.
+
+```cpp
+struct Cache { const std::string *last = nullptr; };
+```
+
+```text
+example.cpp:3:35: error: a field holding a raw pointer, reference or view is not allowed in Safe C++; store an owning type (std::string, std::vector, std::unique_ptr, std::shared_ptr) or an index, or to keep the borrow, mark the class [[gsl::Pointer]] ([[clang::lifetime_params]] for several borrows) and give it a constructor taking what it borrows
+    3 | struct Cache { const std::string *last = nullptr; };
+      |                                   ^
+```
+
 ## 2. A recipient gets exclusive access to anything it can write
 
+<!-- example: 2 -->
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
 <tr><td>
@@ -149,21 +180,8 @@ The array rows give the same answers for `std::vector`.
 
 One argument can carry several borrows: a container of views is passed as one value. So the same check runs when
 such a value is built. Each new view is compared with the ones already in it, and two may not overlap when one can
-write into memory that can be freed:
-
-```cpp
-struct Node { std::vector<Node> children; int value = 42; };
-
-std::vector<Node> roots(1);
-roots[0].children.resize(1);
-std::vector<std::span<Node>> views;
-views.push_back(std::span<Node>(roots));
-views.push_back(std::span<Node>(roots[0].children));
-// A function given views could grow views[0][0].children, which frees the
-// buffer views[1] points into, and then read views[1][0]: a use after free.
-// error: a view that overlaps one already in the container is not allowed in Safe C++;
-// a function given the container may write through one view while it reads another
-```
+write into memory that can be freed. Example 2b below is one: a single argument holding two views, where writing
+through one can free what the other points into.
 
 The error is at the second `push_back`, where the overlap is created. A function that takes the container is checked
 on its own, assuming the views it is given do not overlap where one can write, and every place that builds such a value keeps
@@ -180,11 +198,12 @@ already holds one, and a coroutine frame (it may hold only parameters that canno
 `clang/include/clang/Sema/SafeCXXKinds.def` marks each of these `Merge`, and a new expression kind fails the build
 until it is classified; one the checker does not follow is refused when it can hold a borrow.
 
-Why that's enough: inside a callee, rules 3 and 4 are only sound if its parameters don't secretly share memory. Rule
-3 is what makes that true, at every recipient two paths to the same memory can reach.
+Why that's enough: inside a callee, rules 3 and 4 are only sound if its parameters don't secretly share memory. This
+rule is what makes that true, at every recipient two paths to the same memory can reach.
 
 ### Functions the library calls
 
+<!-- example: 2c -->
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
 <tr><td>
@@ -226,8 +245,53 @@ a lambda or function passed to an algorithm, and operators like `<`, `==` and `=
 
 With `std::span<const int>` parameters, `cmp` compiles.
 
+### C++ this rule refuses
+
+<!-- cpp-example: 2a -->
+**Two arguments alias.** `out` and `in` are the same string, so `push_back` may move the buffer the loop is reading: a use after free.
+
+```cpp
+void copy_into(std::string &out, const std::string &in) { for (char c : in) out.push_back(c); }
+
+std::string s = std::string("abc");
+copy_into(s, s);
+```
+
+```text
+example.cpp:7:16: error: an argument that overlaps a mutable reference argument is not allowed in Safe C++; pass the object once, or copy what the call needs first
+    7 |   copy_into(s, s);
+      |                ^
+```
+
+<!-- cpp-example: 2b -->
+**One argument aliases itself.** `walk` receives one argument, so checking arguments against each other can't catch that `reserve` frees the buffer `views[1]` points into. Safe C++ refuses the overlap where the second view enters the container, which is the recipient of both views.
+
+```cpp
+struct Node { std::vector<Node> children; int value = 42; };
+
+// One argument, but views[1] points into memory views[0] can free.
+void walk(std::span<std::span<Node>> views) {
+  views[0][0].children.reserve(100);         // may free the buffer views[1] points into
+  std::printf("%d\n", views[1][0].value);    // use after free
+}
+
+std::vector<Node> roots(1);
+roots[0].children.resize(1);
+std::vector<std::span<Node>> views;
+views.push_back(std::span<Node>(roots));
+views.push_back(std::span<Node>(roots[0].children));
+walk(views);
+```
+
+```text
+example.cpp:18:19: error: a view that overlaps one already in the container is not allowed in Safe C++; a function given the container may write through one view while it reads another; keep views that overlap in separate containers, or store indices
+   18 |   views.push_back(std::span<Node>(roots[0].children));
+      |                   ^
+```
+
 ## 3. Borrows are invalidated when their memory may be freed or moved
 
+<!-- example: 3 -->
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
 <tr><td>
@@ -273,8 +337,51 @@ Why that's enough: the only way a borrow can dangle is if its memory goes away. 
 make memory go away, so allowing it can't cause a memory error. Rust also refuses it to rule out data races. Safe C++
 has separate thread rules for those (rule 1).
 
+### C++ this rule refuses
+
+<!-- cpp-example: 3a -->
+**Growing a vector inside a loop over it.** `push_back` may move the buffer the loop is reading: a use after free.
+
+```cpp
+int main() {
+  std::vector<int> v = {0, 1};
+  for (int &x : v)
+    if (x == 0)
+      v.push_back(1);
+}
+```
+
+```text
+example.cpp:4:17: error: the range-for loop's iterator points into 'v', which a later call may move or free before the range-for loop's iterator is used
+    4 |   for (int &x : v)
+      |                 ^
+example.cpp:6:9: note: this call may move or free what 'v' holds
+    6 |       v.push_back(1);
+      |       ~~^~~~~~~~~~~~
+example.cpp:4:15: note: the range-for loop's iterator is used here; loop over indexes instead, or collect the changes and make them after the loop
+    4 |   for (int &x : v)
+      |               ^
+```
+
+<!-- cpp-example: 3b -->
+**A view kept across a reallocation.** `+=` may move the string to a bigger buffer, so `first` points at freed memory.
+
+```cpp
+std::string s = std::string("hello");
+std::string_view first = s;
+s += " world, long enough to reallocate";
+std::printf("%zu\n", first.size());
+```
+
+```text
+example.cpp:7:28: error: 'first' points into 's', which a later call may move or free before 'first' is used
+    7 |   std::string_view first = s;
+      |                            ^
+```
+
 ## 4. Borrows carry the lifetimes of what they borrow from
 
+<!-- example: 4 -->
 <table>
 <tr><th>Rust</th><th>Safe C++</th></tr>
 <tr><td>
@@ -317,6 +424,8 @@ has that worked out from the body, so `pick` needs no annotation, and `pick(kept
 compiles in both. For a declaration with no body, the result is assumed to borrow from every reference argument, which
 can refuse valid code but never accepts a dangling one. `[[clang::lifetimebound]]` narrows it, like `'a` does.
 
+<!-- example: 4b -->
+
 Why that's enough: after the call, the caller tracks the result as a borrow of those arguments, so rule 3 applies to
 it in the caller as if it had been written there.
 
@@ -324,102 +433,131 @@ it in the caller as if it had been written there.
 
 Most code needs no annotations, because lifetimes are worked out from function bodies. When a body is in another file,
 or a class holds several borrows that should be tracked separately, Safe C++ has lifetime annotations that say the
-same thing as Rust's lifetime parameters:
-
-<table>
-<tr><th>Rust</th><th>Safe C++</th></tr>
-<tr><td>
+same thing as Rust's lifetime parameters. A struct holding two borrows, and a function that fills it, in Rust:
 
 ```rust
-struct Entry<'k, 'v> {
-    k: &'k str,
-    v: &'v str,
-}
+struct Entry<'k, 'v> { k: &'k str, v: &'v str }
 
-fn make<'a, 'b>(a: &'a str, b: &'b str)
-    -> Entry<'a, 'b>;
+fn make<'a, 'b>(a: &'a str, b: &'b str) -> Entry<'a, 'b>;
 ```
 
-</td><td>
+In Safe C++ the struct names its lifetimes with `[[clang::lifetime_params(key, val)]]`, each field says which one it
+has with `[[clang::lifetime(key)]]`, and `[[clang::lifetimes(key = a, val = b)]]` on `make` says which argument fills
+which. Each field is then tracked on its own: example 4c below returns one field and is refused for the other.
+`[[clang::lifetimebound]]` is the shorter form for a single parameter:
+`std::string_view first(const std::string &s [[clang::lifetimebound]]);`.
 
-```cpp
-struct [[clang::lifetime_params(key, val)]] Entry {
-  [[clang::lifetime(key)]] std::string_view k;
-  [[clang::lifetime(val)]] std::string_view v;
-  Entry() = default;
-  Entry(std::string_view k, std::string_view v)
-      : k(k), v(v) {}
-};
-
-[[clang::lifetimes(key = a, val = b)]]
-Entry make(const std::string &a, const std::string &b);
-```
-
-</td></tr>
-</table>
-
-Then each view is tracked on its own:
-
-```cpp
-std::string_view key_of(const std::string &name) {
-  Entry e;
-  {
-    std::string value = "42";
-    e = make(name, value);
-  }             // value is destroyed here
-  return e.k;   // ok: k points into name
-}
-
-std::string_view val_of(const std::string &name) {
-  // same, but:
-  return e.v;   // error: stack memory associated with local variable 'value' is returned
-}
-```
-
-Here Safe C++ is more precise than Rust: Rust refuses both functions (`error[E0597]: \`value\` does not live long
-enough`), because `e` still holds a borrow of `value` after its scope ends, while Safe C++ follows `k` and `v`
-separately and only refuses the one that returns `v`. `[[clang::lifetimebound]]` is the shorter form for a single
-parameter: `std::string_view first(const std::string &s [[clang::lifetimebound]]);`.
-
-Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=struct%20Entry%3C'k%2C%20'v%3E%20%7B%20k%3A%20%26'k%20str%2C%20v%3A%20%26'v%20str%20%7D%0A%0Afn%20make%3C'a%2C%20'b%3E(a%3A%20%26'a%20str%2C%20b%3A%20%26'b%20str)%20-%3E%20Entry%3C'a%2C%20'b%3E%20%7B%20Entry%20%7B%20k%3A%20a%2C%20v%3A%20b%20%7D%20%7D%0A%0Apub%20fn%20key_of(name%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20e%3B%0A%20%20%20%20%7B%0A%20%20%20%20%20%20%20%20let%20value%20%3D%20String%3A%3Afrom(%2242%22)%3B%0A%20%20%20%20%20%20%20%20e%20%3D%20make(name%2C%20%26value)%3B%0A%20%20%20%20%7D%0A%20%20%20%20e.k%0A%7D%0A%0Apub%20fn%20val_of(name%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20e%3B%0A%20%20%20%20%7B%0A%20%20%20%20%20%20%20%20let%20value%20%3D%20String%3A%3Afrom(%2242%22)%3B%0A%20%20%20%20%20%20%20%20e%20%3D%20make(name%2C%20%26value)%3B%0A%20%20%20%20%7D%0A%20%20%20%20e.v%0A%7D%0A), [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.xZDBasMwEETv-oohgWKBSaD0ZNe59SuCMbK9CUKyHCRZxQT_e5FdaBL73uPOPmZnZy9No4eW8Om8leZ6YvsXpQqSvk-MOW-HxuN8brQw1yzT8kJedlTdhBWdSxSNKYLQvCzxZbwdcWdY45GLiPNtlj1cgMo38V_HFR4iPt9JOAq0dBGD9n_i2j_dMOHIoBLFU4QkcNwnNuWMHY9QuPXSeAdpfA-RIjwJ9YGtos4VoJhhoVGg5mXJlio6oShpeuP8Ywi8iRQbas3z2PfrAzRW_WXLxYiO-Fz3co1iDXHEExeEHggFdh_vu3zexmmOFh3SBeBxNTHAkh-sAR1UzqaNPEHo_8kTYp4f)
-
-A function that stores a borrow from one argument into another needs Rust's outlives bound, `where 's: 'out`. In
-Safe C++ that is `[[clang::lifetime_capture_by(out)]]` on the parameter being stored:
-
-<table>
-<tr><th>Rust</th><th>Safe C++</th></tr>
-<tr><td>
+A function that stores a borrow from one argument into another needs Rust's outlives bound:
 
 ```rust
-fn push<'out, 's>(out: &mut Vec<&'out str>,
-                  s: &'s str)
-where 's: 'out {
+fn push<'out, 's>(out: &mut Vec<&'out str>, s: &'s str) where 's: 'out {
     out.push(s);
 }
 ```
 
-</td><td>
-
-```cpp
-void push(std::vector<std::string_view> &out,
-          std::string_view s
-              [[clang::lifetime_capture_by(out)]]) {
-  out.push_back(s);
-}
-```
-
-</td></tr>
-</table>
+In Safe C++ that is `[[clang::lifetime_capture_by(out)]]` on the parameter being stored, as in example 4d below.
 
 The body may store into `out` only borrows of the parameters marked for it (or of statics); storing anything else is
 an error, as is a missing bound in Rust. After `push(v, a)`, `v` borrows `a`, so `a` going out of scope, `a.clear()`
 or `a = ...` before `v` is used again is an error. Without the attribute a non-const reference to a container of views
 is not allowed as a parameter.
 
+### C++ this rule refuses
+
+<!-- cpp-example: 4a -->
+**Returning a view of a local.** `g` is destroyed when `greeting` returns, so the caller gets a view of freed stack memory.
+
+```cpp
+std::string_view greeting() { std::string g = std::string("hi"); return g; }
+```
+
+```text
+example.cpp:4:73: error: stack memory associated with local variable 'g' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+    4 | std::string_view greeting() { std::string g = std::string("hi"); return g; }
+      |                                                                         ^
+```
+
+<!-- cpp-example: 4b-cpp -->
+**A view of a temporary.** The temporary string is destroyed at the end of the line, so `t` points at freed memory when it is used.
+
+```cpp
+std::string_view trim(std::string_view s) { return s.substr(1); }
+
+std::string_view t = trim(std::string("  hi"));
+std::printf("%zu\n", t.size());
+```
+
+```text
+example.cpp:8:29: error: temporary object does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+    8 |   std::string_view t = trim(std::string("  hi"));
+      |                             ^~~~~~~~~~~~~~~~~~~
+```
+
+<!-- cpp-example: 4c -->
+**Lifetimes per field.** Each field carries its own lifetime, so returning `e.v` (from the caller's `name`) is fine and returning `e.k` (from the local `key`) is refused.
+
+```cpp
+struct [[clang::lifetime_params(key, val)]] Entry {
+  [[clang::lifetime(key)]] std::string_view k;
+  [[clang::lifetime(val)]] std::string_view v;
+  Entry() = default;
+  Entry(std::string_view k, std::string_view v) : k(k), v(v) {}
+};
+
+[[clang::lifetimes(key = a, val = b)]]
+Entry make(const std::string &a, const std::string &b);
+
+std::string_view value_of(const std::string &name) {
+  std::string key = std::string("k:") + name;
+  Entry e = make(key, name);
+  return e.v;   // ok: v borrows from name, which the caller owns
+}
+
+std::string_view key_of(const std::string &name) {
+  std::string key = std::string("k:") + name;
+  Entry e = make(key, name);
+  return e.k;   // error: k borrows from the local key
+}
+```
+
+```text
+example.cpp:23:18: error: stack memory associated with local variable 'key' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+   23 |   Entry e = make(key, name);
+      |                  ^~~
+```
+
+<!-- cpp-example: 4d -->
+**A parameter stored in another.** The annotation says `s` is stored in `out`, so every call is checked to make sure what it stores outlives the vector.
+
+```cpp
+// s is stored in out, so s must outlive out.
+void keep(std::vector<std::string_view> &out,
+          std::string_view s [[clang::lifetime_capture_by(out)]]) {
+  out.push_back(s);
+}
+
+int main() {
+  std::string kept = std::string("kept name");
+  std::vector<std::string_view> names;
+  keep(names, kept);                  // ok: kept outlives names
+  {
+    std::string tmp = std::string("temporary name");
+    keep(names, tmp);                 // error: names outlives tmp
+  }
+  std::printf("%zu\n", names.size());
+}
+```
+
+```text
+example.cpp:18:17: error: local variable 'tmp' does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+   18 |     keep(names, tmp);                 // error: names outlives tmp
+      |                 ^~~
+```
+
 ## Summary
 
-Each rule covers the gap the one before it leaves: within a function, across returns, across calls, outside the
-arguments, and calls from the library.
+Each rule covers a gap the others leave: memory reached outside the arguments, overlap at every recipient,
+borrows within a function, and borrows across returns.
 
 | Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
 |---|---|---|---|
