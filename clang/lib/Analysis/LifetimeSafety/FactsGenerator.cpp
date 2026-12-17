@@ -248,12 +248,15 @@ void FactsGenerator::run() {
     CurrentBlockFacts.clear();
     EscapesInCurrentBlock.clear();
     CurrentBlock = Block;
-    // Safe C++: an exception leaves the try block without its scope ends, so
-    // entering a handler ends everything declared inside the try block,
-    // including the temporaries its references extend.
-    // The temporaries come from the AST, not ExtendedTemporaries: without EH
-    // edges a handler can come before the try body in the block order, so the
-    // map may not hold them yet.
+    // Safe C++: an exception leaves the try block without its scope ends.
+    // Entering a handler ends every loan taken inside the try block, whatever
+    // it points to (the checker decides which loans those are, from where each
+    // was issued), so no list of storage kinds can leave one out.
+    // The destructors the unwind runs can still change what a borrow taken
+    // before the try points into: those are the try block's named locals and
+    // the temporaries its references extend, collected below. They come from
+    // the AST, not ExtendedTemporaries: a handler can come before the try body
+    // in the block order, so the map may not hold them yet.
     if (AC.getASTContext().getLangOpts().SafeCXX)
       if (const auto *Catch = dyn_cast_or_null<CXXCatchStmt>(Block->getLabel()))
         if (const auto *Try = dyn_cast_or_null<CXXTryStmt>(
@@ -281,12 +284,8 @@ void FactsGenerator::run() {
             if (OriginList *List = getOriginsList(*MTE))
               invalidateAtTrustedDestructor(MTE->getType(),
                                             List->peelOuterOrigin(), MTE);
-          for (const VarDecl *VD : L.Vars)
-            CurrentBlockFacts.push_back(FactMgr.createFact<ExpireFact>(
-                AccessPath(VD), Catch->getBeginLoc(), std::nullopt));
-          for (const MaterializeTemporaryExpr *MTE : L.Temps)
-            CurrentBlockFacts.push_back(FactMgr.createFact<ExpireFact>(
-                AccessPath(MTE), Catch->getBeginLoc()));
+          CurrentBlockFacts.push_back(
+              FactMgr.createFact<ExpireFact>(Try, Catch->getBeginLoc()));
         }
     if (Block == &Cfg.getEntry())
       CurrentBlockFacts.append(PlaceholderLoanFacts.begin(),

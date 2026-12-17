@@ -15,6 +15,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ParentMap.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/Facts.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LiveOrigins.h"
@@ -54,6 +55,8 @@ struct PendingWarning {
   llvm::PointerUnion<const UseFact *, const OriginEscapesFact *> CausingFact;
   const Expr *InvalidatedByExpr;
   bool CausingFactDominatesExpiry;
+  // Safe C++: ended at the entry of a catch handler (see takenInsideTry).
+  bool EndedByHandler = false;
 };
 
 using AnnotationTarget =
@@ -180,6 +183,7 @@ private:
   ASTContext &AST;
   const CFG *Cfg;
   const Decl *FD;
+  AnalysisDeclContext &ADC;
   const LifetimeSafetyOpts &LSOpts;
 
   static SourceLocation
@@ -207,7 +211,7 @@ public:
       : LoanPropagation(LoanPropagation), MovedLoans(MovedLoans),
         LiveOrigins(LiveOrigins), FactMgr(FM), SemaHelper(SemaHelper),
         AST(ADC.getASTContext()), Cfg(ADC.getCFG()), FD(ADC.getDecl()),
-        LSOpts(LSOpts) {
+        ADC(ADC), LSOpts(LSOpts) {
     for (const CFGBlock *B : *ADC.getAnalysis<PostOrderCFGView>())
       for (const Fact *F : FactMgr.getFacts(B))
         if (const auto *EF = F->getAs<ExpireFact>())
@@ -610,7 +614,48 @@ public:
     }
   }
 
+  /// Safe C++: whether \p L may have been taken inside \p Try's try block,
+  /// so that a handler of \p Try must end it. This is decided by where the
+  /// loan was issued, not by what it points to, and fails closed: a loan is
+  /// kept only when proven to come from outside the try block, that is:
+  ///  - it is a function-entry loan of what the caller owns (a parameter's
+  ///    target, *this and its fields), which no unwind inside this function
+  ///    can end; or
+  ///  - its issuing expression is in the function body, or in a constructor's
+  ///    member initializers when the body is not a function-try-block, and
+  ///    the try block is not among its ancestors.
+  /// Anything else, such as an expression the parent map does not reach, is
+  /// taken inside.
+  bool takenInsideTry(const Loan &L, const CXXTryStmt &Try) {
+    const Expr *E = L.getIssueExpr();
+    if (!E)
+      return !L.getAccessPath().getAsPlaceholderBase();
+    const ParentMap &PM = ADC.getParentMap();
+    const Stmt *Block = Try.getTryBlock();
+    const Stmt *S = E;
+    for (const Stmt *P = PM.getParent(S); P; P = PM.getParent(S)) {
+      if (S == Block)
+        return true;
+      S = P;
+    }
+    if (S == Block)
+      return true;
+    const Stmt *Body = ADC.getBody();
+    if (S == Body)
+      return false;
+    if (const auto *Ctor = dyn_cast_or_null<CXXConstructorDecl>(FD);
+        Ctor && Body != &Try)
+      for (const CXXCtorInitializer *I : Ctor->inits())
+        if (I->getInit() == S)
+          return false;
+    return true;
+  }
+
   void checkExpiry(const ExpireFact *EF) {
+    if (const CXXTryStmt *Try = EF->getHandledTry()) {
+      checkHandlerEntry(EF, *Try);
+      return;
+    }
     const AccessPath &ExpiredPath = EF->getAccessPath();
     LiveOriginSet Origins = LiveOrigins.getLiveOriginsAt(EF);
     for (const LivenessMap &Live : {Origins.Persistent, Origins.BlockLocal})
@@ -630,8 +675,31 @@ public:
           CurWarning.CausingFact = LiveInfo.CausingFact;
           CurWarning.ExpiryLoc = EF->getExpiryLoc();
           CurWarning.InvalidatedByExpr = nullptr;
+          CurWarning.EndedByHandler = false;
         }
       }
+  }
+
+  /// Safe C++: the unwind into a handler may have destroyed anything a loan
+  /// taken in the try block points to, so the handler ends all of them.
+  void checkHandlerEntry(const ExpireFact *EF, const CXXTryStmt &Try) {
+    LiveOriginSet Origins = LiveOrigins.getLiveOriginsAt(EF);
+    for (const LivenessMap &Live : {Origins.Persistent, Origins.BlockLocal})
+      for (auto &[OID, LiveInfo] : Live)
+        for (LoanID HeldLoanID : LoanPropagation.getLoans(OID, EF)) {
+          const Loan *HeldLoan = FactMgr.getLoanMgr().getLoan(HeldLoanID);
+          if (!takenInsideTry(*HeldLoan, Try))
+            continue;
+          PendingWarning &CurWarning = FinalWarningsMap[HeldLoan->getID()];
+          if (CurWarning.CausingFactDominatesExpiry)
+            continue;
+          if (causingFactDominatesExpiry(LiveInfo.Kind))
+            CurWarning.CausingFactDominatesExpiry = true;
+          CurWarning.CausingFact = LiveInfo.CausingFact;
+          CurWarning.ExpiryLoc = EF->getExpiryLoc();
+          CurWarning.InvalidatedByExpr = nullptr;
+          CurWarning.EndedByHandler = true;
+        }
   }
 
   /// Checks for use-after-invalidation errors when a container is modified.
@@ -995,6 +1063,27 @@ public:
       llvm::PointerUnion<const UseFact *, const OriginEscapesFact *>
           CausingFact = Warning.CausingFact;
       SourceLocation ExpiryLoc = Warning.ExpiryLoc;
+      // A loan a handler ended is reported the same way however it is used
+      // afterwards (read, returned, stored), at the handler.
+      if (Warning.EndedByHandler && !Warning.InvalidatedByExpr && IssueExpr) {
+        if (!Reported
+                 .insert({IssueExpr, CausingFact.getOpaqueValue(), nullptr,
+                          ExpiryLoc.getRawEncoding()})
+                 .second)
+          continue;
+        const auto *UF = dyn_cast<const UseFact *>(CausingFact);
+        const Fact *Causing =
+            UF ? static_cast<const Fact *>(UF)
+               : cast<const OriginEscapesFact *>(CausingFact);
+        llvm::SmallVector<const Expr *> ExprChain = getExprChain(
+            LoanPropagation.buildOriginFlowChain(Causing, LID, Cfg));
+        SemaHelper->reportUseAfterScope(
+            IssueExpr,
+            UF ? UF->getUseSite() : UseSite::at(GetFactLoc(CausingFact)),
+            /*MovedExpr=*/nullptr, ExpiryLoc, ExprChain,
+            /*EndedByHandler=*/true);
+        continue;
+      }
       // Loans taken at one expression at several depths (a.* and a.*.**,
       // as a flow into an argument at any depth makes) would each report
       // the same error.

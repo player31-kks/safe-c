@@ -83,10 +83,13 @@ public:
   LifetimeSafetySemaHelper() = default;
   virtual ~LifetimeSafetySemaHelper() = default;
 
+  /// \p EndedByHandler: Safe C++, the loan was taken in a try block and
+  /// \p FreeLoc is the entry of its handler.
   virtual void reportUseAfterScope(const Expr *IssueExpr, const UseSite &Use,
                                    const Expr *MovedExpr,
                                    SourceLocation FreeLoc,
-                                   llvm::ArrayRef<const Expr *> ExprChain) {}
+                                   llvm::ArrayRef<const Expr *> ExprChain,
+                                   bool EndedByHandler = false) {}
 
   // TODO: Report where the object was destroyed when that happens before the
   // return (inner scopes, temporaries).

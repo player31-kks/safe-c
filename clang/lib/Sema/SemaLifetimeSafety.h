@@ -324,7 +324,8 @@ public:
 
   void reportUseAfterScope(const Expr *IssueExpr, const UseSite &Use,
                            const Expr *MovedExpr, SourceLocation FreeLoc,
-                           llvm::ArrayRef<const Expr *> ExprChain) override {
+                           llvm::ArrayRef<const Expr *> ExprChain,
+                           bool EndedByHandler = false) override {
     unsigned DiagID;
     if (Use.getKind() == UseKind::Destructor)
       DiagID = diag::warn_lifetime_safety_destructor_use_after_scope;
@@ -343,8 +344,11 @@ public:
     if (MovedExpr)
       S.Diag(MovedExpr->getExprLoc(), diag::note_lifetime_safety_moved_here)
           << MovedExpr->getSourceRange();
-    S.Diag(FreeLoc, diag::note_lifetime_safety_destroyed_here)
-        << DestroyedSubject;
+    if (EndedByHandler)
+      S.Diag(FreeLoc, diag::note_safe_cxx_borrow_ended_by_handler);
+    else
+      S.Diag(FreeLoc, diag::note_lifetime_safety_destroyed_here)
+          << DestroyedSubject;
     reportAliasingChain(ExprChain);
     reportUseNote(Use);
   }
