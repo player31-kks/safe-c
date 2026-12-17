@@ -1,7 +1,8 @@
 /* ngx_safe.h: nginx's pool and buffer as a porter writes them in Safe C (README.md, "The pool").
    The pool owns every block it hands out, and ngx_palloc returns a borrow of the pool: a pointer the checker ends
-   when the pool is destroyed or changed. Blocks are bytes (u_char), with their size; a typed struct cannot come out of
-   a pool, because 'void *' to a struct is refused, so a struct nginx puts in a pool is an _Owned field of the struct
+   when the pool is destroyed or changed, but not by another ngx_palloc ('_In_pool'). Blocks are bytes (u_char), with
+   their size; a typed struct cannot come out of this pool, which has no ngx_pcalloc, so a struct nginx puts in a pool
+   is an _Owned field of the struct
    that owns that pool. A buffer is a _View (start and size) with positions as offsets, since a pointer kept in a
    field is refused unless it owns what it points to. */
 #include <stdint.h>
@@ -26,7 +27,11 @@ typedef struct { ngx_pool_large_t *_Owned _Nullable large; } ngx_pool_t;
 
 static ngx_pool_t *_Owned _Nullable ngx_create_pool(void) { return calloc(1, sizeof(ngx_pool_t)); }
 
-static u_char *_Nullable __counted_by(size) ngx_palloc(ngx_pool_t *pool, size_t size) {
+/* A pool allocator: each block is a borrow of the pool, and a later ngx_palloc keeps it. Nothing checks that the
+   body hands out a new block and frees none, so it is '__unsafe'. */
+static u_char *_Nullable __counted_by(size) _In_pool ngx_palloc(ngx_pool_t *pool, size_t size)
+    __attribute__((malloc, alloc_size(2)));
+__unsafe static u_char *_Nullable __counted_by(size) _In_pool ngx_palloc(ngx_pool_t *pool, size_t size) {
   ngx_pool_large_t *_Owned _Nullable l = calloc(1, sizeof *l);
   if (!l) return NULL;
   u_char *_Owned _Nullable p = malloc(size);

@@ -58,6 +58,15 @@ public:
   FileRules(Sema &S, StringRef ResourceDir)
       : Ctx(S.Context), S(S), ResourceDir(ResourceDir) {}
 
+  /// Some declaration of F has '__attribute__((annotate(Name)))'.
+  static bool annotated(const FunctionDecl *F, StringRef Name) {
+    return F && llvm::any_of(F->redecls(), [&](const FunctionDecl *D) {
+             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                                 [&](const AnnotateAttr *A) {
+                                   return A->getAnnotation() == Name;
+                                 });
+           });
+  }
   /// A library function's contract from its declaration: GCC's
   /// 'malloc(dealloc, index)' (glibc's headers use it) and Clang's
   /// 'ownership_returns/takes/holds'. Owner sets who may free the result;
@@ -66,11 +75,18 @@ public:
   /// change at its next call, as getenv's does (the compiler's own table says
   /// so for the C library; this says it for any other).
   static bool untilNextCall(const FunctionDecl *F) {
-    return F && llvm::any_of(F->redecls(), [](const FunctionDecl *D) {
-             return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
-                                 [](const AnnotateAttr *A) {
-                                   return A->getAnnotation() ==
-                                          "safec_until_next_call";
+    return annotated(F, "safec_until_next_call");
+  }
+  /// '_In_pool' with GCC's 'malloc' (no deallocator): a pool allocator. Its
+  /// result is a fresh block of the pool its first borrowed parameter is the
+  /// handle of, and the call frees and moves no earlier block. The body is
+  /// trusted: nothing checks that promise.
+  static bool poolAllocator(const FunctionDecl *F) {
+    return annotated(F, "safec_in_pool") &&
+           llvm::any_of(F->redecls(), [](const FunctionDecl *D) {
+             return llvm::any_of(D->specific_attrs<RestrictAttr>(),
+                                 [](const RestrictAttr *A) {
+                                   return !A->getDeallocator();
                                  });
            });
   }
@@ -165,10 +181,10 @@ public:
     return unsafeFunction(FD) && !needsUnsafeForAttribute(FD);
   }
   /// What only an '__unsafe' function's signature can promise, whatever its
-  /// body: arguments to '...' are neither freed nor kept, and an '_Empties'
-  /// owner out parameter is left null.
+  /// body: arguments to '...' are neither freed nor kept, an '_Empties'
+  /// owner out parameter is left null, and a pool allocator's block is new.
   static bool signatureNeedsUnsafe(const FunctionDecl *FD) {
-    return FD->isVariadic() ||
+    return FD->isVariadic() || poolAllocator(FD) ||
            llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
              return ownerOut(P->getType()) &&
                     pointerKind(P->getType()) == "empties";
@@ -569,6 +585,29 @@ public:
       Bad(FD->getLocation(),
           "a struct that owns memory is returned by value, "
           "which copies its owners; fill one through a pointer");
+    if (annotated(FD, "safec_in_pool")) {
+      if (!poolAllocator(FD))
+        Bad(FD->getLocation(),
+            "an '_In_pool' result is a fresh block only from an allocator; "
+            "declare the function '__attribute__((malloc))'");
+      else if (!IsBorrow(R) || view(R))
+        Bad(FD->getLocation(),
+            "an '_In_pool' result is a pointer that is not '_Owned', "
+            "'_Static' or '_Unchecked': a borrow of the pool");
+      else if (First == FD->param_end() || !(*First)->getType()->isPointerType())
+        Bad(FD->getLocation(),
+            "an '_In_pool' allocator's first pointer parameter is the pool "
+            "the block comes from");
+      // Its body could hand back a block it gave out before, and nothing
+      // checks that it does not; only a trusted body makes the promise.
+      else if (FD->isThisDeclarationADefinition() && !trusted(FD))
+        Bad(FD->getLocation(),
+            "nothing checks that a pool allocator returns a new block; mark "
+            "it '__unsafe', or declare it without a body");
+    } else if (annotated(FD, "safec_zeroed")) {
+      Bad(FD->getLocation(),
+          "'_Zeroed' is said of an '_In_pool' allocator's result");
+    }
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
       if (sends(P)) {

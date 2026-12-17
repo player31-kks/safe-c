@@ -44,6 +44,7 @@
    @annotation `_Guarded_by(m)` | Safe C (Clang's `guarded_by`) | data read or written only while holding lock `m`; Clang's thread-safety analysis checks it | `Mutex<T>` | `struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);`
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
+   @annotation `_In_pool`, `_Zeroed` | Safe C | on an allocator's result, with `__attribute__((malloc))`: a fresh block of the pool its first pointer parameter is the handle of; another allocation from the pool keeps it, destroying the pool ends it; `_Zeroed`: it starts as zero bytes. The allocator's body is `__unsafe` | a borrow of an arena, as `bumpalo`'s `alloc` returns | `struct pool; void *_Nullable _In_pool _Zeroed pool_calloc(struct pool *p, size_t n) __attribute__((malloc, alloc_size(2)));`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
@@ -307,6 +308,14 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 /* On a function: its result points into storage the library may change at its
    next call, as getenv's does; the caller copies what it keeps. */
 #define _Until_next_call __attribute__((annotate("safec_until_next_call")))
+/* On a pool allocator, with __attribute__((malloc)): the result is a fresh
+   block of the pool its first pointer parameter is the handle of. Another
+   allocation from that pool keeps it; destroying the pool ends it:
+   void *_Nullable _In_pool ngx_palloc(ngx_pool_t *pool, size_t size)
+       __attribute__((malloc, alloc_size(2)));
+   _Zeroed: the block starts as zero bytes. */
+#define _In_pool __attribute__((annotate("safec_in_pool")))
+#define _Zeroed __attribute__((annotate("safec_zeroed")))
 /* On an '_Owned' parameter: what it points to owns everything it reaches
    (every pointer in it is '_Owned' or '_Static'), so it can move to another
    thread, which then holds no borrow of this one's memory. Like Rust's Send. */
@@ -350,6 +359,8 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _View
 #define _Private
 #define _Until_next_call
+#define _In_pool
+#define _Zeroed
 #define _Send
 #define _Take(lv) __safec_take_fallback(lv)
 #endif
