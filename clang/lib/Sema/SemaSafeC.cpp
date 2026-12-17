@@ -485,6 +485,29 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "give the parameter its real type, or convert in a small function marked "
      "'__unsafe' that does only the cast (see 'void * callbacks' in "
      "adoption.md)"},
+    {"callback-attr", false,
+     "Safe C reads 'callback' as 'callback(cb, user)': the function pointer "
+     "parameter 'cb' is called with the 'void *' parameter 'user' as one of "
+     "its arguments, where it takes a 'void *', and '__' for each of the "
+     "others; name exactly one 'void *' parameter, '_Nullable' only if the "
+     "callback's is"},
+    {"callback-promise", false,
+     "%0 is declared to call %1 with %2, so %2 is only passed to %1, and %1 "
+     "is only called with %2 or passed on with it to another function "
+     "declared 'callback(...)'; or mark %0 '__unsafe'"},
+    {"callback-not-static", true,
+     "a 'void *' parameter is turned back into its type only in a 'static' "
+     "callback, whose every use this file shows; make %0 'static'"},
+    {"callback-two-types", true, "%0 also turns it into %1 here"},
+    {"callback-other-use", true,
+     "%0 uses its 'void *' parameter here for something other than turning "
+     "it into %1"},
+    {"callback-escapes", true,
+     "the address of %0 is used here other than as the callback of a call "
+     "declared 'callback(...)', so it could be called with any pointer"},
+    {"callback-wrong-user", true, "here %0 is handed %1, not %2"},
+    {"callback-wrong-position", true,
+     "here %0 is handed the 'void *' as another parameter than this one"},
     {"partial-pointer", false,
      "%0 holds pointers, so it is copied or cleared only whole: the size must "
      "be 'n * sizeof' of it"},

@@ -56,6 +56,7 @@ shows what they access.
 |---|---|
 | Casts go to `void *`, to the same type, or between types with no pointers and no stricter alignment | core |
 | Bytes never become pointers: not through `void *`, `memcpy`, `read`, unions or varargs | core (casts) |
+| A callback's `void *` becomes a `T *` only in a `static` function that does nothing else with it, whose every use is a direct call or the `cb` of a call to an API declared `__attribute__((callback(cb, user)))` that passes a `T *` of exactly that type (qualifiers too) as `user`; an annotated function with a checked body passes `user` only to `cb` | not modeled |
 | A union holds no pointers, tagged or not (a struct with one nullable field per member does that job); a tagged union's member is used only where its tag is known; tag and member are written together | Tag |
 | Nullable pointers are checked before use | core |
 
@@ -87,6 +88,7 @@ shows what they access.
 | A call through a function pointer is a call to any function with its annotations | CoreIndirect (lemma) |
 | An `_Unchecked` pointer is followed only inside `__unsafe` (a block or a function) | Own |
 | A pointer a library returns until the next call (`getenv`) ends at that call | NextCall |
+| A call to an API declared `callback(cb, user)` may run `cb` with `*user`, so it may change what `*user` owns. If `cb` is not `_Noescape` the API may call it after it returns, and `user` must be a global that is not `_Thread_local` | not modeled |
 
 ## 6. Files agree
 
@@ -127,11 +129,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Types** (14): `Builtin`, `Record`, `Enum`, `BitInt`, `Vector`, `ExtVector`, `FunctionNoProto`, `Complex`, `Pointer`, `Atomic`, `ConstantArray`, `IncompleteArray`, `VariableArray`, `FunctionProto`
 
-**Declaration attributes** (60): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`
+**Declaration attributes** (61): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`, `Callback`
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (127; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (129; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -163,6 +165,8 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `bounds-term-step` | Safe C cannot prove '%0' does not step past the terminator |
 | `builtin-unchecked` | %0 is a compiler builtin that accesses memory without any check; call the library function it stands for ('memcpy', 'strlcpy', 'snprintf', or '<stdatomic.h>' operations on an '_Atomic' object) |
 | `builtin-unchecked-name` | '%0' is a compiler builtin that accesses memory without any check; use '<stdatomic.h>' operations on an '_Atomic' object |
+| `callback-attr` | Safe C reads 'callback' as 'callback(cb, user)': the function pointer parameter 'cb' is called with the 'void *' parameter 'user' as one of its arguments, where it takes a 'void *', and '__' for each of the others; name exactly one 'void *' parameter, '_Nullable' only if the callback's is |
+| `callback-promise` | %0 is declared to call %1 with %2, so %2 is only passed to %1, and %1 is only called with %2 or passed on with it to another function declared 'callback(...)'; or mark %0 '__unsafe' |
 | `cast-align` | %0 needs stricter alignment than %1 has, and the address may not have it; 'memcpy' the bytes into a variable of type %0 |
 | `cast-incomplete` | %0 is not complete here, so nothing says what the memory holds; move the cast after the struct's definition |
 | `compound-literal-store` | this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in the block where the pointer is used (as in 'int vals[] = {1, 2};'), or initialize a new pointer with it |

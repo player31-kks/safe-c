@@ -356,10 +356,6 @@ compiler can't prove away, plus traps for a few kinds of undefined behavior.
 | Run-time check | ordinary Safe C code (the default) | a check that stops the program |
 | Compile-time check | mark the function `__bounds_proven`, or build with `-fsafe-c-bounds=proven` for every function (a function marked `__bounds_unproven` keeps run-time checks) | a compile error that shows the check to write |
 
-With `-fsafe-c-bounds=proven` and `-fsyntax-only`, Safe C can run as a check in CI while the release build uses any
-other compiler: every bounds and lifetime guarantee is proven at compile time, so it holds for that compiler's output
-too. Only the run-time checks are lost, and in this mode there are none.
-
 `__bounds_proven` is for hot loops: instead of putting them in `__unsafe`, prove every index and pay nothing at run
 time.
 

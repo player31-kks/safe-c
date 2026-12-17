@@ -5574,6 +5574,10 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       Kind = Read; // the destination is not the first argument
     // A program's own function (a callback runner's 'void *user') is not a
     // byte reader like fread; say what the 'void *' allows instead (issue 8).
+    // The 'void *' of an API that hands it to a callback is read as the
+    // callback's type, checked at the end of the translation unit.
+    if (Kind == Read && isSafeCCallbackUserArg(TheCall, I))
+      continue;
     if (Kind == Read && !FD->getBuiltinID() &&
         !S.getSourceManager().isInSystemHeader(
             S.getSourceManager().getSpellingLoc(FD->getLocation()))) {
