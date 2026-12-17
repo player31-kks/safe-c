@@ -102,6 +102,17 @@ template <class C> decltype(auto) elem(C &c, long base, long i) {
     return (*std::next(c.begin(), i));
 }
 
+// An iterator to the same element elem() names. A `reads` note promises that
+// iterators survive the call too, not only references.
+template <class C> auto iter_of(C &c, long base, long i) {
+  if constexpr (MapLike<C>)
+    return c.find(mk<typename C::key_type>(base + i));
+  else if constexpr (requires { c.find(el<C>(0)); } && !requires { c[0]; })
+    return c.find(el<C>(base + i));
+  else
+    return std::next(std::begin(c), i);
+}
+
 template <class E> decltype(auto) val(E &&e) {
   if constexpr (requires { e.second; })
     return (e.second);
