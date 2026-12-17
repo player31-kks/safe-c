@@ -3097,7 +3097,10 @@ void FunctionCheck::call(cir::CallOp Op) {
                                        : nullptr)
         CalledBack = "'" + Cb->getNameAsString() + "', which '" + Name.str() +
                      "' calls back,";
-      Uses.push_back({*B, ownersIn(pointee(Orig.getType())), I});
+      // (A 'void *' from an '__unsafe' helper hides its type: anything.)
+      Uses.push_back({*B, mlir::isa<cir::VoidType>(pointee(Orig.getType())) ||
+                              ownersIn(pointee(Orig.getType())),
+                      I});
       continue;
     }
     if (Val *X = isPtr(Args[I].getType()) ? val(Args[I]) : nullptr;

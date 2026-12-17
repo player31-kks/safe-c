@@ -288,6 +288,15 @@ std::string signature(const ValueDecl *VD) {
       A->printPretty(OS, VD->getASTContext().getPrintingPolicy());
       break;
     }
+    // A caller relies on it, and only the definition's file checks it
+    // (SemaSafeCCallback.cpp); so does '_Noescape' on 'cb'.
+    case attr::Callback: {
+      llvm::raw_string_ostream OS(Out);
+      A->printPretty(OS, VD->getASTContext().getPrintingPolicy());
+      if (std::optional<CallbackPair> P = callbackPair(FD); P && !P->Later)
+        Out += " noescape";
+      break;
+    }
     default:
       break;
     }
