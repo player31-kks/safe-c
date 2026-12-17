@@ -45,6 +45,7 @@
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
    @annotation `_In_pool`, `_Zeroed` | Safe C | on an allocator's result, with `__attribute__((malloc))`: a fresh block of the pool its first pointer parameter is the handle of; another allocation from the pool keeps it, destroying the pool ends it; `_Zeroed`: it starts as zero bytes. The allocator's body is `__unsafe`. On a pointer field: it points into the pool its struct is in, and a store into it is null or a block of that pool | a borrow of an arena, as `bumpalo`'s `alloc` returns | `struct pool; void *_Nullable _In_pool _Zeroed pool_calloc(struct pool *p, size_t n) __attribute__((malloc, alloc_size(2)));`
+   @annotation `_In_pool_of(p)`, `_Resets_pool` | Safe C | on a `_Nullable` pointer field: it points into the pool that the sibling `_Owned` field `p` owns; `_Take(s->p)` is followed by `s->f = NULL` before any call, branch or return. `_Resets_pool`, on a pool handle parameter: the call ends every block of the pool, and the caller passes the pool's owner | a struct that owns an arena and borrows from it, which Rust writes with `ouroboros` | `struct pool; struct sess; struct conn { struct pool *_Owned _Nullable pool; struct sess *_Nullable _In_pool_of(pool) data; };`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
@@ -321,6 +322,20 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _In_pool [[clang::annotate_type("safec_in_pool")]]
 #else /* plain clang: [[]] after _Nullable would not parse */
 #define _In_pool
+#endif
+/* On a '_Nullable' pointer field: it points into the pool that the sibling
+   field p owns (an '_Owned' pool handle). '_Take(s->p)' is followed by
+   's->f = NULL' before any call, branch or return:
+   struct conn { pool_t *_Owned _Nullable pool; h2c_t *_Nullable _In_pool_of(pool) data; };
+   _Resets_pool, on a pool handle parameter: the call ends every block of the
+   pool and keeps the pool; the caller passes the pool's owner:
+   void ngx_reset_pool(ngx_pool_t *_Resets_pool pool); */
+#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
+#define _In_pool_of(p) [[clang::annotate_type("safec_in_pool_of", #p)]]
+#define _Resets_pool [[clang::annotate_type("safec_resets_pool")]]
+#else
+#define _In_pool_of(p)
+#define _Resets_pool
 #endif
 #define _Zeroed __attribute__((annotate("safec_zeroed")))
 /* On an '_Owned' parameter: what it points to owns everything it reaches

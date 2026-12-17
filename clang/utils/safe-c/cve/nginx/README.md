@@ -20,14 +20,14 @@ bash asan.sh         # each bug.c shows its error under ASan (../../ref-flags) a
 | CVE | Bug | nginx | Safe C | Error | What the port changes |
 |---|---|---|---|---|---|
 | 2026-123007 | integer wrap, then reading past a buffer | `ngx_http_v2.c` `ngx_http_v2_state_window_update`, `ngx_http_v2_filter_module.c` `ngx_http_v2_send_chain` | run time | `Bounds check failed: indexing above upper bound in 'shadow.start[p]'` | `stream->connection` passed as a parameter; buffer positions as offsets |
-| 2026-123633 | use after free (connection drained) | `ngx_http_v2.c` `ngx_http_v2_create_stream` | compile time | `'h2c' is used after the call to 'ngx_get_connection' on line 68` | connections in a cycle passed by pointer; h2c owned by its connection; h2c looked up again after the call |
+| 2026-123633 | use after free (connection drained) | `ngx_http_v2.c` `ngx_http_v2_create_stream` | compile time | `'h2c' is used after the call to 'ngx_get_connection' on line 70` | connections in a cycle passed by pointer; h2c in its connection's pool (`_In_pool_of(pool)`); h2c looked up again after the call |
 | 2026-121810 | use after free (connection drained) | `ngx_event_quic_streams.c` `ngx_quic_create_stream` | compile time | `'qc' is used after the call to 'ngx_quic_create_stream' on line 76` | the same, and a stream names its QUIC connection by index |
 | 2026-113425 | use after free (session freed) | `ngx_mail_auth_http_module.c` `ngx_mail_auth_http_init` | compile time | `'data' stores a borrow, which nothing can end when its owner does; ...` | the auth_http connection keeps a `pool.h` handle to the session |
 | 2026-141133 | uninitialized memory sent to the client | `ngx_file.c` `ngx_get_full_name` | not caught; the bytes are 0 | none | none: memory from the pool starts zeroed |
 | 2026-137663 | use after free (request count dropped twice) | `ngx_http_request.c` `ngx_http_finalize_connection` | compile time | `'main' stores a borrow, which nothing can end when its owner does; ...` | requests in a `pool.h` pool; `r->main` and `c->data` are handles |
 | 2026-141132 | heap overflow (length counted with other links) | `ngx_http_variables.c` `ngx_http_variable_unknown_header`, `ngx_http_fastcgi_module.c` `ngx_http_fastcgi_create_request` | run time | `Bounds check failed` | `next` is an index; the link is made through the last index, not a pointer to `next` |
 | 2026-141128 | wrong type (handler restored after keepalive) | `ngx_event_openssl.c` `ngx_ssl_handle_recv` | compile time | `'ngx_http_request_t' ... holds pointers, and as a 'void *' kept here its bytes could be overwritten ...` | `c->data` is a struct with one nullable owner per type |
-| 2026-141135 | use after free (connection drained in the OCSP callback) | `ngx_event_quic.c` `ngx_quic_new_connection` | compile time | `'qc' is used after the call to 'ngx_ssl_handshake' on line 77` | the handshake wrapper takes the callback and its `void *` together (`callback(cb, arg)`); qc looked up again after the handshake |
+| 2026-141135 | use after free (connection drained in the OCSP callback) | `ngx_event_quic.c` `ngx_quic_new_connection` | compile time | `'qc' is used after the call to 'ngx_ssl_handshake' on line 78` | the handshake wrapper takes the callback and its `void *` together (`callback(cb, arg)`); qc looked up again after the handshake |
 | 2026-141138 | heap overflow (atom read after the buffer was refilled) | `ngx_http_mp4_module.c` `ngx_http_mp4_read_atom`, `ngx_http_mp4_update_mdhd_atom` | run time | `Bounds check failed` | atom fields by offset (a struct cannot be laid over the bytes); positions as offsets |
 
 Totals: 6 refused at compile time, 3 stopped at run time, 1 harmless (zeroed). Each `fix-safe.c` builds
@@ -42,23 +42,26 @@ What works: a pool that owns its blocks, with `ngx_palloc(pool, n)` returning a 
 after `ngx_destroy_pool(pool)` is refused: `'p' is used after it was passed to 'ngx_destroy_pool' on line 28`. Byte
 buffers from the pool, carried in `_View`s, work. `ngx_safe.h` is this pool.
 
+What works since `_In_pool` fields: a struct from the pool (`ngx_pcalloc` is `_In_pool _Zeroed`, so its block takes
+one struct type), and a pool pointer kept in a field in two places: inside the same pool (`_In_pool`), or beside the
+field that owns the pool (`_In_pool_of(pool)`, nulled with the pool). 123633, 121810 and 141135 keep h2c and qc in
+`c->pool` this way, as nginx does.
+
 What does not, without `__unsafe`:
 
-1. A struct from the pool. `ngx_pcalloc` returns `void *`, and `converting 'void *__bidi_indexable _Nullable' to
-   'sess_t *__bidi_indexable' can treat memory as the wrong type`.
-2. Pool memory kept in a field, which is how nginx uses it (`c->data`, `r->main`, `peer->data`, h2c and qc in
-   `c->pool`). The smallest case:
+1. A pointer from one pool into another, or from a struct that is not in a pool and does not own the pool
+   (`peer->data`, `r->main` across requests). The smallest case:
    ```c
    typedef struct { int x; } sess_t;
-   typedef struct { sess_t *data; } conn_t;   /* c->data = s, with s from c->pool */
+   typedef struct { sess_t *data; } conn_t;   /* c->data = s, with s from another connection's pool */
    ```
    `'data' stores a borrow, which nothing can end when its owner does; ...`. A `_View` cannot be a field either
    (`a '_View' lives only in locals and parameters`).
-3. A struct laid over pool bytes (mp4 atoms): `a pointer cast has no ownership rule`.
-4. The cycle as a global: a global holds no owner, so the connections are in a cycle passed by pointer.
+2. A struct laid over pool bytes (mp4 atoms): `a pointer cast has no ownership rule`.
+3. The cycle as a global: a global holds no owner, so the connections are in a cycle passed by pointer.
 
-So a port does not keep nginx's pool. A struct nginx puts in a pool becomes an `_Owned` field of the struct that owns
-the pool, back pointers become indexes or `pool.h` handles, and pointers into buffers become offsets. Use after free
+So where a pointer crosses pools, a port does not keep nginx's pool: the struct becomes an `_Owned` field of the struct
+that owns the pool, back pointers become indexes or `pool.h` handles, and pointers into buffers become offsets. Use after free
 is then caught in two ways:
 
 - **A borrow held across a call that may free its owner** (123633, 121810) is refused at compile time, at the line
