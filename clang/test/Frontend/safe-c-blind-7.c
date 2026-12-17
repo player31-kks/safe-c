@@ -31,9 +31,9 @@ int index_group(void) {
 int base_group(void) {
   struct h x = {1, A}, y = {1, A};
   struct h *p = &x;
-  // Reassigning p ends the group, so each half is unpaired.
+  // Reassigning p ends the group, so each half is also unpaired.
   p->n = 3; // expected-error {{requires corresponding assignment to}}
-  p = &y;
+  p = &y; // expected-error {{set together, with nothing between them}}
   p->f = B; // expected-error {{requires corresponding assignment to}}
   return x.f[2];
 }
