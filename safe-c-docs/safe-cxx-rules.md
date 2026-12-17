@@ -324,6 +324,14 @@ case. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
             SafeCXXEffect: invalidates
 ```
 
+Two more keys, read only from `safecxx-std.apinotes`, cover the rest of the standard library. `SafeCXXMember` on a
+std method with no `SafeCXXEffect` is `allowed` (checked code may call it; it changes the object unless it is const)
+or `banned`. Checked code that calls a std member by name with neither is refused. `SafeCXXOwns` on a std class is
+`true` when the class holds no reference into anything it was built from (its constructors copy or move in); it then
+holds a borrow only through its type arguments, so `std::vector<std::string_view>` does. `false` says the class holds
+one: `std::error_code` points at its category. A std class with neither note is taken to hold a borrow, unless it has
+no data at all (a comparator, a tag) or is a view or an iterator.
+
 A class that is neither a container nor a view (an event, an executor) is `TrustedInterface: true`: checked code may
 call its methods, it promises nothing about elements, and its own fields count as holding no borrows. A lock class in a
 library that already carries Clang's Thread Safety Analysis `capability("...")` attribute counts as one without a
