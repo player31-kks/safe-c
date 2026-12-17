@@ -2,11 +2,11 @@
 # not state, loaded for system headers under -fsafe-cxx. Each entry is trusted
 # input, like an __unsafe member: review it as such.
 #
-# SafeCXXThread (a class template's entry covers every specialization):
-#   not-send      may not move to another thread
-#   shared-owner  shares its object: Send when that object is Sync
-#   send          may move to another thread when its type arguments may
-#   sync          may also be used by several threads at once
+# ThreadAccess (a class template's entry covers every specialization):
+#   one_thread    may not move to another thread
+#   shared_owner  shares its object: movable when that object is shareable
+#   movable       may move to another thread when its type arguments may
+#   shareable     may also be used by several threads at once
 #
 # SafeCXXEffect on a method (every overload of the name unless Where picks one;
 # a member without one answers from the tables in LifetimeAnnotations.cpp,
@@ -25,25 +25,25 @@ Namespaces:
     Tags:
       # What they hold is erased: it may share mutable state with this thread.
       - Name: function
-        SafeCXXThread: not-send
+        ThreadAccess: one_thread
       - Name: move_only_function
-        SafeCXXThread: not-send
+        ThreadAccess: one_thread
       - Name: any
-        SafeCXXThread: not-send
+        ThreadAccess: one_thread
       # Shares the thrown object, which a catch (T&) may change.
       - Name: exception_ptr
-        SafeCXXThread: not-send
+        ThreadAccess: one_thread
       - Name: shared_ptr
-        SafeCXXThread: shared-owner
+        ThreadAccess: shared_owner
         Methods:
           - {Name: 'operator*', SafeCXXEffect: reads}
           - {Name: 'operator->', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
       - Name: weak_ptr
-        SafeCXXThread: shared-owner
+        ThreadAccess: shared_owner
       # Every access is one indivisible step; values go in and out by copy.
       - Name: atomic
-        SafeCXXThread: sync
+        ThreadAccess: shareable
       # A lock holds its mutex and unlocks it when destroyed: a view of it.
       - Name: lock_guard
         SafeCXXKind: view
@@ -539,9 +539,9 @@ Namespaces:
   - Name: safe
     Tags:
       - Name: guarded
-        SafeCXXThread: sync
+        ThreadAccess: shareable
       # <safe/task.hpp>: a task owns its frame. -fsafe-cxx checks that what
       # the frame holds across each co_await (and a task's parameters) may move
       # between threads, so the task may move when its result type may.
       - Name: task
-        SafeCXXThread: send
+        ThreadAccess: movable

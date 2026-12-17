@@ -4693,7 +4693,7 @@ public:
   static bool isVouchedLibraryDecl(const FunctionDecl *FD) {
     if (isInStd(FD) || isOwnerLibraryFunction(FD) ||
         lifetimes::isSafeCXXUnsafeDecl(FD) ||
-        lifetimes::getSafeCXXLibraryCallable(FD).value_or(false))
+        lifetimes::isSafeCXXLibraryFunction(FD))
       return true;
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
       return isSystemVouchedClass(MD->getParent()) ||
@@ -4719,9 +4719,9 @@ public:
     if (!isVouchedLibraryDecl(FD) && !usingOwnerOfCall())
       return false;
     // Its author vouches for exactly this function, as for an __unsafe
-    // function in a checked file (or its API notes say SafeCXXCallable).
+    // function in a checked file (or [[clang::trusted_interface]]).
     if (lifetimes::isSafeCXXUnsafeDecl(FD) ||
-        lifetimes::getSafeCXXLibraryCallable(FD).value_or(false))
+        lifetimes::isSafeCXXLibraryFunction(FD))
       return true;
     // std::ranges algorithms are objects (libc++: std::ranges::__sort with
     // an operator()); the algorithm's name decides. This comes before the
@@ -5320,14 +5320,9 @@ public:
           "use a lambda instead, e.g. [x](auto y) { return f(x, y); }");
       return;
     }
-    // The library's API notes keep this one from checked code; the library's
-    // own templates still call it.
-    if (lifetimes::getSafeCXXLibraryCallable(FD) == false) {
-      ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
-          "the library's API notes say checked code may not call it "
-          "(SafeCXXCallable: false); use the library's safe operations");
+    // Refused once already, by checkUnsafeBufferUsageCallee.
+    if (hasUnsafeBufferUsage(FD))
       return;
-    }
     if (!isAllowedLibraryCall(FD)) {
       // A constructor has no identifier: name it by its class.
       const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
@@ -6087,12 +6082,30 @@ public:
 
   // Clang's Safe Buffers attribute: a library says this function does
   // unchecked buffer access (usually an old pointer-and-length API with a safe
-  // replacement).
+  // replacement), or a library's API notes (UnsafeBufferUsage: true) keep it
+  // from checked code. Only checked code is visited, so the library's own
+  // templates still call it.
+  static bool hasUnsafeBufferUsage(const FunctionDecl *FD) {
+    if (!FD)
+      return false;
+    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
+    return FD->getMostRecentDecl()->hasAttr<UnsafeBufferUsageAttr>() ||
+           (Pattern && Pattern->hasAttr<UnsafeBufferUsageAttr>());
+  }
   void checkUnsafeBufferUsageCallee(const FunctionDecl *FD, SourceLocation L) {
-    if (FD && FD->getMostRecentDecl()->hasAttr<UnsafeBufferUsageAttr>())
-      ban(S, L, "a call to a function marked [[clang::unsafe_buffer_usage]]",
-          "its author marked it as unchecked buffer access; use the safe "
-          "alternative it documents, or call it from an __unsafe function");
+    if (!hasUnsafeBufferUsage(FD))
+      return;
+    // A constructor has no identifier: name it by its class.
+    const NamedDecl *Named = FD;
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
+      Named = Ctor->getParent();
+    ban(S, L,
+        ("'" + Named->getNameAsString() +
+         "', marked [[clang::unsafe_buffer_usage]],")
+            .c_str(),
+        "its author keeps it from checked code (unchecked buffer access, or "
+        "API notes UnsafeBufferUsage); use the safe alternative it documents, "
+        "or call it from an __unsafe function");
   }
 
   // A library algorithm hands back an iterator into a range argument

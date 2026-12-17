@@ -402,14 +402,16 @@ bool isSafeCXXOwnerClass(const CXXRecordDecl *RD);
 // like the standard library; checked code that uses it is not.
 bool isSafeCXXSystemOwnerClass(const CXXRecordDecl *RD);
 
-/// Safe C++: a plain library class (API notes SafeCXXKind: library) in a
-/// system header: checked code may call its methods; it is neither an owner
-/// nor a view, and its fields hold no borrows.
+/// Safe C++: a plain library class in a system header, marked
+/// [[clang::trusted_interface]] (API notes TrustedInterface: true) or, for
+/// a lock outside std, Thread Safety Analysis capability: checked code may
+/// call its methods; it is neither an owner nor a view, and its fields hold
+/// no borrows.
 bool isSafeCXXLibraryClass(const CXXRecordDecl *RD);
 
-/// Safe C++: what API notes SafeCXXCallable says about a library function:
-/// true vouches for it, false refuses it in checked code.
-std::optional<bool> getSafeCXXLibraryCallable(const FunctionDecl *FD);
+/// Safe C++: a library function vouched for by [[clang::trusted_interface]]
+/// (API notes TrustedInterface: true).
+bool isSafeCXXLibraryFunction(const FunctionDecl *FD);
 
 // Safe C++: a private base of a system [[gsl::Owner]] class, or a protected
 // one of a final one. Like the owner's own fields, it is the class's

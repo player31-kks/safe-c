@@ -282,10 +282,11 @@ Threads are `std::jthread`, which needs libc++ 20 or later (Xcode 16's libc++ ha
 
 Which library classes threads may share is not written into the compiler: it comes from `safecxx-std.apinotes`, an
 [API notes](https://clang.llvm.org/docs/APINotes.html) file installed next to the compiler's headers and loaded under
-`-fsafe-cxx`. Its `SafeCXXThread` key marks `std::function` and `std::any` as never moving between threads,
-`std::shared_ptr` and `std::weak_ptr` as Send only when what they share is Sync, and `std::atomic` as Sync. Each entry is
+`-fsafe-cxx`. Its `ThreadAccess` key marks `std::function` and `std::any` as `one_thread` (never moving between threads),
+`std::shared_ptr` and `std::weak_ptr` as `shared_owner` (movable only when what they share is shareable), and
+`std::atomic` as `shareable`. Each entry is
 trusted input, reviewed like an `__unsafe` member. Another library can state the same for its classes in its own API
-notes; writing `[[clang::safe_cxx_thread]]` in checked code is refused.
+notes; writing `[[clang::thread_access]]` in checked code is refused.
 
 The same file can say what a library class is, with the `SafeCXXKind` key: `owner` (it owns what it holds, like
 `std::vector`) or `view` (it borrows, like `std::string_view`), as if `[[gsl::Owner]]` or `[[gsl::Pointer]]` were
@@ -321,13 +322,24 @@ containers. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
             SafeCXXEffect: invalidates
 ```
 
-A class that is neither a container nor a view (a mutex, an event, an executor) is `SafeCXXKind: library`: checked
-code may call its methods, it promises nothing about elements, and its own fields count as holding no borrows. On any
-library function or method, `SafeCXXCallable: false` refuses calls from checked code while the library's own templates
-still make them, and `SafeCXXCallable: true` vouches for a free function its parameters do not (one taking a
-`std::vector` of the library's tasks). A library may write the same in its own header as
-`[[clang::safe_cxx_kind(library)]]` on the class and `[[clang::safe_cxx_callable(no)]]` or
-`[[clang::safe_cxx_callable(yes)]]` on the function; in checked code both are refused.
+A class that is neither a container nor a view (an event, an executor) is `TrustedInterface: true`: checked code may
+call its methods, it promises nothing about elements, and its own fields count as holding no borrows. A lock class in a
+library that already carries Clang's Thread Safety Analysis `capability("...")` attribute counts as one without a
+note. On a free function, `TrustedInterface: true` vouches for it where its parameters do not (one taking a
+`std::vector` of the library's tasks). To keep a function or method from checked code while the library's own
+templates still call it, mark it with Clang's `UnsafeBufferUsage: true` (`[[clang::unsafe_buffer_usage]]`); checked
+code that calls it is refused. A library may write the same in its own header as
+`[[clang::trusted_interface]]` on the class or function, or `[[clang::unsafe_buffer_usage]]` on the function;
+`trusted_interface` in checked code is refused.
+
+| API notes | Attribute in the header | Meaning |
+|---|---|---|
+| `SafeCXXKind: owner` | `[[gsl::Owner]]` | a container |
+| `SafeCXXKind: view` | `[[gsl::Pointer]]` | a view |
+| `TrustedInterface: true` on a class | `[[clang::trusted_interface]]`, or `capability("...")` on a lock | a plain library class |
+| `TrustedInterface: true` on a function | `[[clang::trusted_interface]]` | vouched for checked code |
+| `UnsafeBufferUsage: true` | `[[clang::unsafe_buffer_usage]]` | refused in checked code |
+
 
 A library function or constructor whose declaration states no lifetimes, given an argument that may hold a borrow (a
 reference, a view, or a library class such as a task whose frame borrows), and returning a library class or one that
@@ -339,13 +351,13 @@ such a constructor may be built there only from no arguments.
 
 ```yaml
       - Name: thread_pool
-        SafeCXXKind: library
-        SafeCXXThread: sync
+        TrustedInterface: true
+        ThreadAccess: shareable
       - Name: task
         SafeCXXKind: owner
         Methods:
           - Name: resume
-            SafeCXXCallable: false
+            UnsafeBufferUsage: true
 ```
 
 ## Known over-strict refusals

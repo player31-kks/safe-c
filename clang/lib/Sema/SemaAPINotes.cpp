@@ -702,15 +702,14 @@ static void ProcessAPINotes(Sema &S, FunctionOrMethod AnyFunc,
   if (Info.NullabilityAudited)
     applyNullability(S, D, Info.getReturnTypeInfo(), Metadata);
 
-  // Safe C++: whether checked code may call this library function. Trusted
-  // only for a library (a system header), as SafeCXXEffect is.
-  if (auto Callable = Info.SafeCXXCallable;
-      Callable && FD && !FD->hasAttr<SafeCXXCallableAttr>() &&
+  // Safe C++: TrustedInterface vouches for this library function, as
+  // [[clang::trusted_interface]] does. Trusted only for a library (a
+  // system header), as SafeCXXEffect is. Refusing one from checked code is
+  // UnsafeBufferUsage below.
+  if (Info.TrustedInterface && FD && !FD->hasAttr<TrustedInterfaceAttr>() &&
       S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getExpansionLoc(FD->getLocation())))
-    FD->addAttr(SafeCXXCallableAttr::CreateImplicit(
-        S.Context,
-        *Callable ? SafeCXXCallableAttr::Yes : SafeCXXCallableAttr::No));
+    FD->addAttr(TrustedInterfaceAttr::CreateImplicit(S.Context));
 
   // Add [[clang::unsafe_buffer_usage]]
   if (Info.UnsafeBufferUsage && !D->getAttr<UnsafeBufferUsageAttr>()) {
@@ -890,20 +889,19 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
     addSwiftAttrIfAbsent(S, D, "release:" + ReleaseOp.value());
   if (auto DestroyOp = Info.SwiftDestroyOp)
     addSwiftAttrIfAbsent(S, D, "destroy:" + DestroyOp.value());
-  // An owner, view or plain library class, the first two as if [[gsl::Owner]]
-  // or [[gsl::Pointer]] were written on it (a class template's entry covers
-  // its specializations).
+  // An owner or view class, as if [[gsl::Owner]] or [[gsl::Pointer]] were
+  // written on it (a class template's entry covers its specializations).
   if (auto Kind = Info.SafeCXXKindInfo;
-      Kind && !D->hasAttr<OwnerAttr>() && !D->hasAttr<PointerAttr>() &&
-      !D->hasAttr<SafeCXXKindAttr>()) {
-    if (*Kind == api_notes::SafeCXXKind::Library)
-      D->addAttr(SafeCXXKindAttr::CreateImplicit(S.Context,
-                                                 SafeCXXKindAttr::Library));
-    else if (*Kind == api_notes::SafeCXXKind::Owner)
+      Kind && !D->hasAttr<OwnerAttr>() && !D->hasAttr<PointerAttr>()) {
+    if (*Kind == api_notes::SafeCXXKind::Owner)
       D->addAttr(OwnerAttr::CreateImplicit(S.Context, nullptr));
     else
       D->addAttr(PointerAttr::CreateImplicit(S.Context, nullptr));
   }
+  // A plain library class, as if [[clang::trusted_interface]] were written on
+  // it; trusted only in a system header (isSafeCXXLibraryClass checks).
+  if (Info.TrustedInterface && !D->hasAttr<TrustedInterfaceAttr>())
+    D->addAttr(TrustedInterfaceAttr::CreateImplicit(S.Context));
   if (auto Thread = Info.SafeCXXThread; Thread && !D->hasAttr<SafeCXXThreadAttr>())
     D->addAttr(SafeCXXThreadAttr::CreateImplicit(
         S.Context, static_cast<SafeCXXThreadAttr::ThreadKind>(*Thread)));

@@ -1218,8 +1218,7 @@ void emitFunctionInfo(raw_ostream &OS, const FunctionInfo &FI) {
   emitCommonEntityInfo(OS, FI);
 
   uint8_t flags = 0;
-  if (FI.SafeCXXCallable)
-    flags |= *FI.SafeCXXCallable ? 2 : 1;
+  flags |= FI.TrustedInterface;
   flags <<= 1;
   /* TO_UPSTREAM(BoundsSafety) ON */
   if (FI.ReturnBoundsSafety)
@@ -1403,7 +1402,7 @@ public:
            2 + (TI.SwiftReleaseOp ? TI.SwiftReleaseOp->size() : 0) +
            2 + (TI.SwiftDestroyOp ? TI.SwiftDestroyOp->size() : 0) +
            2 + (TI.SwiftDefaultOwnership ? TI.SwiftDefaultOwnership->size() : 0) +
-           2 + 3 + getCommonTypeInfoSize(TI);
+           2 + 3 + 1 + getCommonTypeInfoSize(TI);
     // clang-format on
   }
 
@@ -1466,6 +1465,7 @@ public:
         TI.SafeCXXThread ? static_cast<uint8_t>(*TI.SafeCXXThread) + 1 : 0);
     writer.write<uint8_t>(
         TI.SafeCXXKindInfo ? static_cast<uint8_t>(*TI.SafeCXXKindInfo) + 1 : 0);
+    writer.write<uint8_t>(TI.TrustedInterface);
 
     emitCommonTypeInfo(OS, TI);
   }

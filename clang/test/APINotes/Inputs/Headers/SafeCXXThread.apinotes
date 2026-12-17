@@ -3,6 +3,6 @@ Namespaces:
   - Name: lib
     Tags:
       - Name: Shared
-        SafeCXXThread: shared-owner
+        ThreadAccess: shared_owner
       - Name: Erased
-        SafeCXXThread: not-send
+        ThreadAccess: one_thread

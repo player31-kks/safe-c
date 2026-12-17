@@ -791,9 +791,14 @@ bool isSafeCXXLibraryClass(const CXXRecordDecl *RD) {
   if (!RD || !RD->getASTContext().getLangOpts().SafeCXX ||
       !isInSafeCXXSystemHeader(RD))
     return false;
-  auto Marked = [](const CXXRecordDecl *C) {
-    const auto *A = C->getAttr<SafeCXXKindAttr>();
-    return A && A->getKind() == SafeCXXKindAttr::Library;
+  // A lock (a Thread Safety Analysis capability, as on a library's mutex) is
+  // a library class too. std's own (libc++ built with thread safety
+  // annotations) keeps std's rules.
+  bool InStd = isInStlNamespace(RD);
+  auto Marked = [InStd](const CXXRecordDecl *C) {
+    if (!InStd && C->hasAttr<CapabilityAttr>())
+      return true;
+    return C->hasAttr<TrustedInterfaceAttr>();
   };
   if (Marked(RD))
     return true;
@@ -811,16 +816,16 @@ bool isSafeCXXLibraryClass(const CXXRecordDecl *RD) {
   return false;
 }
 
-std::optional<bool> getSafeCXXLibraryCallable(const FunctionDecl *FD) {
+bool isSafeCXXLibraryFunction(const FunctionDecl *FD) {
   if (!FD || !FD->getASTContext().getLangOpts().SafeCXX)
-    return std::nullopt;
+    return false;
   for (const FunctionDecl *D :
        {FD, static_cast<const FunctionDecl *>(FD->getCanonicalDecl()),
         static_cast<const FunctionDecl *>(
             FD->getTemplateInstantiationPattern())})
-    if (const auto *A = D ? D->getAttr<SafeCXXCallableAttr>() : nullptr)
-      return A->getCallable() == SafeCXXCallableAttr::Yes;
-  return std::nullopt;
+    if (D && D->hasAttr<TrustedInterfaceAttr>())
+      return true;
+  return false;
 }
 
 // A class of a library outside std: the checker does not see what it holds,
@@ -2445,7 +2450,7 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
           containsSafeCXXBorrow(B.getType(), Depth + 1, Seen))
         return true;
   }
-  // A plain library class (SafeCXXKind: library) holds no borrows through
+  // A plain library class (TrustedInterface) holds no borrows through
   // its fields: they are the library's business, as for an owner.
   if (N.empty() && !isSafeCXXOwnerClass(RD) && !isSafeCXXLibraryClass(RD) &&
       RD->hasDefinition()) {

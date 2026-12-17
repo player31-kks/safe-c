@@ -432,9 +432,8 @@ void ReadFunctionInfo(const uint8_t *&Data, FunctionInfo &Info) {
   }
   /* TO_UPSTREAM(BoundsSafety) OFF */
   Payload >>= 1;
-  if (auto Callable = Payload & 0x3)
-    Info.SafeCXXCallable = Callable == 2;
-  Payload >>= 2;
+  Info.TrustedInterface = Payload & 0x1;
+  Payload >>= 1;
   assert(Payload == 0 && "Bad API notes");
 
   Info.NumAdjustedNullable =
@@ -722,6 +721,7 @@ public:
       Info.SafeCXXThread = static_cast<SafeCXXThreadKind>(Thread - 1);
     if (uint8_t Kind = *Data++)
       Info.SafeCXXKindInfo = static_cast<SafeCXXKind>(Kind - 1);
+    Info.TrustedInterface = *Data++;
 
     ReadCommonTypeInfo(Data, Info);
     return Info;
