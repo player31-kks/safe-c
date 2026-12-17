@@ -13,6 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SafeCState.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
 #include "clang/AST/SafeCTypes.h"
@@ -4239,6 +4240,10 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     }
     return;
   }
+  // A callback's 'void *' parameter: decided once every use of the callback
+  // is known.
+  if (S->isVoidType() && deferSafeCCallbackCast(*this, Src, DestTy, Loc))
+    return;
   Diag(Loc, diag::warn_safe_c_void_pointer_cast)
       << Src->getType() << DestTy << Src->getSourceRange();
   // The .td note for 'void *' suggested __attribute__((callback)), which

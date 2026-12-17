@@ -9689,6 +9689,8 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_SizedBy:
     case ParsedAttr::AT_SizedByOrNull:
     case ParsedAttr::AT_CDecl:
+    // Its shape and its calls: SemaSafeCCallback.cpp.
+    case ParsedAttr::AT_Callback:
       break;
     default:
       // (Type attributes are checked where types are built.)

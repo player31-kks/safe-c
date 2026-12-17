@@ -754,6 +754,10 @@ public:
         const Expr *From = C->getSubExpr()->IgnoreParenImpCasts();
         if (From->getType()->isVoidPointerType() && isa<CallExpr>(From))
           return true;
+        // A checked callback turning its 'void *user' back into its type.
+        if (const auto *D = dyn_cast<DeclRefExpr>(From);
+            D && safec::checkedCallbackUser(dyn_cast<ParmVarDecl>(D->getDecl())))
+          return true;
         // Between numbers, nothing is owned (bounds and alignment are checked
         // elsewhere).
         QualType Bytes = From->getType()->isArrayType()

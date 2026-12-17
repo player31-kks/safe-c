@@ -73,12 +73,40 @@ builds and ships at every step.
 ## Callbacks that take a `void *user`
 
 Many C libraries hand your callback a `void *` that you passed in (inih's `ini_parse`, `qsort_r`,
-`sqlite3_exec`). The callback casts it back to its own struct. Safe C refuses that cast, since a `void *`
-can point at anything: `converting 'void *__single' to 'struct cfg *' can treat memory as the wrong type`.
-Passing a struct that holds pointers as the `void *` is refused too, at the call.
+`sqlite3_exec`). The callback casts it back to its own struct. A `void *` can point at anything, so Safe C
+accepts that cast only when it can see every place the callback gets its `void *` from. Declare the
+library function with `__attribute__((callback(cb, user)))` (Clang's attribute: `cb` is called with
+`user`, `__` for each of its other arguments) in your types file, and write the callback `static`:
 
-The recommended way is two one-line `__unsafe` functions, one for each direction, so the unchecked part
-is two lines you can audit:
+```c
+typedef int (*handler)(void *user, const char *section, const char *name, const char *value);
+int ini_parse(const char *filename, handler h _Noescape, void *user)
+    __attribute__((callback(h, user, __, __, __)));
+
+struct cfg { int v; const char *_Static _Nullable name; };
+static int on_value(void *user, const char *section, const char *name, const char *value) {
+  struct cfg *c = (struct cfg *)user;
+  c->v++;
+  (void)section; (void)name; (void)value;
+  return 1;
+}
+int main(void) { struct cfg c = {0, 0}; return ini_parse("test.ini", on_value, &c) < 0; }
+```
+
+The cast is accepted when the callback is `static`, does nothing else with its `void *`, and every use of
+its address is the callback of such a call (or a direct call) that passes a `struct cfg *` (qualifiers
+too) as `user`. Otherwise it is refused, with a note saying which use broke the pairing. The call is
+read as running `on_value` with `c`, so a pointer into what `c` owns, taken before the call, is not used
+after it (the callback may have freed it).
+
+`_Noescape` on the callback parameter says the library calls it only before returning. Without it, the
+library may keep the callback and call it later, when a local `c` may be gone: then `user` must be a
+global that is not `_Thread_local`. A function of your own declared this way passes `user` only to `cb`;
+the compiler checks its body. What stays trusted is that the library calls `cb` with that same `user`.
+
+For a library whose types file does not declare the attribute, or a callback that cannot be `static`,
+use two one-line `__unsafe` functions, one for each direction, so the unchecked part is two lines you can
+audit:
 
 ```c
 typedef int (*cb_t)(void *user);
@@ -94,7 +122,9 @@ int main(void) { struct cfg c = {1, 0}; return run(my_cb, cfg_to_user(&c)); }
 
 The promise is that every call that passes `cfg_to_user(&c)` goes to a callback that uses
 `cfg_from_user`. If the struct has no pointers, only the second helper is needed. inih's tests do this
-in `user_value()` ([inih port](../safe-c-notes/ports/inih/PORT.md)).
+in `user_value()` ([inih port](../safe-c-notes/ports/inih/PORT.md)). The checker does not see what such a
+callback does to `c`: nginx's CVE-2026-141135 was missed this way until its handshake wrapper was declared
+with `callback(cb, arg)`.
 
 ## Why a fork and not a set of flags
 

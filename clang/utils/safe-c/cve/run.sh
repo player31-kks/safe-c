@@ -3,7 +3,10 @@
 #  all.txt: the first 20 of the 80 patches of libpng, libtiff, libsndfile, lua, sqlite3 and libxml2, by sha1 of the patch's path.
 #           The bad input must be rejected at compile time or trap (exit 133 or 132, see ../trapped.sh). (XML003, TIF014, SQL012 are not memory bugs.)
 #  uaf.txt: every bug whose CVE is called a use after free (4). The bad version must be rejected at compile time.
-# In both, the fixed version (-DGOOD) must compile and exit 0. Fails if any program fails, or if the count is not the expected one.
+# In both, the fixed version (-DGOOD) must compile and exit 0.
+#  nginx/: ten nginx CVEs of 2026 (nginx/README.md); nginx/expect.txt says what each bug-safe.c does, and each fix-safe.c must
+#          compile and exit 0.
+# Fails if any program fails, or if a count is not the expected one.
 H=$(cd "$(dirname "$0")" && pwd); C=${SAFEC:-$H/../../../../build.noindex/bin/clang}; export SDKROOT=$(xcrun --show-sdk-path 2>/dev/null)
 T=$(mktemp -d /tmp/cve.XXXXXX); bad=0; n=0
 mkdir $T/all $T/uaf
@@ -23,4 +26,22 @@ for f in $T/all/*.c $T/uaf/*.c; do
 done
 echo "$n programs"
 [ $n = 23 ] || { echo "expected 23 programs (18 in all.txt, 5 in uaf.txt)"; bad=1; }
+# nginx/: ten nginx CVEs of 2026, one directory each; nginx/expect.txt says what each bug-safe.c must do.
+m=0
+while read -r id verdict text; do
+  case "$id" in ''|'#'*) continue ;; esac
+  m=$((m + 1)); d=$H/nginx/$id; got=accepted
+  if ! $C -fsafe-c -w -O2 $d/bug-safe.c -o $T/nb 2>$T/ne; then got=rejected
+  else $T/nb >$T/no 2>$T/nerr; x=$?
+    if trapped $x $T/nerr; then got=stopped
+    elif [ $x = 0 ] && awk '/^\$document_root:/ { n++; for (i = 2; i <= NF; i++) { if (z && $i != "00") bad = 1; if ($i == "00") z = 1 } } END { exit !(n && z && !bad) }' $T/no; then got=zeroed
+    elif [ $x = 0 ]; then got=missed; fi
+  fi
+  ok=0; [ "$got" = "$verdict" ] && ok=1
+  [ $ok = 1 ] && [ "$verdict" = rejected ] && ! grep error: $T/ne | grep -qF -- "$text" && ok=0
+  if [ $ok = 1 ]; then v="$(echo $verdict | tr a-z A-Z) nginx $id"; else v="CHANGED  nginx $id: expected $verdict, got $got$(grep -m1 error: $T/ne | sed 's/.*error: /: /' | cut -c1-90)"; bad=1; fi
+  if $C -fsafe-c -w -O2 $d/fix-safe.c -o $T/nf 2>/dev/null && $T/nf >/dev/null 2>&1; then echo "$v (fixed version runs)"; else echo "$v; FIXED VERSION FAILS"; bad=1; fi
+done < $H/nginx/expect.txt
+echo "$m nginx programs"
+[ $m = 10 ] || { echo "expected 10 nginx programs"; bad=1; }
 exit $bad

@@ -15,6 +15,7 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SAFECSTATE_H
 #define LLVM_CLANG_LIB_SEMA_SAFECSTATE_H
 
+#include "clang/AST/Type.h"
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
@@ -34,7 +35,7 @@ void safeCXXMarkPromotedWarningsUnsilenceable(DiagnosticsEngine &Diags);
 class ASTContext;
 class CallExpr;
 class Expr;
-class QualType;
+class ParmVarDecl;
 
 /// The Safe C kind of a pointer type (from its [[clang::annotate_type]]
 /// sugar): "owned", "static", "unchecked"..., or "" for a plain borrow. Arrays
@@ -47,6 +48,18 @@ class Stmt;
 /// Sema for __builtin_safec_take(lvalue): moves an owned pointer out of a
 /// field or global, leaving null (and a zero count). Returns true on error.
 bool checkSafeCTakeBuiltin(Sema &S, CallExpr *TheCall);
+
+/// A 'void *' parameter converted to \p To: true if it is kept for the end of
+/// the translation unit, where it is allowed if its function is a checked
+/// callback (SemaSafeCCallback.cpp).
+bool deferSafeCCallbackCast(Sema &S, const Expr *Src, QualType To,
+                            SourceLocation Loc);
+/// The callback attributes, the callbacks their calls pair with a 'void *',
+/// and the conversions deferSafeCCallbackCast kept (end of translation unit).
+void checkSafeCCallbacks(Sema &S);
+/// A 'void *' argument a checked callback receives: its type is checked at
+/// the end of the translation unit instead of as bytes.
+bool isSafeCCallbackUserArg(const CallExpr *Call, unsigned Arg);
 
 /// A library function with no safe use: an error that says what to use.
 class FunctionDecl;
@@ -116,6 +129,19 @@ public:
   /// marked '__unsafe', processed before the function's region exists);
   /// matched to regions when unused ones are reported.
   llvm::SmallVector<SourceLocation, 2> EarlyUses;
+
+  /// A 'void *' parameter turned back into a typed pointer outside
+  /// '__unsafe'. Allowed only if its function is a callback every use of
+  /// which pairs it with that type (SemaSafeCCallback.cpp, end of the TU);
+  /// otherwise the conversion's error is issued then.
+  struct CallbackCast {
+    const ParmVarDecl *Param;
+    const Expr *Ref;
+    QualType From, To;
+    SourceLocation Loc;
+    SourceRange Range;
+  };
+  llvm::SmallVector<CallbackCast, 2> CallbackCasts;
 };
 
 class AnnotateAttr;

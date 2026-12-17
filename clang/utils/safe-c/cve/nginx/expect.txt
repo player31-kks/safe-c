@@ -1,0 +1,16 @@
+# What Safe C does with each bug-safe.c (README.md). run.sh fails if any line stops being true, a fix-safe.c does not
+# build and exit 0, or the count of lines is not 10.
+#   rejected TEXT  does not compile, with an error that has TEXT
+#   stopped        traps at run time (../trapped.sh)
+#   zeroed         runs; the bytes after the name's first 0 are all 0 (nothing from memory reaches the client)
+#   missed         runs and exits 0: Safe C does not see the bug
+CVE-2026-123007 stopped
+CVE-2026-123633 rejected 'h2c' is used after the call to 'ngx_get_connection'
+CVE-2026-121810 rejected 'qc' is used after the call to 'ngx_quic_create_stream'
+CVE-2026-113425 rejected 'data' stores a borrow
+CVE-2026-141133 zeroed
+CVE-2026-137663 rejected 'main' stores a borrow
+CVE-2026-141132 stopped
+CVE-2026-141128 rejected as a 'void *' kept here its bytes could be overwritten
+CVE-2026-141135 rejected 'qc' is used after the call to 'ngx_ssl_handshake'
+CVE-2026-141138 stopped

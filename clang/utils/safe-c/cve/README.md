@@ -19,3 +19,11 @@ What this does not show:
 libsndfile, libxml2, lua, sqlite3, openssl, php). PNG002 (CVE-2019-7317), SSL002 (CVE-2016-6309, two ways), XML012 (CVE-2016-1836), XML013
 (CVE-2016-1837). **4 of 4 rejected at compile time**, and the fixed version of each is accepted and runs. PNG002 holds the freed pointer in a local, where
 libpng reads it again from the struct. The same limits as above: reductions by hand.
+
+## nginx
+
+[nginx/](nginx/README.md) (also run by `run.sh`): ten memory bugs fixed in nginx in November and December 2026, each as a
+plain C reduction, a Safe C port and the port with the upstream fix. 5 refused at compile time, 3 stopped at run time,
+1 not caught but harmless (the memory it would send is zeroed), 1 not caught (a use after free reached through an
+OpenSSL callback's `void *`). Most are use after free of nginx's pools, which a port cannot keep as they are: see
+"The pool" there.

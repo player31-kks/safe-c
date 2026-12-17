@@ -1138,6 +1138,46 @@ private:
       return fail("this has no rule as an '_Unchecked' pointer");
     base(V, "copied");
   }
+  /// The function an argument names ('f' or '&f'), if it names one.
+  const FunctionDecl *namedFunction(Value A) {
+    while (auto C = A.getDefiningOp<cir::CastOp>())
+      A = C.getSrc();
+    auto G = A.getDefiningOp<cir::GetGlobalOp>();
+    const auto *F = G ? dyn_cast_or_null<FunctionDecl>(
+                            Gen.getDeclForMangledName(G.getName()))
+                      : nullptr;
+    return F && F->getDefinition() ? F->getDefinition() : F;
+  }
+  /// The callback of an annotated call reads its 'void *' as one type, which
+  /// Sema checked against every use of the callback (SemaSafeCCallback.cpp).
+  bool checkedCallback(cir::CallOp C, const safec::CallbackPair &P) {
+    if (P.Callback >= C.getArgOperands().size())
+      return false;
+    const FunctionDecl *Cb = namedFunction(C.getArgOperands()[P.Callback]);
+    return Cb && P.Position < Cb->getNumParams() &&
+           safec::checkedCallbackUser(Cb->getParamDecl(P.Position));
+  }
+  std::optional<safec::CallbackPair> callbackOf(cir::CallOp C) {
+    if (C.isIndirect() || !C.getCallee())
+      return std::nullopt;
+    return safec::callbackPair(dyn_cast_or_null<FunctionDecl>(
+        Gen.getDeclForMangledName(*C.getCallee())));
+  }
+  /// V goes only to calls as their 'void *user', each to a checked callback.
+  bool callbackUserOnly(Value V) {
+    if (V.use_empty())
+      return false;
+    for (mlir::Operation *U : V.getUsers()) {
+      auto C = mlir::dyn_cast<cir::CallOp>(U);
+      std::optional<safec::CallbackPair> P = C ? callbackOf(C) : std::nullopt;
+      if (!P || !checkedCallback(C, *P))
+        return false;
+      for (auto [I, A] : llvm::enumerate(C.getArgOperands()))
+        if (A == V && I != P->User)
+          return false;
+    }
+    return true;
+  }
   bool ours(const FunctionDecl *F) const {
     return F && R.mine(F) && !F->getBuiltinID();
   }
@@ -2134,6 +2174,32 @@ void FunctionCheck::cast(cir::CastOp Op) {
     Vals[Res] = V;
     return;
   }
+  // A struct lent as a callback's 'void *user': the callback reads it as that
+  // struct (Sema checked), and the call is where it may change it.
+  if (ToVoid && V.K != Val::Owner && callbackUserOnly(Res)) {
+    if (V.K == Val::Local) {
+      if (Vars.lookup(V.Of).Pointer)
+        return fail("the address of a pointer variable has no rule");
+      setNode(Res, borrow(V.Of, true));
+      Vals[Res] = mk(Val::Address, Res);
+    } else if (V.K == Val::OwnerOf) {
+      setNode(Res, borrow(Src, true));
+      Vals[Res] = mk(Val::Pointer, Res);
+    } else {
+      Vals[Res] = V;
+    }
+    return;
+  }
+  // And the callback turning it back.
+  if (FromVoid)
+    if (auto L = Src.getDefiningOp<cir::LoadOp>()) {
+      auto It = Vars.find(L.getAddr());
+      if (It != Vars.end() &&
+          safec::checkedCallbackUser(dyn_cast_or_null<ParmVarDecl>(It->second.VD))) {
+        Vals[Res] = V;
+        return;
+      }
+    }
   // Nothing turns a 'void *' back into a struct but an '__unsafe' function.
   bool Bytes = !mlir::isa<cir::RecordType>(F) || (ToVoid && !libraryRecord(F));
   if (!ownersIn(F) && !ownersIn(T) && Bytes && !mlir::isa<cir::RecordType>(T) &&
@@ -3001,8 +3067,42 @@ void FunctionCheck::call(cir::CallOp Op) {
   };
   SmallVector<Use, 4> Uses;
   SmallVector<Value, 2> Changed;
+  // 'f(cb, user)' declared 'callback(cb, user)': the call may run 'cb' with
+  // '*user', which may change it, so the call changes what the user owns.
+  std::optional<safec::CallbackPair> Pair = Through ? std::nullopt : callbackOf(Op);
+  std::string CalledBack;
   for (unsigned I = 0; I < Args.size() && I < NumParams(); ++I) {
     QualType PT = ParamType(I);
+    if (Pair && I == Pair->User && isPtr(Args[I].getType())) {
+      Value Orig = Args[I];
+      for (auto C = Orig.getDefiningOp<cir::CastOp>();
+           C && C.getKind() == cir::CastKind::bitcast;
+           C = Orig.getDefiningOp<cir::CastOp>())
+        Orig = C.getSrc();
+      std::optional<Value> B = base(Args[I], "passed to '" + Name + "'");
+      if (!B)
+        return;
+      // Safe C keeps no borrow past a call, so what a callback may get later
+      // must last as long as the program: not a '_Thread_local', which ends
+      // with its thread while the library may call back from another.
+      if (Pair->Later && (!isStaticBase(B) || threadLocalValue(Orig)))
+        return fail("'" + Name + "' may call its callback after it returns, when "
+                    "what its 'void *' points to may be gone; pass a global that "
+                    "is not '_Thread_local', or declare the callback parameter "
+                    "'_Noescape' if '" + Name + "' calls it only before returning");
+      if (isStaticBase(B))
+        continue;
+      if (const FunctionDecl *Cb = Pair->Callback < Args.size()
+                                       ? namedFunction(Args[Pair->Callback])
+                                       : nullptr)
+        CalledBack = "'" + Cb->getNameAsString() + "', which '" + Name.str() +
+                     "' calls back,";
+      // (A 'void *' from an '__unsafe' helper hides its type: anything.)
+      Uses.push_back({*B, mlir::isa<cir::VoidType>(pointee(Orig.getType())) ||
+                              ownersIn(pointee(Orig.getType())),
+                      I});
+      continue;
+    }
     if (Val *X = isPtr(Args[I].getType()) ? val(Args[I]) : nullptr;
         X && X->K == Val::Local && FileRules::pointsToUnchecked(PT))
       continue;
@@ -3100,8 +3200,9 @@ void FunctionCheck::call(cir::CallOp Op) {
   for (const Use &U : Uses)
     if (U.Changes) {
       mutate(U.Base, "the call to '" + Name + "'" + here(),
+             Pair && U.Index == Pair->User && !CalledBack.empty() ? CalledBack
              // (Name is a phrase for a call through a pointer.)
-             PointerName.empty() ? ("'" + Name + "'").str() : std::string(Name),
+             : PointerName.empty() ? ("'" + Name + "'").str() : std::string(Name),
              "the call");
       if (Failed())
         return;

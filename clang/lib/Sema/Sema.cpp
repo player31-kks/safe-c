@@ -1660,6 +1660,8 @@ void Sema::ActOnEndOfTranslationUnit() {
 
   if (getLangOpts().SafeC && TUKind != TU_Prefix)
     checkSafeCDeclarations(*this);
+  if (getLangOpts().SafeC && !getLangOpts().CPlusPlus && TUKind != TU_Prefix)
+    checkSafeCCallbacks(*this);
 
   // Complete translation units and modules define vtables and perform implicit
   // instantiations. PCH files do not.
