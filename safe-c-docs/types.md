@@ -52,6 +52,13 @@ the library's own struct takes them. This is accepted in any C version, C89 to C
 header, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
 without `next_in` does not compile, and reading past `avail_out` stops at run time.
 
+A struct with no tag, such as nginx's `typedef struct { size_t len; u_char *data; } ngx_str_t;`, is restated by its
+typedef, with the same rules:
+
+```c
+typedef struct { size_t len; u_char *__counted_by(len) data; } ngx_str_t;
+```
+
 ## Libraries with a types file
 
 Shipped in [safe-c-types](../safe-c-types) and used without any setup: `bzlib.h`, `curl/curl.h`, `curses.h`, `event2/buffer.h`, `event2/event.h`, `expat.h`, `freetype/freetype.h`, `jpeglib.h`, `libavcodec/avcodec.h`, `libavcodec/packet.h`, `libavformat/avformat.h`, `libavutil/frame.h`, `lz4.h`, `ncurses.h`, `openssl/bio.h`, `openssl/err.h`, `openssl/evp.h`, `openssl/rand.h`, `openssl/ssl.h`, `pcre2.h`, `png.h`, `SDL.h`, `SDL2/SDL.h`, `sqlite3.h`, `uv.h`, `webp/decode.h`, `webp/encode.h`, `webp/types.h`, `yaml.h`, `zlib.h`, `zstd.h`.

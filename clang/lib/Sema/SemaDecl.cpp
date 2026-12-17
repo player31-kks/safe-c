@@ -2785,6 +2785,29 @@ void Sema::MergeTypedefNameDecl(Scope *S, TypedefNameDecl *New,
 
       CleanupMergedEnum(S, NewTag);
     }
+    // Safe C: 'typedef struct { ... } name;' in a types file restates the
+    // library's anonymous struct of the same typedef name. Its struct has no
+    // tag to find, so the restatement is matched here, by the typedef, with
+    // the rules a tagged struct gets; the typedef then names the library's
+    // struct. A struct that differs in more than annotations is left to the
+    // error below.
+    auto *OldRD = dyn_cast_or_null<RecordDecl>(OldTag);
+    auto *NewRD = dyn_cast_or_null<RecordDecl>(NewTag);
+    if (getLangOpts().SafeC && OldRD && NewRD &&
+        OldRD->getCanonicalDecl() != NewRD->getCanonicalDecl() &&
+        OldRD->isCompleteDefinition() && NewRD->isCompleteDefinition() &&
+        mergeSafeCTypesRecord(*this, OldRD, NewRD)) {
+      if (OldTD->isModed())
+        New->setModedTypeSourceInfo(OldTD->getTypeSourceInfo(),
+                                    OldTD->getUnderlyingType());
+      else
+        New->setTypeSourceInfo(OldTD->getTypeSourceInfo());
+      // As a tagged restatement's skipped body does, the types file's struct
+      // leaves the program: nothing names it, and the ownership checker would
+      // otherwise judge its fields as a struct of the program's own.
+      if (NewRD->getDeclContext()->containsDecl(NewRD))
+        NewRD->getDeclContext()->removeDecl(NewRD);
+    }
   }
 
   // If the typedef types are not identical, reject them in all languages and
