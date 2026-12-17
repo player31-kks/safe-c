@@ -51,6 +51,51 @@ inline bool inPool(const FieldDecl *F, bool End = true) {
   return inPool(dyn_cast_or_null<FieldDecl>(D), false);
 }
 
+/// The sibling field an '_In_pool_of(p)' field names ('p', an owning pool
+/// handle), or null: '*F' is in the pool that field owns.
+inline const FieldDecl *inPoolOf(const FieldDecl *F) {
+  if (!F)
+    return nullptr;
+  for (QualType T : {F->getType(), F->getTypeSourceInfo()
+                                       ? F->getTypeSourceInfo()->getType()
+                                       : QualType()}) {
+    if (T.isNull() || pointerKind(T) != "in_pool_of")
+      continue;
+    // (The mark's own sugar, walked as pointerKind walks it.)
+    for (const Type *Cur = T.getTypePtr(); Cur;) {
+      if (const auto *AT = dyn_cast<AttributedType>(Cur)) {
+        if (const auto *A = dyn_cast_or_null<AnnotateTypeAttr>(AT->getAttr());
+            A && A->getAnnotation() == "safec_in_pool_of") {
+          if (A->args_size() != 1)
+            return nullptr;
+          const auto *S =
+              dyn_cast<StringLiteral>((*A->args_begin())->IgnoreParenImpCasts());
+          if (!S)
+            return nullptr;
+          for (const FieldDecl *P : F->getParent()->fields())
+            if (P->getName() == S->getString())
+              return P;
+          return nullptr;
+        }
+        Cur = AT->getModifiedType().getTypePtr();
+        continue;
+      }
+      QualType Next = Cur->getLocallyUnqualifiedSingleStepDesugaredType();
+      Cur = Next.getTypePtr() == Cur ? nullptr : Next.getTypePtr();
+    }
+  }
+  return nullptr;
+}
+/// '_In_pool_of' fields that name F.
+inline SmallVector<const FieldDecl *, 2> poolDependents(const FieldDecl *F) {
+  SmallVector<const FieldDecl *, 2> Out;
+  if (F)
+    for (const FieldDecl *S : F->getParent()->fields())
+      if (inPoolOf(S) == F)
+        Out.push_back(S);
+  return Out;
+}
+
 /// Every level of a pointer to pointers is an owner.
 inline bool ownedAtEveryLevel(QualType T) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
@@ -548,6 +593,27 @@ public:
       if (inUnion(F) && hasOwners(E))
         error(F->getLocation(), "a union holding owners has no checked access; "
                                 "use one field per member");
+      return;
+    }
+    if (pointerKind(T) == "in_pool_of") {
+      // Null whenever the pool is not there: '_Take' of the owner, or a
+      // reset, is followed by nulling it (SafeCOwnership.cpp, load and call).
+      const FieldDecl *P = inPoolOf(F);
+      auto N = T->getNullability();
+      if (!P || !P->getType()->isPointerType() || !isOwned(P->getType()) ||
+          inUnion(P))
+        error(F->getLocation(),
+              "'_In_pool_of(p)' names a field of the same struct that owns "
+              "the pool: 'T *_Owned _Nullable p'");
+      else if (inUnion(F) || E->isFunctionPointerType() ||
+               E->getPointeeType()->isPointerType())
+        error(F->getLocation(),
+              "an '_In_pool_of' field points to data in a pool: not a "
+              "function, a pointer or a member of a union");
+      else if (!N || *N != NullabilityKind::Nullable)
+        error(F->getLocation(),
+              "an '_In_pool_of' field is null while its pool is gone; "
+              "declare it '_Nullable'");
       return;
     }
     if (inPool(F)) {

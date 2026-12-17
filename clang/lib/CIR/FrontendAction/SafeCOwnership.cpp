@@ -75,16 +75,19 @@ struct Maker {
 };
 
 // The pool a borrow points into, which decides what an '_In_pool' field may
-// hold: an owner variable it was allocated from (Root, no Path), an owning
-// field of a variable (Root and Path: 'c->pool'), or a pointer parameter (the
-// block argument: the pool it is in, equal to no other). Empty: no pool the
-// checker can name. It never decides what dies; the borrow tree does.
+// hold: an owner variable it was allocated from (Root only), an owning field
+// of a variable (Root, the Path to the struct and the Field: 'c->pool'), or a
+// pointer parameter (the block argument: the pool it is in, equal to no
+// other). Empty: no pool the checker can name. It never decides what dies;
+// the borrow tree does.
 struct Home {
   Value Root;
   SmallVector<unsigned, 2> Path;
+  const clang::FieldDecl *Field = nullptr;
   explicit operator bool() const { return bool(Root); }
   bool operator==(const Home &O) const {
-    return Root == O.Root && ArrayRef<unsigned>(Path) == ArrayRef<unsigned>(O.Path);
+    return Root == O.Root && Field == O.Field &&
+           ArrayRef<unsigned>(Path) == ArrayRef<unsigned>(O.Path);
   }
   bool operator!=(const Home &O) const { return !(*this == O); }
 };
@@ -831,14 +834,69 @@ private:
     if (auto L = Arg.getDefiningOp<cir::LoadOp>())
       if (L.getAddr().getDefiningOp<cir::GetMemberOp>())
         if (const FieldDecl *F = fieldOf(L.getAddr()); F && isOwned(F->getType()))
-          if (auto Pl = place(L.getAddr()))
-            return Home{Pl->first, SmallVector<unsigned, 2>(Pl->second.begin(),
-                                                             Pl->second.end())};
+          return fieldHome(L.getAddr(), F);
     return homeOf(Arg);
   }
+  /// The pool owned by field F of the struct that the member address Addr is
+  /// a field of ('c->data' gives 'c->pool' for F = pool), if its place is known.
+  Home fieldHome(Value Addr, const FieldDecl *F) {
+    auto Pl = place(Addr);
+    if (!F || !Pl || Pl->second.empty())
+      return Home();
+    return Home{Pl->first,
+                SmallVector<unsigned, 2>(Pl->second.begin(), Pl->second.end() - 1), F};
+  }
+  /// 'c->pool' for a home in an owning field.
+  std::string fieldName(const Home &H) const {
+    bool Ptr = Vars.lookup(H.Root).Pointer;
+    std::string Base = H.Path.empty() ? Vars.lookup(H.Root).Name
+                                      : StringRef(pathName(H.Root, H.Path)).trim('\'').str();
+    return "'" + Base + (H.Path.empty() && Ptr ? "->" : ".") +
+           H.Field->getNameAsString() + "'";
+  }
+  /// F5: the owning field at OwnerAddr was emptied or reset by Op (What says
+  /// how). Each '_In_pool_of' field that names it is set to null through the
+  /// same variable before any call, branch or return, so none is read
+  /// pointing into a pool that is gone.
+  void dependentsNulled(mlir::Operation *Op, Value OwnerAddr, const Twine &What) {
+    const FieldDecl *F = fieldOf(OwnerAddr);
+    SmallVector<const FieldDecl *, 2> Need = poolDependents(F);
+    if (Need.empty() || Failed())
+      return;
+    Home H = fieldHome(OwnerAddr, F);
+    if (!H)
+      return fail("'" + Need[0]->getNameAsString() + "' points into the pool '" +
+                  F->getNameAsString() + "' owns, and is set to null with it; "
+                  "reach the struct through a variable");
+    for (mlir::Operation *Q = Op->getNextNode(); Q && !Need.empty(); Q = Q->getNextNode()) {
+      if (auto St = mlir::dyn_cast<cir::StoreOp>(Q)) {
+        auto C = St.getValue().getDefiningOp<cir::ConstantOp>();
+        const FieldDecl *SF = fieldOf(St.getAddr());
+        Home SH = fieldHome(St.getAddr(), SF);
+        if (C && C.isNullPtr() && SH.Root == H.Root &&
+            ArrayRef<unsigned>(SH.Path) == ArrayRef<unsigned>(H.Path))
+          llvm::erase(Need, SF);
+        continue;
+      }
+      // (A read now would outlive the pool: it hangs from the struct, not
+      // from the owner that is destroyed next.)
+      if (auto Ld = mlir::dyn_cast<cir::LoadOp>(Q);
+          Ld && llvm::is_contained(Need, fieldOf(Ld.getAddr())))
+        break;
+      if (mlir::isa<cir::CallOp>(Q) || Q->hasTrait<mlir::OpTrait::IsTerminator>())
+        break;
+    }
+    if (Need.empty())
+      return;
+    Home D = H;
+    D.Field = Need[0];
+    fail(fieldName(D) + " points into the pool " + fieldName(H) + " held, which " +
+         What + "; set " + fieldName(D) + " to null right after, before any "
+         "call, branch or return");
+  }
   std::string homeName(const Home &H) const {
-    if (!H.Path.empty())
-      return "the pool " + pathName(H.Root, H.Path);
+    if (H.Field)
+      return "the pool " + fieldName(H);
     if (auto BA = mlir::dyn_cast<mlir::BlockArgument>(H.Root))
       if (BA.getArgNumber() < FD->getNumParams())
         return "the pool of parameter '" +
@@ -2486,10 +2544,12 @@ void FunctionCheck::load(cir::LoadOp Op) {
   }
   // Read, then null stored to the same place: a move out of it ('_Take').
   bool Take = false;
+  mlir::Operation *TakeStore = nullptr;
   for (mlir::Operation *Q = Op->getNextNode(); Q; Q = Q->getNextNode()) {
     if (auto St = mlir::dyn_cast<cir::StoreOp>(Q); St && St.getAddr() == Addr) {
       auto C = St.getValue().getDefiningOp<cir::ConstantOp>();
       Take = C && C.isNullPtr();
+      TakeStore = Q;
       break;
     }
     if (!mlir::isa<cir::ConstantOp>(Q))
@@ -2503,6 +2563,9 @@ void FunctionCheck::load(cir::LoadOp Op) {
     mutate(*B, "'_Take'" + here(), "'_Take'", "'_Take'");
     if (Failed())
       return;
+    dependentsNulled(TakeStore, Addr, "'_Take' emptied");
+    if (Failed())
+      return;
     setNode(Res, plain(Node::Own));
     Val N = mk(Val::Owner);
     N.Typed = true;
@@ -2513,8 +2576,15 @@ void FunctionCheck::load(cir::LoadOp Op) {
   bool Cap = capable(node(*B));
   // An '_In_pool' field points into the pool its struct is in.
   const FieldDecl *F = fieldOf(Addr);
-  Home H = inPool(F) ? homeOf(Addr) : Home();
-  setNode(Res, borrow(*B, Cap));
+  // An '_In_pool_of(p)' field points into the pool 's->p' owns.
+  Home H = inPool(F) ? homeOf(Addr) : fieldHome(Addr, inPoolOf(F));
+  // An '_In_pool_of(p)' field points into what 's->p' owns, not into this
+  // field: hung from the struct, so '_Take(s->p)' is no disjoint change.
+  Value From = *B;
+  if (inPoolOf(F))
+    if (const Node *AN = node(*B); AN && AN->K == Node::Borrow && AN->Parent)
+      From = AN->Parent;
+  setNode(Res, borrow(From, Cap));
   if (Node *N = node(Res); N && N->K == Node::Borrow)
     N->H = H;
   Vals[Res] = mk(Val::Pointer, Res);
@@ -2780,6 +2850,29 @@ void FunctionCheck::store(cir::StoreOp Op) {
       return fail(Name + " is in " + homeName(HV) + ", but the struct holding " +
                   Field + " is in " + homeName(HD) + "; allocate it from the "
                   "struct's pool");
+    return;
+  }
+  // An '_In_pool_of(p)' field (F4): a block of the pool 's->p' owns, named
+  // through the same 's', so that '_Take(s->p)' finds it to null.
+  if (const FieldDecl *F = fieldOf(D); const FieldDecl *P = inPoolOf(F)) {
+    std::optional<Value> DB = base(D, "write");
+    if (!DB)
+      return;
+    if (val(V) && val(V)->K == Val::Null)
+      return;
+    std::string Name = written(V).empty() ? "this pointer" : "'" + written(V) + "'";
+    std::optional<Value> VB = base(V, "stored");
+    if (!VB)
+      return;
+    Home HD = fieldHome(D, P), HV = *VB ? homeOf(V) : Home();
+    if (!HD)
+      return fail("'" + F->getNameAsString() + "' is written through a "
+                  "variable that points to its struct, as '" +
+                  P->getNameAsString() + "' is read for the allocation: 'c->" +
+                  F->getNameAsString() + "' with 'c' a local or parameter");
+    if (HV != HD)
+      return fail(Name + " is not a block of " + homeName(HD) + "; allocate it "
+                  "from there, through the same variable");
     return;
   }
   // The null half of '_Take'.
@@ -3423,6 +3516,42 @@ void FunctionCheck::call(cir::CallOp Op) {
       N->Untested = true;
       N->UntestedBy = "'" + Name.str() + "'" + here();
     }
+  }
+  // A pool handed to a '_Resets_pool' parameter loses every block: it is the
+  // pool's owner the caller holds, so its borrows are the blocks. An owning
+  // field handed to an owner out parameter may come back emptied. Either way
+  // the field's '_In_pool_of' fields are nulled next (F5).
+  for (unsigned I = 0; I < Args.size() && I < NumParams(); ++I) {
+    QualType PT = ParamType(I);
+    Value A = Args[I];
+    if (FileRules::ownerOut(PT) && A.getDefiningOp<cir::GetMemberOp>()) {
+      dependentsNulled(Op, A, "the call to '" + Name + "' may have emptied");
+      if (Failed())
+        return;
+    }
+    if (!PT->isPointerType() || pointerKind(PT) != "resets_pool")
+      continue;
+    std::string Why = ("'" + Name + "' reset its pool" + here()).str();
+    std::string Act = ("'" + Name + "'").str();
+    Val *X = val(A);
+    auto L = A.getDefiningOp<cir::LoadOp>();
+    const FieldDecl *F = L ? fieldOf(L.getAddr()) : nullptr;
+    if (X && X->K == Val::OwnerOf) {
+      killDescendants(X->Of, Why);
+    } else if (F && isOwned(F->getType()) && L.getAddr().getDefiningOp<cir::GetMemberOp>()) {
+      std::optional<Value> B = base(L.getAddr(), "reset");
+      if (!B)
+        return;
+      if (*B)
+        mutate(*B, Why, Act, "the call");
+      dependentsNulled(Op, L.getAddr(), "'" + Name + "' reset");
+    } else {
+      return fail("'" + Name + "' resets the pool it is given, ending every "
+                  "block of it; pass the pool's owner (an '_Owned' variable or "
+                  "an owning field), not a borrow of it");
+    }
+    if (Failed())
+      return;
   }
   // 'x = f(x)': what borrowed from x itself now hangs off x's parent.
   for (Value K : Changed) {
