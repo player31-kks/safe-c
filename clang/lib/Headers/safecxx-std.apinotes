@@ -8,10 +8,12 @@
 #   movable       may move to another thread when its type arguments may
 #   shareable     may also be used by several threads at once
 #
-# SafeCXXEffect on a method (every overload of the name unless Where picks one;
-# a member without one answers from the tables in LifetimeAnnotations.cpp,
-# which these entries copy and which -fsafe-cxx-check-effect-notes compares
-# them against):
+# SafeCXXEffect on a method (every overload of the name unless Where picks one).
+# This is the only place Safe C++ learns what a std member does: a member
+# without a note is taken at its worst (it changes the object and ends every
+# borrow into it). The effects gate (clang/utils/safe-cxx/effect-check) fails
+# on a member the Safe C++ programs call that needs a note and has none
+# (-fsafe-cxx-check-effect-notes lists them for one file):
 #   reads           hands out or reads elements and leaves the structure alone
 #                   (at, begin, find, operator[]): a borrow of the object stays
 #   keeps-elements  adds or relinks elements but destroys, moves and assigns
@@ -39,6 +41,8 @@ Namespaces:
           - {Name: 'operator*', SafeCXXEffect: reads}
           - {Name: 'operator->', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'reset', SafeCXXEffect: invalidates}
       - Name: weak_ptr
         ThreadAccess: shared_owner
       # Every access is one indivisible step; values go in and out by copy.
@@ -85,6 +89,8 @@ Namespaces:
           - {Name: 'assign', SafeCXXEffect: invalidates}
           - {Name: 'assign_range', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'pop_back', SafeCXXEffect: invalidates}
+          - {Name: 'swap', SafeCXXEffect: invalidates}
       - Name: basic_string
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
@@ -147,6 +153,9 @@ Namespaces:
           - {Name: 'assign', SafeCXXEffect: invalidates}
           - {Name: 'assign_range', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'pop_front', SafeCXXEffect: invalidates}
+          - {Name: 'pop_back', SafeCXXEffect: invalidates}
+          - {Name: 'swap', SafeCXXEffect: invalidates}
       - Name: list
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
@@ -179,6 +188,8 @@ Namespaces:
           - Name: merge
             Where: {Parameters: ['list<_Tp, _Alloc> &&']}
             SafeCXXEffect: keeps-elements
+          - {Name: 'clear', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
       - Name: forward_list
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
@@ -225,6 +236,8 @@ Namespaces:
           - {Name: 'merge', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
       - Name: multiset
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -266,6 +279,10 @@ Namespaces:
           - {Name: 'merge', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'operator[]', SafeCXXEffect: invalidates}
+          - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
       - Name: multimap
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -344,6 +361,7 @@ Namespaces:
           - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'operator[]', SafeCXXEffect: invalidates}
       - Name: unordered_multimap
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -475,6 +493,8 @@ Namespaces:
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'reset', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'swap', SafeCXXEffect: invalidates}
+          - {Name: 'release', SafeCXXEffect: invalidates}
       - Name: array
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
@@ -488,16 +508,24 @@ Namespaces:
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'fill', SafeCXXEffect: invalidates}
       - Name: optional
         Methods:
           - {Name: 'value', SafeCXXEffect: reads}
           - {Name: 'operator*', SafeCXXEffect: reads}
           - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'swap', SafeCXXEffect: invalidates}
+          - {Name: 'value_or', SafeCXXEffect: invalidates}
       - Name: expected
         Methods:
           - {Name: 'value', SafeCXXEffect: reads}
           - {Name: 'operator*', SafeCXXEffect: reads}
           - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'error', SafeCXXEffect: invalidates}
+          - {Name: 'value_or', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: span
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
@@ -508,6 +536,7 @@ Namespaces:
           - {Name: 'rend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: basic_string_view
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
@@ -526,12 +555,111 @@ Namespaces:
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
           - {Name: 'back', SafeCXXEffect: reads}
+          - {Name: 'emplace', SafeCXXEffect: invalidates}
+          - {Name: 'pop', SafeCXXEffect: invalidates}
       - Name: valarray
         Methods:
           - {Name: 'operator[]', SafeCXXEffect: reads}
       - Name: bitset
         Methods:
           - {Name: 'operator[]', SafeCXXEffect: reads}
+          - {Name: 'set', SafeCXXEffect: invalidates}
+      # Iterators: *it and it-> hand out the element and change nothing. The
+      # libc++ names are internal; the effects gate lists any iterator member
+      # the Safe C++ programs call that has no note here.
+      - Name: __bounded_iter
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator++', SafeCXXEffect: invalidates}
+          - {Name: 'operator--', SafeCXXEffect: invalidates}
+          - {Name: 'operator+=', SafeCXXEffect: invalidates}
+          - {Name: 'operator=', SafeCXXEffect: invalidates}
+      - Name: __static_bounded_iter
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator++', SafeCXXEffect: invalidates}
+      - Name: __wrap_iter
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+      - Name: __map_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator++', SafeCXXEffect: invalidates}
+      - Name: __map_const_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator++', SafeCXXEffect: invalidates}
+      - Name: __tree_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+      - Name: __tree_const_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator--', SafeCXXEffect: invalidates}
+      - Name: __deque_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+          - {Name: 'operator++', SafeCXXEffect: invalidates}
+      - Name: reverse_iterator
+        Methods:
+          - {Name: 'operator*', SafeCXXEffect: reads}
+          - {Name: 'operator->', SafeCXXEffect: reads}
+      - Name: initializer_list
+        Methods:
+          - {Name: 'begin', SafeCXXEffect: reads}
+          - {Name: 'end', SafeCXXEffect: reads}
+      # A node handle's value() hands out the node's element.
+      - Name: __set_node_handle_specifics
+        Methods:
+          - {Name: 'value', SafeCXXEffect: reads}
+    Namespaces:
+      - Name: filesystem
+        Tags:
+          - Name: path
+            Methods:
+              - {Name: 'begin', SafeCXXEffect: reads}
+              - {Name: 'operator=', SafeCXXEffect: invalidates}
+              - {Name: 'operator/=', SafeCXXEffect: invalidates}
+              - {Name: 'end', SafeCXXEffect: reads}
+            Tags:
+              - Name: iterator
+                Methods:
+                  - {Name: 'operator*', SafeCXXEffect: reads}
+                  - {Name: 'operator->', SafeCXXEffect: reads}
+                  - {Name: 'operator++', SafeCXXEffect: invalidates}
+          - Name: directory_iterator
+            Methods:
+              - {Name: 'operator*', SafeCXXEffect: reads}
+              - {Name: 'operator->', SafeCXXEffect: reads}
+              - {Name: 'operator++', SafeCXXEffect: invalidates}
+          - Name: recursive_directory_iterator
+            Methods:
+              - {Name: 'operator*', SafeCXXEffect: reads}
+              - {Name: 'operator->', SafeCXXEffect: reads}
+              - {Name: 'operator++', SafeCXXEffect: invalidates}
+      - Name: ranges
+        Tags:
+          - Name: transform_view
+            Methods:
+              - {Name: 'begin', SafeCXXEffect: reads}
+              - {Name: 'end', SafeCXXEffect: reads}
+            Tags:
+              - Name: __iterator
+                Methods:
+                  - {Name: 'operator*', SafeCXXEffect: reads}
+                  - {Name: 'operator++', SafeCXXEffect: invalidates}
+          - Name: take_view
+            Methods:
+              - {Name: 'begin', SafeCXXEffect: reads}
+              - {Name: 'end', SafeCXXEffect: reads}
   # safe-cxx-std (<safe/guarded.hpp>): a mutex that owns its data. Every
   # access goes through a guard that holds the lock, so threads may share one
   # when what it holds may move between threads (Rust: Mutex<T> is Sync when
