@@ -150,6 +150,7 @@ LANGOPT(PointerAuthObjcClassROPointers, 1, 0, Benign, "class_ro_t pointer authen
 LANGOPT(PointerAuthBlockDescriptorPointers, 1, 0, NotCompatible, "enable signed block descriptors")
 
 // Nullability options
+ENUM_LANGOPT(SafeCBounds, SafeCBoundsMode, 1, SafeCBoundsMode::Runtime, NotCompatible, "Safe C: bounds checked at run time, or proven at compile time in every function")
 ENUM_LANGOPT(NullabilityDefault, NullabilityKind, 2, NullabilityKind::Unspecified, NotCompatible, "default nullability for unannotated pointers")
 LANGOPT(NullabilitySafety, 1, 0, NotCompatible, "enable flow-sensitive nullability analysis")
 LANGOPT(SafeC, 1, 0, NotCompatible, "Safe C: reject or trap every operation that can be undefined behavior")
