@@ -276,6 +276,18 @@ __bounds_proven const char *__null_terminated skip_if(const char *__null_termina
   return a + 1; // expected-error {{Safe C cannot prove 'a + 1' does not step past the terminator}}
 }
 
+// One side of '||' lets the element be the terminator.
+__bounds_proven const char *__null_terminated skip_or_zero(const char *__null_terminated a) {
+  if (*a == '\r' || *a == 0)
+    return a + 1; // expected-error {{Safe C cannot prove 'a + 1' does not step past the terminator}}
+  return a;
+}
+__bounds_proven const char *__null_terminated skip_or_flag(const char *__null_terminated a, int k) {
+  if (k || *a == 'x')
+    return a + 1; // expected-error {{Safe C cannot prove 'a + 1' does not step past the terminator}}
+  return a;
+}
+
 // A call may have written the terminator there.
 void rewrite(void);
 __bounds_proven const char *__null_terminated skip_after_call(const char *__null_terminated a) {

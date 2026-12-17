@@ -4207,8 +4207,11 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     auto C = Op.getVal().getDefiningOp<cir::ConstantOp>();
     auto Zero = C ? mlir::dyn_cast<cir::IntAttr>(C.getValue()) : cir::IntAttr();
     auto ToVoid = Op.getDst().getDefiningOp<cir::CastOp>();
+    // A compound literal '(struct tm){0}' is zero-filled the same way, on its
+    // own local.
     if (Zero && Zero.getValue().isZero() && ToVoid && ToVoid->hasOneUse() &&
-        ToVoid.getSrc().getDefiningOp<cir::GetMemberOp>()) {
+        (ToVoid.getSrc().getDefiningOp<cir::GetMemberOp>() ||
+         ToVoid.getSrc().getDefiningOp<cir::AllocaOp>())) {
       auto From = mlir::dyn_cast<cir::PointerType>(ToVoid.getSrc().getType());
       auto To = mlir::dyn_cast<cir::PointerType>(ToVoid.getType());
       if (From && To && mlir::isa<cir::RecordType>(From.getPointee()) &&
