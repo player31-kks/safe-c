@@ -46,7 +46,6 @@ visible, rule 2 checks every recipient of two borrows, and rules 3 and 4 follow 
    `Entry e(a, b)` can't outlive `a` or `b`, and with lifetime annotations each field is tracked on its own. A change
    that frees the memory ends the borrow (rule 3).
 
-
 Below, each rule is shown next to an equivalent Rust program, with both compilers' real output, and links to
 the full program in the [Rust Playground](https://play.rust-lang.org) and in the
 [Safe C++ playground](https://safe-c-project.github.io/playground/), so you can see both errors and edit the code.
@@ -94,10 +93,6 @@ Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2
 - An object shared through `std::shared_ptr` can't be changed (use `std::shared_ptr<const T>`), where Rust needs
   `Rc<RefCell<T>>`.
 - A thread gets only what it owns, or one exclusive borrow each through `safe::join`.
-
-Why that's enough: a borrow can now live in only three places: a local in the function being checked, a return value tied to
-its arguments (rule 4), or a view object that is itself a tracked borrow. None of them lets memory be reached
-unseen.
 
 ### C++ this rule refuses
 
@@ -175,31 +170,6 @@ borrows (below), are the only places Safe C++ enforces exclusivity, and at a cal
 | `int &r = v[0]; v[1] = 7; r = 5;`: not a call | ok | error |
 
 The array rows give the same answers for `std::vector`.
-
-### Inside values
-
-One argument can carry several borrows: a container of views is passed as one value. So the same check runs when
-such a value is built. Each new view is compared with the ones already in it, and two may not overlap when one can
-write into memory that can be freed. Example 2b below is one: a single argument holding two views, where writing
-through one can free what the other points into.
-
-The error is at the second `push_back`, where the overlap is created. A function that takes the container is checked
-on its own, assuming the views it is given do not overlap where one can write, and every place that builds such a value keeps
-that promise, the same way every caller keeps it for separate arguments. Views that cannot cause a free may overlap:
-`std::span<int>` (nothing below an `int` can be freed), and read-only views such as `std::span<const Node>` and
-`std::string_view`. The Lean model covers this case (values holding several borrows), and the generated nested-borrow
-tests compare the compiler with the model on views of views at depth 2 and 3.
-
-The recipients of several borrows are a closed list, each overlap-checked or refused: a call (its arguments and
-what the object and each argument already hold), a braced aggregate, a constructor, including one the library runs
-for you (`v.emplace_back(a, b)`, `std::optional<T>(std::in_place, a, b)`, `o.emplace(a, b)`), a lambda (a capture
-that can write is refused, and a capture is compared with the call's arguments), a store of a view into a value that
-already holds one, and a coroutine frame (it may hold only parameters that cannot write). The kind table in
-`clang/include/clang/Sema/SafeCXXKinds.def` marks each of these `Merge`, and a new expression kind fails the build
-until it is classified; one the checker does not follow is refused when it can hold a borrow.
-
-Why that's enough: inside a callee, rules 3 and 4 are only sound if its parameters don't secretly share memory. This
-rule is what makes that true, at every recipient two paths to the same memory can reach.
 
 ### Functions the library calls
 
@@ -333,10 +303,6 @@ A few container calls end only iterators, because the standard says they move an
 `std::list`, `std::map`, `std::set` and the unordered containers, pushing at either end of a `std::deque`, and an
 unordered `rehash`. A reference, pointer, span or string_view into an element stays alive across them.
 
-Why that's enough: the only way a borrow can dangle is if its memory goes away. Writing an `int` through `v[1]` can't
-make memory go away, so allowing it can't cause a memory error. Rust also refuses it to rule out data races. Safe C++
-has separate thread rules for those (rule 1).
-
 ### C++ this rule refuses
 
 <!-- cpp-example: 3a -->
@@ -425,9 +391,6 @@ compiles in both. For a declaration with no body, the result is assumed to borro
 can refuse valid code but never accepts a dangling one. `[[clang::lifetimebound]]` narrows it, like `'a` does.
 
 <!-- example: 4b -->
-
-Why that's enough: after the call, the caller tracks the result as a borrow of those arguments, so rule 3 applies to
-it in the caller as if it had been written there.
 
 ### Writing lifetimes yourself
 
