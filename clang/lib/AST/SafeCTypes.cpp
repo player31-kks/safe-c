@@ -29,7 +29,29 @@ const Expr *peel(const Expr *E) {
   }
 }
 
+bool boundsProven(const Decl *D) {
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+  if (!FD)
+    return false;
+  auto Marked = [&](StringRef Name) {
+    return llvm::any_of(
+        FD->specific_attrs<AnnotateAttr>(),
+        [&](const AnnotateAttr *A) { return A->getAnnotation() == Name; });
+  };
+  if (Marked("safec_bounds_unproven"))
+    return false;
+  if (Marked("safec_bounds_proven"))
+    return true;
+  // -fsafe-c-bounds=proven covers every function the program defines, not
+  // inline functions from system headers, which are not the program's to fix.
+  const ASTContext &Ctx = FD->getASTContext();
+  return Ctx.getLangOpts().SafeC &&
+         Ctx.getLangOpts().getSafeCBounds() == LangOptions::SafeCBoundsMode::Proven &&
+         !Ctx.getSourceManager().isInSystemHeader(FD->getLocation());
+}
+
 const Expr *peelBounds(const Expr *E) {
+
   for (unsigned I = 0; E && I < 16; ++I) {
     E = E->IgnoreParenCasts();
     if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())

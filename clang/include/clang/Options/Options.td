@@ -1801,6 +1801,13 @@ def fnullability_default_EQ : Joined<["-"], "fnullability-default=">,
   NormalizedValues<["Unspecified", "Nullable", "NonNull"]>,
   MarshallingInfoEnum<LangOpts<"NullabilityDefault">, "Unspecified">;
 
+def fsafe_c_bounds_EQ : Joined<["-"], "fsafe-c-bounds=">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"Safe C: check bounds at run time (default), or prove every access at compile time in every function (a function marked __bounds_unproven keeps run-time checks)">,
+  Values<"runtime,proven">, NormalizedValuesScope<"LangOptions::SafeCBoundsMode">,
+  NormalizedValues<["Runtime", "Proven"]>,
+  MarshallingInfoEnum<LangOpts<"SafeCBounds">, "Runtime">;
+
 // The driver expands -fsafe-c into -fbounds-safety, -fnullability-safety and
 // -fnullability-default=nonnull unless each is given explicitly.
 defm safe_c : BoolFOption<"safe-c",

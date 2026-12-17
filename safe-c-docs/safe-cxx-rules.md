@@ -321,6 +321,33 @@ containers. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
             SafeCXXEffect: invalidates
 ```
 
+A class that is neither a container nor a view (a mutex, an event, an executor) is `SafeCXXKind: library`: checked
+code may call its methods, it promises nothing about elements, and its own fields count as holding no borrows. On any
+library function or method, `SafeCXXCallable: false` refuses calls from checked code while the library's own templates
+still make them, and `SafeCXXCallable: true` vouches for a free function its parameters do not (one taking a
+`std::vector` of the library's tasks). A library may write the same in its own header as
+`[[clang::safe_cxx_kind(library)]]` on the class and `[[clang::safe_cxx_callable(no)]]` or
+`[[clang::safe_cxx_callable(yes)]]` on the function; in checked code both are refused.
+
+A library function or constructor whose declaration states no lifetimes, given an argument that may hold a borrow (a
+reference, a view, or a library class such as a task whose frame borrows), and returning a library class or one that
+holds a view, is taken to keep every such argument: its result borrows them, and a method's result borrows the object
+too; a std result that holds such a class (`std::unique_ptr<task>`, `std::optional<awaitable>`) counts as one. A temporary passed by rvalue reference is moved in, so the result takes only what it borrows; a named object passed by rvalue reference (`std::move(t)`) may be kept by reference, so the result borrows it too. `Lifetimebound` in
+the notes, `[[clang::lifetimebound]]` or `[[clang::lifetimes]]` say exactly what it keeps instead. Because the borrow
+checker cannot follow a construction inside `std::make_unique`, `std::make_shared` or `emplace`, a library class with
+such a constructor may be built there only from no arguments.
+
+```yaml
+      - Name: thread_pool
+        SafeCXXKind: library
+        SafeCXXThread: sync
+      - Name: task
+        SafeCXXKind: owner
+        Methods:
+          - Name: resume
+            SafeCXXCallable: false
+```
+
 ## Known over-strict refusals
 
 These are safe programs the checker refuses today. Each has a rewrite that compiles. We keep them refused for now:

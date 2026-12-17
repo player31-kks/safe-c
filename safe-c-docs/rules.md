@@ -133,7 +133,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (116; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (127; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -150,6 +150,19 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `atomic-pointer` | this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first |
 | `attr-not-in-safe-c` | Safe C has no rules for the attribute '%0', which may change what the compiler believes; remove it |
 | `block` | blocks are not checked: what one captures may be gone when it runs; use a function and pass it what it needs |
+| `bounds-call` | Safe C cannot prove the buffer passed to %select{\|the C library function }0'%1' holds as much as the size or count passed with it |
+| `bounds-count-assign` | Safe C cannot prove the pointer assigned here holds as many elements as its count says |
+| `bounds-ctype` | Safe C cannot prove the argument of '%0' is EOF or an unsigned char's value (-1 to 255) |
+| `bounds-deref` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-flex` | Safe C cannot prove the count of the flexible array member fits the memory the pointer has |
+| `bounds-indexable` | Safe C cannot prove '%0' does not move an '__indexable' pointer below its start |
+| `bounds-member` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-single` | Safe C cannot prove '%0' points to a whole element, as a pointer without bounds must: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-subscript` | Safe C cannot prove '%0' for '%1'%2 |
+| `bounds-subscript-unknown` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|it does not know where '%1' points in its bounds here}2 |
+| `bounds-term-assign` | Safe C cannot prove '%0' does not overwrite the terminator |
+| `bounds-term-from` | Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time |
+| `bounds-term-step` | Safe C cannot prove '%0' does not step past the terminator |
 | `builtin-unchecked` | %0 is a compiler builtin that accesses memory without any check; call the library function it stands for ('memcpy', 'strlcpy', 'snprintf', or '<stdatomic.h>' operations on an '_Atomic' object) |
 | `builtin-unchecked-name` | '%0' is a compiler builtin that accesses memory without any check; use '<stdatomic.h>' operations on an '_Atomic' object |
 | `callback-attr` | Safe C reads 'callback' as 'callback(cb, user)': the function pointer parameter 'cb' is called with the 'void *' parameter 'user' as one of its arguments, where it takes a 'void *', and '__' for each of the others; name exactly one 'void *' parameter, '_Nullable' only if the callback's is |

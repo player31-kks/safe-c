@@ -348,6 +348,50 @@ compiler can't prove away, plus traps for a few kinds of undefined behavior.
 | stb_image | 49%, or 23% with its 7 hottest functions in `__unsafe` |
 | parson | about 49% |
 
+**Bounds checks: three levels (C)**
+
+| Level | How to get it | What happens to an index Safe C can't prove |
+|---|---|---|
+| No check | `__unsafe`, or code not built with Safe C | nothing |
+| Run-time check | ordinary Safe C code (the default) | a check that stops the program |
+| Compile-time check | mark the function `__bounds_proven`, or build with `-fsafe-c-bounds=proven` for every function (a function marked `__bounds_unproven` keeps run-time checks) | a compile error that shows the check to write |
+
+With `-fsafe-c-bounds=proven` and `-fsyntax-only`, Safe C can run as a check in CI while the release build uses any
+other compiler: every bounds and lifetime guarantee is proven at compile time, so it holds for that compiler's output
+too. Only the run-time checks are lost, and in this mode there are none.
+
+`__bounds_proven` is for hot loops: instead of putting them in `__unsafe`, prove every index and pay nothing at run
+time.
+
+```c
+__bounds_proven int sum3(const int *__counted_by(n) a, size_t n, size_t i) {
+  return a[i] + a[i + 1] + a[i + 2];
+  // error: Safe C cannot prove 'i < n' for 'a[i]' ('a' holds 'n' elements)
+  // (and the same for a[i + 1] and a[i + 2])
+}
+```
+
+Rewritten, it compiles, and all three reads are plain loads:
+
+```c
+__bounds_proven int sum3(const int *__counted_by(n) a, size_t n, size_t i) {
+  if (n < 3 || i > n - 3)
+    return 0;
+  return a[i] + a[i + 1] + a[i + 2];
+}
+```
+
+The check can stop the program instead of returning: `exit`, `abort`, `__builtin_trap()` and `assert` all
+work. An `assert` is compiled out under `NDEBUG`, and then the read is refused again. A loop needs the check once, before
+it, not on every pass:
+
+```c
+if (last > size)
+  return 0;
+for (size_t p = pos; p < last; p++)
+  sum += start[p];   // proven: p < last <= size
+```
+
 **Compile time**
 
 | | Build (`-O2`) | Check only |

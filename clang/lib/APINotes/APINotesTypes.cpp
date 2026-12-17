@@ -120,6 +120,8 @@ LLVM_DUMP_METHOD void FunctionInfo::dump(llvm::raw_ostream &OS) const {
   OS << (NullabilityAudited ? "[NullabilityAudited] " : "")
      << (UnsafeBufferUsage ? "[UnsafeBufferUsage] " : "")
      << "RawRetainCountConvention: " << RawRetainCountConvention << ' ';
+  if (SafeCXXCallable)
+    OS << "SafeCXXCallable: " << *SafeCXXCallable << ' ';
   if (!ResultType.empty())
     OS << "Result Type: " << ResultType << ' ';
   if (!SwiftReturnOwnership.empty())

@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace clang {
+class Decl;
 class Expr;
 class FunctionDecl;
 class ParmVarDecl;
@@ -70,6 +71,12 @@ const Expr *peel(const Expr *E);
 /// around it (promotions, checks, terminator conversions, the opaque values a
 /// counted call evaluates once).
 const Expr *peelBounds(const Expr *E);
+
+/// A function whose bounds are proven at compile time (safec.h marks it
+/// with 'annotate("safec_bounds_proven")'):
+/// every access in its body is proven in bounds or is an error, and CodeGen
+/// emits no run-time bounds check for a proven one (SemaSafeCBounds.cpp).
+bool boundsProven(const Decl *D);
 
 /// The local a place is reached from ('l' in 'l->head->next'), or null.
 const VarDecl *rootVar(const Expr *E);

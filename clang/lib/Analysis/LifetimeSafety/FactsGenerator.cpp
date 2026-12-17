@@ -4234,6 +4234,33 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
             AnyDepthCall && !WholeObject));
         KillSrc = false;
       }
+    } else if (const ParmVarDecl *PVD =
+                   SafeCXX && ShouldTrackArg && Args[I]->isGLValue() &&
+                           isSafeCXXLibraryDefaultTie(FD)
+                       ? getParamForArg(*FD, I)
+                       : nullptr;
+               PVD && PVD->getType()->isRValueReferenceType() &&
+               !PVD->getType().getNonReferenceType().isConstQualified()) {
+      // Safe C++: a temporary handed to the library by rvalue reference
+      // (wrap_all(make_task(x)), result(U &&) with an int) is moved in, as if
+      // by value: the result takes what the object borrows, not a borrow of
+      // the temporary. A named object (std::move(t), static_cast<T &&>(t))
+      // may instead be kept by reference, so the result borrows it too.
+      const Expr *A = Args[I]->IgnoreParens();
+      while (const auto *ICE = dyn_cast<ImplicitCastExpr>(A))
+        A = ICE->getSubExpr()->IgnoreParens();
+      if (OriginList *Held = ArgList->peelOuterOrigin()) {
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), Held->getOuterOriginID(), KillSrc,
+            /*Interior=*/false, nullptr, /*AnyDepth=*/true));
+        KillSrc = false;
+      }
+      if (!isa<MaterializeTemporaryExpr>(A)) {
+        CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+            CallList->getOuterOriginID(), ArgList->getOuterOriginID(),
+            KillSrc, InteriorFrom(Args[I]), nullptr, AnyDepthCall));
+        KillSrc = false;
+      }
     } else if (shouldTrackPointerImplicitObjectArg(I) && SafeCXX &&
                returnsRefToOwnClass(cast<CXXMethodDecl>(FD)) &&
                Args[0]->isGLValue() &&

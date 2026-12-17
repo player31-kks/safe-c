@@ -1218,6 +1218,9 @@ void emitFunctionInfo(raw_ostream &OS, const FunctionInfo &FI) {
   emitCommonEntityInfo(OS, FI);
 
   uint8_t flags = 0;
+  if (FI.SafeCXXCallable)
+    flags |= *FI.SafeCXXCallable ? 2 : 1;
+  flags <<= 1;
   /* TO_UPSTREAM(BoundsSafety) ON */
   if (FI.ReturnBoundsSafety)
     flags |= 0x01;

@@ -15,6 +15,7 @@
 #include "clang/Sema/AnalysisBasedWarnings.h"
 #include "SafeCState.h"
 #include "SemaLifetimeSafety.h"
+#include "SemaSafeCBounds.h"
 #include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
@@ -27,6 +28,7 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/StmtObjC.h"
 #include "clang/AST/StmtVisitor.h"
@@ -4398,7 +4400,24 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     }
   }
 
+  // Safe C static bounds, only in a function whose bounds are proven: every
+  // bounds check there is proven here or is an error. It needs every
+  // expression in the CFG, which the analyses above asked for under -fsafe-c
+  // (thread safety).
+  if (S.getLangOpts().SafeC && safec::boundsProven(D)) {
+    if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
+        P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
+      checkSafeCStaticBounds(S, D, AC);
+    } else {
+      AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
+      BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
+      BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
+      checkSafeCStaticBounds(S, D, BoundsAC);
+    }
+  }
+
   // Safe C++ checks borrows on a CFG of its own with the edges into catch
+
   // handlers, so a change in a try block reaches a use in its handler. The
   // other warnings keep the usual CFG (with these edges -Wreturn-type sees
   // paths that do not exist).
