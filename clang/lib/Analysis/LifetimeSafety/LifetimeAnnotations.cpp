@@ -244,6 +244,12 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
     return true;
   if (getImplicitObjectParamLifetimeBoundAttr(FD))
     return true;
+  // A library method returning a class that may hold borrows, with no stated
+  // lifetimes: its result borrows the object too (fail closed).
+  if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(FD);
+      MD && MD->isImplicitObjectMemberFunction() &&
+      !isa<CXXConstructorDecl>(MD) && isSafeCXXLibraryDefaultTie(MD))
+    return true;
   // A [[clang::lifetimes]] contract names the object as `this`.
   if (auto Contract = getLifetimeContract(FD))
     return llvm::any_of(*Contract, [](const LifetimeBinding &B) {
@@ -776,6 +782,173 @@ bool isSafeCXXSystemOwnerClass(const CXXRecordDecl *RD) {
              RD->getLocation());
 }
 
+static bool isInSafeCXXSystemHeader(const Decl *D) {
+  return D->getASTContext().getSourceManager().isInSystemHeader(
+      D->getLocation());
+}
+
+bool isSafeCXXLibraryClass(const CXXRecordDecl *RD) {
+  if (!RD || !RD->getASTContext().getLangOpts().SafeCXX ||
+      !isInSafeCXXSystemHeader(RD))
+    return false;
+  auto Marked = [](const CXXRecordDecl *C) {
+    const auto *A = C->getAttr<SafeCXXKindAttr>();
+    return A && A->getKind() == SafeCXXKindAttr::Library;
+  };
+  if (Marked(RD))
+    return true;
+  // The note is on the class template; a specialization made from it (a
+  // partial one too) is the same class.
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD)) {
+    if (Marked(CTSD->getSpecializedTemplate()->getTemplatedDecl()))
+      return true;
+    if (auto *P = llvm::dyn_cast_if_present<
+            ClassTemplatePartialSpecializationDecl *>(
+            CTSD->getSpecializedTemplateOrPartial()))
+      return Marked(P) ||
+             Marked(P->getSpecializedTemplate()->getTemplatedDecl());
+  }
+  return false;
+}
+
+std::optional<bool> getSafeCXXLibraryCallable(const FunctionDecl *FD) {
+  if (!FD || !FD->getASTContext().getLangOpts().SafeCXX)
+    return std::nullopt;
+  for (const FunctionDecl *D :
+       {FD, static_cast<const FunctionDecl *>(FD->getCanonicalDecl()),
+        static_cast<const FunctionDecl *>(
+            FD->getTemplateInstantiationPattern())})
+    if (const auto *A = D ? D->getAttr<SafeCXXCallableAttr>() : nullptr)
+      return A->getCallable() == SafeCXXCallableAttr::Yes;
+  return std::nullopt;
+}
+
+// A class of a library outside std: the checker does not see what it holds,
+// so a value of it may carry borrows (a task whose frame borrows a local).
+static bool isSafeCXXOpaqueLibraryClass(QualType T) {
+  const auto *RD = T->getAsCXXRecordDecl();
+  return RD && !RD->isLambda() && !isInStlNamespace(RD) &&
+         isInSafeCXXSystemHeader(RD);
+}
+
+// A std template result that names a library class or a borrow-holding type
+// among its template arguments (unique_ptr<task>, optional<awaitable>,
+// pair<int, task>): it may hold what that class holds.
+static bool stdResultMayHoldLibraryBorrow(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  T = T.getNonReferenceType();
+  while (T->isPointerType() || T->isArrayType())
+    T = T->isPointerType() ? T->getPointeeType()
+                           : QualType(T->getPointeeOrArrayElementType(), 0);
+  if (isSafeCXXOpaqueLibraryClass(T) || containsSafeCXXBorrow(T))
+    return true;
+  const auto *CTSD =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl());
+  if (!CTSD || !isInStlNamespace(CTSD))
+    return false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() == TemplateArgument::Type &&
+        stdResultMayHoldLibraryBorrow(A.getAsType(), Depth + 1))
+      return true;
+    if (A.getKind() == TemplateArgument::Pack)
+      for (const TemplateArgument &P : A.pack_elements())
+        if (P.getKind() == TemplateArgument::Type &&
+            stdResultMayHoldLibraryBorrow(P.getAsType(), Depth + 1))
+          return true;
+  }
+  return false;
+}
+
+static bool isSafeCXXLibraryArgThatMayBorrow(QualType T) {
+  return canCarryAnyBorrow(T) || isSafeCXXOpaqueLibraryClass(T);
+}
+
+bool safeCXXLibraryCtorMayKeepBorrow(const CXXRecordDecl *RD) {
+  if (!RD || !RD->getASTContext().getLangOpts().SafeCXX ||
+      !isSafeCXXOpaqueLibraryClass(
+          RD->getASTContext().getCanonicalTagType(RD)) ||
+      !RD->hasDefinition())
+    return false;
+  RD = RD->getDefinition();
+  for (const Decl *D : RD->decls()) {
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D)) {
+      if (isSafeCXXLibraryDefaultTie(Ctor))
+        return true;
+    } else if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D)) {
+      // A constructor template: any parameter that may be a reference.
+      if (const auto *Ctor =
+              dyn_cast<CXXConstructorDecl>(FTD->getTemplatedDecl()))
+        if (llvm::any_of(Ctor->parameters(), [](const ParmVarDecl *P) {
+              QualType T = P->getType();
+              return T->isDependentType() ||
+                     isSafeCXXLibraryArgThatMayBorrow(T);
+            }))
+          return true;
+    }
+  }
+  return false;
+}
+
+// safe-cxx-std (namespace safe at global scope): written for the checker,
+// with its lifetimes stated, like std's summaries.
+static bool isInSafeCXXStd(const Decl *D) {
+  const NamespaceDecl *Outer = nullptr;
+  for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent())
+    if (const auto *NS = dyn_cast<NamespaceDecl>(DC))
+      Outer = NS;
+  return Outer && Outer->getIdentifier() && Outer->getName() == "safe";
+}
+
+bool isSafeCXXLibraryDefaultTie(const FunctionDecl *FD) {
+  if (!FD || !FD->getASTContext().getLangOpts().SafeCXX ||
+      !isInSafeCXXSystemHeader(FD) || isInStlNamespace(FD) ||
+      isInSafeCXXStd(FD) || isSafeCXXCoroutine(FD))
+    return false;
+  const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+  // A copy or move hands over what the source holds; the analysis flows
+  // that itself (see FactsGenerator::VisitCXXConstructExpr).
+  if (Ctor && Ctor->isCopyOrMoveConstructor())
+    return false;
+  QualType R = Ctor ? FD->getASTContext().getCanonicalTagType(Ctor->getParent())
+                    : FD->getReturnType();
+  // A reference, pointer or view result already borrows under elision
+  // (safeCXXElidedLifetimeBound). A view class's constructor has its own rule.
+  if (R->isReferenceType() || R->isPointerType() || isGslPointerType(R) ||
+      !R->isRecordType() ||
+      !(containsSafeCXXBorrow(R) || isSafeCXXOpaqueLibraryClass(R) ||
+        stdResultMayHoldLibraryBorrow(R)))
+    return false;
+  // A promise's get_return_object builds the result from the frame, which
+  // the coroutine's own rule ties to its arguments (isSafeCXXCoroutine).
+  if (const auto *RD = R->getAsCXXRecordDecl(); RD && !Ctor) {
+    if (const CXXRecordDecl *Def = RD->getDefinition()) {
+      ASTContext &Ctx = FD->getASTContext();
+      for (const NamedDecl *ND :
+           Def->lookup(&Ctx.Idents.get("promise_type")))
+        if (const auto *TD = dyn_cast<TypeDecl>(ND);
+            TD && isa<CXXMethodDecl>(FD) &&
+            Ctx.hasSameType(Ctx.getTypeDeclType(TD),
+                            Ctx.getCanonicalTagType(
+                                cast<CXXMethodDecl>(FD)->getParent())))
+          return false;
+    }
+  }
+  // Explicit lifetimes (notes Lifetimebound, [[clang::lifetimebound]],
+  // [[clang::lifetimes]]) say exactly what the result borrows.
+  FD = getDeclWithMergedLifetimeBoundAttrs(FD);
+  if (getLifetimeContract(FD) || getImplicitObjectParamLifetimeBoundAttr(FD) ||
+      llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+        return P->hasAttr<LifetimeBoundAttr>();
+      }))
+    return false;
+  return llvm::any_of(FD->parameters(), [](const ParmVarDecl *P) {
+           return isSafeCXXLibraryArgThatMayBorrow(P->getType());
+         }) ||
+         (isa<CXXMethodDecl>(FD) && !Ctor &&
+          cast<CXXMethodDecl>(FD)->isImplicitObjectMemberFunction());
+}
+
 bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
   // Before any contract: a coroutine frame keeps every parameter, whatever a
   // narrower contract says.
@@ -802,6 +975,10 @@ bool paramIsLifetimeBound(const ParmVarDecl &PVD) {
         FD && safeCXXElidedLifetimeBound(FD) && !elidedFromThisOnly(FD) &&
         elidedSourceMatches(FD, PVD.getType()))
       return true;
+  if (const auto *FD = dyn_cast<FunctionDecl>(PVD.getDeclContext());
+      FD && isSafeCXXLibraryDefaultTie(FD) &&
+      isSafeCXXLibraryArgThatMayBorrow(PVD.getType()))
+    return true;
   return isa<CXXConstructorDecl>(PVD.getDeclContext()) &&
          llvm::any_of(PVD.specific_attrs<LifetimeCaptureByAttr>(),
                       [](const LifetimeCaptureByAttr *A) {
@@ -2268,7 +2445,10 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
           containsSafeCXXBorrow(B.getType(), Depth + 1, Seen))
         return true;
   }
-  if (N.empty() && !isSafeCXXOwnerClass(RD) && RD->hasDefinition()) {
+  // A plain library class (SafeCXXKind: library) holds no borrows through
+  // its fields: they are the library's business, as for an owner.
+  if (N.empty() && !isSafeCXXOwnerClass(RD) && !isSafeCXXLibraryClass(RD) &&
+      RD->hasDefinition()) {
     for (const FieldDecl *F : RD->fields())
       if (containsSafeCXXBorrow(F->getType(), Depth + 1, Seen))
         return true;

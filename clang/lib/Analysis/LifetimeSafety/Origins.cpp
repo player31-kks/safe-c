@@ -98,6 +98,10 @@ private:
       return;
     }
 
+    if (isSafeCXXLibraryDefaultTie(FD)) {
+      CollectedTypes.push_back(RetType);
+      return;
+    }
     for (const auto *Param : FD->parameters()) {
       if (Param->hasAttr<LifetimeBoundAttr>()) {
         CollectedTypes.push_back(RetType);

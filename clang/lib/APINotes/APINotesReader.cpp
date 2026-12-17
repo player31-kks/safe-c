@@ -432,6 +432,9 @@ void ReadFunctionInfo(const uint8_t *&Data, FunctionInfo &Info) {
   }
   /* TO_UPSTREAM(BoundsSafety) OFF */
   Payload >>= 1;
+  if (auto Callable = Payload & 0x3)
+    Info.SafeCXXCallable = Callable == 2;
+  Payload >>= 2;
   assert(Payload == 0 && "Bad API notes");
 
   Info.NumAdjustedNullable =

@@ -3487,6 +3487,29 @@ def SafeCXXEffect : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
+// Safe C++: a plain library class (a mutex, an executor): checked code may
+// call its methods; it is neither an owner nor a view, and its fields hold no
+// borrows. Written in a library's header, or as API notes SafeCXXKind:
+// library (owner and view there are [[gsl::Owner]] and [[gsl::Pointer]]).
+def SafeCXXKind : InheritableAttr {
+  let Spellings = [Clang<"safe_cxx_kind">];
+  let Subjects = SubjectList<[Record]>;
+  let Args = [EnumArgument<"Kind", "LibraryKind", /*is_string=*/false,
+                           ["library"], ["Library"]>];
+  let Documentation = [Undocumented];
+}
+
+// Safe C++: whether checked code may call a library function: yes vouches
+// for one its parameters do not, no refuses it in checked code while the
+// library's own templates still call it. API notes: SafeCXXCallable.
+def SafeCXXCallable : InheritableAttr {
+  let Spellings = [Clang<"safe_cxx_callable">];
+  let Subjects = SubjectList<[Function]>;
+  let Args = [EnumArgument<"Callable", "CallableKind", /*is_string=*/false,
+                           ["yes", "no"], ["Yes", "No"]>];
+  let Documentation = [Undocumented];
+}
+
 def SwiftAttr : DeclOrTypeAttr {
   let Spellings = [GNU<"swift_attr">];
   let Args = [StringArgument<"Attribute">];
