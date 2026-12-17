@@ -85,6 +85,17 @@ bool safeCXXLibraryCtorMayKeepBorrow(const CXXRecordDecl *RD);
 const LifetimeCaptureByAttr *
 getCaptureByAttrFromFunctionType(const FunctionDecl *FD);
 
+/// Safe C++: whether parameter \p Q of \p FD is written
+/// [[clang::lifetime_capture_by(target)]] for parameter \p Target.
+bool capturesInto(const FunctionDecl *FD, const ParmVarDecl *Q,
+                  const ParmVarDecl *Target);
+
+/// Safe C++: whether another parameter of \p FD names \p Target in a written
+/// [[clang::lifetime_capture_by]]. Such a target is the Rust `'s: 'out`
+/// pattern: it may hold borrows of the parameters that name it and nothing
+/// else, and the body is held to that.
+bool isCaptureByTarget(const FunctionDecl *FD, const ParmVarDecl *Target);
+
 using LifetimeBoundParamInfo =
     llvm::PointerUnion<const ParmVarDecl *, const CXXMethodDecl *>;
 

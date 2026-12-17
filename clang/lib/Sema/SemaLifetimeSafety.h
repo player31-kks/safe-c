@@ -313,7 +313,12 @@ public:
         {"filling a container of views that can write elements owning memory "
          "other than one view at a time",
          "one view could land in several elements; add each with push_back, "
-         "insert, emplace_back or v[i] = view"}};
+         "insert, emplace_back or v[i] = view"},
+        {"storing in a [[clang::lifetime_capture_by]] target a borrow of "
+         "something other than a parameter that names it",
+         "callers take the target to borrow only the arguments marked "
+         "[[clang::lifetime_capture_by(target)]]; mark this parameter, or "
+         "store a copy"}};
     S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
   }
 

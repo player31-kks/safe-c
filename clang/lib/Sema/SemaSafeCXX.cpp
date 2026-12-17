@@ -4399,6 +4399,12 @@ public:
                isTrustedOwnerField(F->getType());
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
     const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    // A [[clang::lifetime_capture_by]] target names the caller's variable
+    // (callers must pass one), and what goes in reaches its escape check.
+    if (const auto *P = dyn_cast_if_present<ParmVarDecl>(VD))
+      if (const auto *PFD = dyn_cast<FunctionDecl>(P->getDeclContext());
+          PFD && lifetimes::isCaptureByTarget(PFD, P))
+        return true;
     return VD && !VD->getType()->isReferenceType();
   }
 
@@ -9023,13 +9029,33 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
           "a conversion operator to a reference, pointer or view",
           "the borrow checker does not see implicit conversions; write a named "
           "method");
+    // A target of [[clang::lifetime_capture_by]] is Rust's `'s: 'out`: the
+    // body may store into it only borrows of the parameters that name it
+    // (the lifetime checker holds it to that), and callers take it to
+    // borrow those arguments.
     for (const ParmVarDecl *P : FD->parameters())
       if (isMutableBorrowRef(P->getType()) &&
-          !isUnchangedForwardingRef(S, FD, P))
+          !isUnchangedForwardingRef(S, FD, P) &&
+          !lifetimes::isCaptureByTarget(FD, P))
         ban(S, P->getLocation(),
             "a parameter that is a non-const reference to a reference, "
             "pointer, view or iterator",
-            "return the new view or iterator instead");
+            ("return the new view or iterator instead, or mark the "
+             "parameters it stores with [[clang::lifetime_capture_by(" +
+             (P->getName().empty() ? StringRef("out") : P->getName()) + ")]]")
+                .str());
+    // Capturing into a copy the caller never sees says nothing.
+    for (const ParmVarDecl *P : FD->parameters())
+      if (lifetimes::isCaptureByTarget(FD, P)) {
+        QualType PT = P->getType();
+        if (!PT->isReferenceType() && !PT->isPointerType() &&
+            !lifetimes::isPointerLikeType(PT))
+          ban(S, P->getLocation(),
+              "a [[clang::lifetime_capture_by]] target that is a parameter "
+              "taken by value",
+              "the caller never sees what is stored in its own copy; take "
+              "it by non-const reference");
+      }
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType PT = P->getType(), PObj = PT.getNonReferenceType();
       // A lambda or std::function parameter is held to the capture rules.

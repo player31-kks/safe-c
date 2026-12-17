@@ -30,6 +30,8 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <optional>
+#include <set>
+#include <tuple>
 
 namespace clang::lifetimes::internal {
 
@@ -163,6 +165,9 @@ private:
   // Where the storage of a view passed by reference escapes, when the caller
   // keeps only what the view points into.
   SourceLocation ViewParamStorageEscape;
+  /// Parameters (or targets) already reported as storing what a
+  /// [[clang::lifetime_capture_by]] target may not hold.
+  llvm::SmallVector<SourceLocation, 2> CaptureTargetStores;
   SourceLocation ViewSelfField;
   // Where a body stores or returns a borrow its [[clang::lifetimes]]
   // contract does not bind there.
@@ -353,12 +358,34 @@ public:
           FieldOriginEscapesMap.try_emplace(Field, ReturnEsc->getReturnExpr());
       }
     };
+    // Safe C++: a [[clang::lifetime_capture_by]] target is Rust's
+    // `'s: 'out`. Callers take it to borrow only the arguments that name it
+    // (handleSafeCXXOutParamFlow), so it may hold only borrows of those, of
+    // itself, or of statics. A local's borrow is refused as for any escape.
+    const auto *Fn = dyn_cast<FunctionDecl>(FD);
+    const ParmVarDecl *Target = nullptr;
+    if (const auto *PE = dyn_cast<ParamEscapeFact>(OEF);
+        PE && Fn && AST.getLangOpts().SafeCXX &&
+        isCaptureByTarget(Fn, PE->getParam()))
+      Target = PE->getParam();
     auto MovedAtEscape = MovedLoans.getMovedLoans(OEF);
     for (LoanID LID : EscapedLoans) {
       const Loan *L = FactMgr.getLoanMgr().getLoan(LID);
       const PlaceholderBase *PB = L->getAccessPath().getAsPlaceholderBase();
       if (!PB)
         continue;
+      if (Target) {
+        const ParmVarDecl *From = PB->getParmVarDecl();
+        if (!From || (From != Target && !capturesInto(Fn, From, Target))) {
+          SourceLocation Loc =
+              From ? From->getLocation() : Target->getLocation();
+          if (SemaHelper && !llvm::is_contained(CaptureTargetStores, Loc)) {
+            CaptureTargetStores.push_back(Loc);
+            SemaHelper->reportSafeCXXAt(Loc, 12);
+          }
+        }
+        continue;
+      }
       if (const auto *PVD = PB->getParmVarDecl())
         CheckParam(PVD, /*IsMoved=*/MovedAtEscape.lookup(LID),
                    /*Targets=*/FactMgr.getLoanMgr().isParamTargetsLoan(LID));
@@ -839,6 +866,24 @@ public:
     return false;
   }
 
+  /// Safe C++: whether origin \p OID is a [[clang::lifetime_capture_by]]
+  /// target parameter's own, holding \p L, the loan of the object it names.
+  /// The parameter names the caller's container for the whole body (as a
+  /// variable does), so growing that container does not end it. A local
+  /// reference bound to it holds the same loan in its own origin and still
+  /// ends.
+  bool isCaptureTargetName(OriginID OID, const Loan *L) const {
+    const auto *Fn = dyn_cast<FunctionDecl>(FD);
+    const PlaceholderBase *PB = L->getAccessPath().getAsPlaceholderBase();
+    const ParmVarDecl *P = PB ? PB->getParmVarDecl() : nullptr;
+    if (!Fn || !P || !AST.getLangOpts().SafeCXX ||
+        !L->getAccessPath().getElements().empty() ||
+        !P->getType()->isReferenceType() || !isCaptureByTarget(Fn, P))
+      return false;
+    OriginList *Own = FactMgr.getOriginMgr().getOrCreateList(P);
+    return Own && Own->getOuterOriginID() == OID;
+  }
+
   void checkInvalidation(const InvalidateOriginFact *IOF) {
     OriginID InvalidatedOrigin = IOF->getInvalidatedOrigin();
     /// Get loans directly pointing to the invalidated container
@@ -910,7 +955,8 @@ public:
           continue;
         LoanSet HeldLoans = LoanPropagation.getLoans(OID, IOF);
         for (LoanID LiveLoanID : HeldLoans)
-          if (IsInvalidated(FactMgr.getLoanMgr().getLoan(LiveLoanID))) {
+          if (const Loan *L = FactMgr.getLoanMgr().getLoan(LiveLoanID);
+              !isCaptureTargetName(OID, L) && IsInvalidated(L)) {
             bool CurDomination = causingFactDominatesExpiry(LiveInfo.Kind);
             bool LastDomination =
                 FinalWarningsMap.lookup(LiveLoanID).CausingFactDominatesExpiry;
@@ -929,6 +975,8 @@ public:
     llvm::TimeTraceScope TimeTrace("IssuePendingWarnings");
     if (!SemaHelper)
       return;
+    std::set<std::tuple<const void *, void *, const Expr *, unsigned>>
+        Reported;
     // Query MovedLoans at the causing fact rather than at an individual
     // ExpireFact, so converging paths (e.g. separate returns) automatically
     // reuse MovedLoansAnalysis's may-move join.
@@ -947,6 +995,17 @@ public:
       llvm::PointerUnion<const UseFact *, const OriginEscapesFact *>
           CausingFact = Warning.CausingFact;
       SourceLocation ExpiryLoc = Warning.ExpiryLoc;
+      // Loans taken at one expression at several depths (a.* and a.*.**,
+      // as a flow into an argument at any depth makes) would each report
+      // the same error.
+      if (const void *Of = IssueExpr ? static_cast<const void *>(IssueExpr)
+                                     : InvalidatedPVD;
+          Of && !Reported
+                      .insert({Of, CausingFact.getOpaqueValue(),
+                               Warning.InvalidatedByExpr,
+                               ExpiryLoc.getRawEncoding()})
+                      .second)
+        continue;
 
       if (const auto *UF = dyn_cast<const UseFact *>(CausingFact)) {
         llvm::SmallVector<const Expr *> ExprChain =

@@ -3171,6 +3171,15 @@ void FactsGenerator::handleSafeCXXOutParamFlow(const FunctionDecl *FD,
   // With the attributes, argument J goes only where its own names (an
   // argument index, or `this` for the object).
   auto MayFlow = [&](unsigned J, unsigned I) {
+    // A checked body may store into a parameter that another one names in
+    // [[clang::lifetime_capture_by]] only what names it (the checker holds
+    // it to that: Rust's `'s: 'out`), so only those arguments flow there.
+    if (!Narrow && Checked && !isa<CXXConstructorDecl>(Def))
+      if (const ParmVarDecl *To = getParamForArg(*Def, I);
+          To && isCaptureByTarget(Def, To)) {
+        const ParmVarDecl *From = getParamForArg(*Def, J);
+        return From && capturesInto(Def, From, To);
+      }
     if (!Narrow)
       return true;
     const LifetimeCaptureByAttr *A = CaptureByOf(J);
