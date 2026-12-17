@@ -2529,6 +2529,15 @@ private:
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
         UO && UO->getOpcode() == UO_LNot)
       return assume(UO->getSubExpr(), !Truth);
+    // __builtin_expect returns its first argument; assert() on Darwin wraps
+    // its condition in it, so without this an assert teaches nothing.
+    if (const auto *CE = dyn_cast<CallExpr>(E)) {
+      unsigned ID = CE->getBuiltinCallee();
+      if ((ID == Builtin::BI__builtin_expect ||
+           ID == Builtin::BI__builtin_expect_with_probability) &&
+          CE->getNumArgs() >= 1)
+        return assume(CE->getArg(0), Truth);
+    }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       BinaryOperatorKind Op = BO->getOpcode();
       if (Op == BO_LAnd || Op == BO_LOr) {
