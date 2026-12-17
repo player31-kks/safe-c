@@ -5382,6 +5382,16 @@ public:
   void deduceBoundsSafetyPointerTypes(ValueDecl *decl);
   void deduceBoundsSafetyFunctionTypes(FunctionDecl *decl);
 
+  /// Safe C gives an unannotated system-header global, field or return value
+  /// __single for the program's use (see safeCSystemAbi). The header's own
+  /// code was written without bounds, so it sees the type it declared, as
+  /// under plain -fbounds-safety. Maps each such declaration to that type.
+  llvm::DenseMap<const ValueDecl *, QualType> SafeCSystemDeclaredTypes;
+  /// The type an expression naming \p D at \p UseLoc gets: \p Ty, or the
+  /// declared type when the use is inside the system header code itself.
+  QualType safeCTypeForUse(const ValueDecl *D, QualType Ty,
+                           SourceLocation UseLoc);
+
   QualType deduceCastPointerAttributes(QualType OrigTy, QualType OpTy);
   /* TO_UPSTREAM(BoundsSafety) OFF*/
 

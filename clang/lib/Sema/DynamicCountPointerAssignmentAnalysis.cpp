@@ -1077,7 +1077,7 @@ class DeclRefFinder : public ConstEvaluatedExprVisitor<DeclRefFinder> {
 public:
   typedef ConstEvaluatedExprVisitor<DeclRefFinder> Inherited;
   const Decl *DeclToFind;
-  const Expr *Result;
+  const Expr *Result = nullptr;
 
   DeclRefFinder(ASTContext &Ctx, const Expr *Haystack, const Decl *Needle)
       : Inherited(Ctx), DeclToFind(Needle) {
@@ -1283,6 +1283,19 @@ public:
     AssignExprList.back().AddReferencedDecl(VD, Level);
   }
   bool isDeclInitBasedGroup() const { return AssignExprList.empty(); }
+  /// Whether \p VD names the object an assignment in this group writes
+  /// through, as 'p' in 'p->ptr = ...'.
+  bool assignsThrough(ASTContext &Ctx, const ValueDecl *VD) const {
+    for (const AssignExprInfo &Info : AssignExprList) {
+      const auto *BO = dyn_cast_or_null<BinaryOperator>(Info.getExpr());
+      const auto *ME =
+          BO ? dyn_cast<MemberExpr>(BO->getLHS()->IgnoreParenImpCasts())
+             : nullptr;
+      if (ME && DeclRefFinder(Ctx, ME->getBase(), VD).getExpr())
+        return true;
+    }
+    return false;
+  }
   void updateLastAssign(Expr *E, ValueDecl *VD, bool SelfAssign, bool CountVar,
                         bool CountForFam, bool FlexBase) {
     AssignExprList.emplace_back(E, VD, SelfAssign, CountVar, CountForFam,
@@ -2080,6 +2093,18 @@ class CheckCountAttributedDeclAssignments
       CurrentDepGroup->Finalize(SemaRef, getParentMap());
       CurrentDepGroup.reset();
     }
+  }
+
+  /// Groups match by the spelling of the base ("p->"), so 'p = q;' or 'p++;'
+  /// between 'p->ptr = ...' and the next 'p->ptr = ...' must end the group:
+  /// the second pair writes another object and is checked on its own. A
+  /// tracked base (a flexible array member's) is grouped by MatchDepGroup.
+  void finalizeIfBaseAssigned(const Expr *LHS) {
+    if (!CurrentDepGroup || InAssignToDepRHS)
+      return;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(LHS->IgnoreParenImpCasts()))
+      if (CurrentDepGroup->assignsThrough(SemaRef.Context, DRE->getDecl()))
+        FinalizeDepGroup();
   }
 
   bool HasDepGroup() const { return CurrentDepGroup != nullptr; }
@@ -2996,6 +3021,8 @@ bool CheckCountAttributedDeclAssignments::TraverseUnaryOperator(
   AssignedDeclRefResult LHSResult;
   Expr *SubExpr = E->getSubExpr();
   analyzeAssignedDeclRef(SemaRef, SubExpr, LHSResult);
+  if (!LHSResult.IsTrackedVar)
+    finalizeIfBaseAssigned(SubExpr);
 
   checkImplicitlyReadOnlyBuf(SemaRef, E, LHSResult);
   checkImplicitlyReadOnlyDependentParamOfReturnType(SemaRef, E, LHSResult);
@@ -3144,6 +3171,9 @@ bool CheckCountAttributedDeclAssignments::TraverseBinaryOperator(BinaryOperator 
 
     checkImplicitlyReadOnlyBuf(SemaRef, E, LHSResult, IsSelfAssign);
     checkImplicitlyReadOnlyDependentParamOfReturnType(SemaRef, E, LHSResult);
+
+    if (!LHSResult.IsTrackedVar)
+      finalizeIfBaseAssigned(E->getLHS());
 
     if (LHSResult.IsTrackedVar)
       RegisterDeclAssignment(E, LHSResult, IsSelfAssign);

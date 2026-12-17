@@ -8097,10 +8097,24 @@ void Sema::deduceBoundsSafetyPointerTypes(ValueDecl *Decl) {
         ShouldAutoBound = false;
     }
   }
+  QualType OldTy = Decl->getType();
   Decl->setType(Context.getBoundsSafetyAutoPointerType(
-      Decl->getType(),
-      ShouldAutoBound ? CurPointerAbi : safeCSystemAbi(*this, Decl),
+      OldTy, ShouldAutoBound ? CurPointerAbi : safeCSystemAbi(*this, Decl),
       ShouldAutoBound));
+  if (getLangOpts().SafeC && !ShouldAutoBound && Decl->getType() != OldTy &&
+      SourceMgr.isInSystemHeader(Decl->getLocation()))
+    SafeCSystemDeclaredTypes[Decl] = OldTy;
+}
+
+QualType Sema::safeCTypeForUse(const ValueDecl *D, QualType Ty,
+                               SourceLocation UseLoc) {
+  if (SafeCSystemDeclaredTypes.empty() || Ty != D->getType())
+    return Ty;
+  auto It = SafeCSystemDeclaredTypes.find(D);
+  if (It == SafeCSystemDeclaredTypes.end() ||
+      !SourceMgr.isInSystemHeader(UseLoc))
+    return Ty;
+  return It->second;
 }
 
 static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
@@ -8134,6 +8148,9 @@ static QualType deduceBoundsSafetyFuncType(Sema &S, const FunctionDecl *Decl,
 
 void Sema::deduceBoundsSafetyFunctionTypes(FunctionDecl *Decl) {
   QualType NewTy = deduceBoundsSafetyFuncType(*this, Decl, Decl->getType());
+  if (getLangOpts().SafeC && NewTy != Decl->getType() &&
+      SourceMgr.isInSystemHeader(Decl->getLocation()))
+    SafeCSystemDeclaredTypes[Decl] = Decl->getType();
   Decl->setType(NewTy);
 }
 /* TO_UPSTREAM(BoundsSafety) OFF*/
