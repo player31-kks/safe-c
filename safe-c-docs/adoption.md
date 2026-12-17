@@ -100,10 +100,38 @@ too) as `user`. Otherwise it is refused, with a note saying which use broke the 
 read as running `on_value` with `c`, so a pointer into what `c` owns, taken before the call, is not used
 after it (the callback may have freed it).
 
+Reading the attribute: the first name is the callback parameter, then one entry per argument the callback
+takes, in order. A parameter name means that parameter is passed straight through; `__` means a value the
+library makes itself. Clang checks the names exist and the count matches the callback's parameters, and Safe
+C checks `user` is a `void *` that lands in a `void *` slot.
+
 `_Noescape` on the callback parameter says the library calls it only before returning. Without it, the
 library may keep the callback and call it later, when a local `c` may be gone: then `user` must be a
-global that is not `_Thread_local`. A function of your own declared this way passes `user` only to `cb`;
-the compiler checks its body. What stays trusted is that the library calls `cb` with that same `user`.
+global that is not `_Thread_local`.
+
+**How Safe C knows the library only hands `user` to the callback.** The attribute promises that the
+library does nothing with `user` except pass it to `cb`: it never reads it or writes it. Normally Safe C
+refuses to pass a struct holding pointers as a `void *`, because the callee could write any bytes into it
+and forge a pointer. With the attribute, it relies on the promise, and how much that promise is worth
+depends on where the library comes from:
+
+- **The library is compiled with Safe C:** the promise is checked. Its body may only pass `user` to `cb`:
+
+  ```c
+  int run(int (*_Noescape cb)(void *user, int x), void *user)
+      __attribute__((callback(cb, user, __)));
+
+  int run(int (*_Noescape cb)(void *user, int x), void *user) {
+    struct cfg *c = (struct cfg *)user;   // error: 'run' is declared to call 'cb' with 'user',
+    c->v = 7;                             //   so 'user' is only passed to 'cb' ...
+    return cb(user, 42);
+  }
+  ```
+
+  The link step keeps it honest: a Safe C file that declares `run` must be linked with a Safe C definition
+  that has the same attribute, so a plain C `run` that writes into `user` does not link.
+- **The library is plain C** (OpenSSL, sqlite, an unported inih): it is declared in a types file, and the
+  promise is trusted like every other declaration there. That file is the one place to audit.
 
 For a library whose types file does not declare the attribute, or a callback that cannot be `static`,
 use two one-line `__unsafe` functions, one for each direction, so the unchecked part is two lines you can
