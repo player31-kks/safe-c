@@ -129,6 +129,11 @@ public:
   // reference, where the caller keeps only what the view points into.
   virtual void reportSafeCXXCall(const Expr *Arg, unsigned Which) {}
   virtual void reportSafeCXXAt(SourceLocation Loc, unsigned Which) {}
+  // Kind 0, given both arguments (Arg overlaps Other), so the message can
+  // suggest a rewrite for the shape the two have.
+  virtual void reportSafeCXXOverlap(const Expr *Arg, const Expr *Other) {
+    reportSafeCXXCall(Arg, 0);
+  }
 
   virtual void reportInvalidatedField(const Expr *IssueExpr,
                                       const FieldDecl *Field,

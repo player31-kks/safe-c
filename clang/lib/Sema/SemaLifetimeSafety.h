@@ -189,6 +189,90 @@ public:
     reportSafeCXXAt(Arg->getExprLoc(), Which);
   }
 
+  void reportSafeCXXOverlap(const Expr *Arg, const Expr *Other) override {
+    std::string Hint = elementOverlapHint(Arg, Other);
+    if (Hint.empty())
+      return reportSafeCXXCall(Arg, 0);
+    S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
+        << "an argument that overlaps a mutable reference argument" << Hint;
+  }
+
+  // The container variable or field E names, if E is c[i], c.at(i),
+  // c.front() or c.back() on a std container c.
+  static const ValueDecl *containerOfElement(const Expr *E, bool &IsBack) {
+    const Expr *Obj = nullptr;
+    const CXXMethodDecl *MD = nullptr;
+    if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E)) {
+      if (OC->getOperator() == OO_Subscript && OC->getNumArgs() == 2) {
+        Obj = OC->getArg(0);
+        MD = dyn_cast_or_null<CXXMethodDecl>(OC->getDirectCallee());
+      }
+    } else if (const auto *MC = dyn_cast<CXXMemberCallExpr>(E)) {
+      MD = MC->getMethodDecl();
+      if (MD && MD->getIdentifier() &&
+          llvm::is_contained({"at", "front", "back"}, MD->getName())) {
+        Obj = MC->getImplicitObjectArgument();
+        IsBack = MD->getName() == "back";
+      }
+    }
+    if (!Obj || !MD || !isInStd(MD))
+      return nullptr;
+    Obj = Obj->IgnoreParenImpCasts();
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(Obj))
+      return DRE->getDecl();
+    if (const auto *ME = dyn_cast<MemberExpr>(Obj);
+        ME && isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
+      return ME->getMemberDecl();
+    return nullptr;
+  }
+
+  // v[0] = v[1] and v[i] = std::move(v.back()) are refused because the two
+  // arguments borrow the same container. Name the rewrite that copies or
+  // moves the element out first.
+  std::string elementOverlapHint(const Expr *Arg, const Expr *Other) {
+    const Expr *Src = Arg->IgnoreUnlessSpelledInSource();
+    const auto *Move = dyn_cast<CallExpr>(Src);
+    bool Moved = Move && Move->isCallToStdMove() && Move->getNumArgs() == 1;
+    const Expr *Elem =
+        Moved ? Move->getArg(0)->IgnoreUnlessSpelledInSource() : Src;
+    bool IsBack = false, OtherBack = false;
+    const ValueDecl *C = containerOfElement(Elem, IsBack);
+    if (!C ||
+        C != containerOfElement(Other->IgnoreUnlessSpelledInSource(),
+                                OtherBack))
+      return {};
+    const SourceManager &SM = S.getSourceManager();
+    auto Text = [&](const Expr *E) {
+      if (E->getBeginLoc().isMacroID() || E->getEndLoc().isMacroID())
+        return StringRef();
+      return Lexer::getSourceText(
+          CharSourceRange::getTokenRange(E->getSourceRange()), SM,
+          S.getLangOpts());
+    };
+    StringRef ArgText = Text(Src), ElemText = Text(Elem);
+    PrintingPolicy PP = S.getASTContext().getPrintingPolicy();
+    PP.SuppressTagKeyword = true;
+    std::string Ty = Elem->getType()
+                         .getNonReferenceType()
+                         .getCanonicalType()
+                         .getUnqualifiedType()
+                         .getAsString(PP);
+    if (ArgText.empty() || ElemText.empty())
+      return Moved ? "move the element into a local variable first and use "
+                     "the local in its place"
+                   : "copy the element into a temporary first";
+    if (!Moved)
+      return ("copy the element into a temporary first: write '" + Ty + "(" +
+              ArgText + ")' instead")
+          .str();
+    StringRef Local = IsBack ? "last" : "elem";
+    return ("move the element into a local variable first: write '" + Ty +
+            " " + Local + " = " + ArgText +
+            ";' before this statement and use 'std::move(" + Local +
+            ")' in its place")
+        .str();
+  }
+
   void reportSafeCXXAt(SourceLocation Loc, unsigned Which) override {
     static const char *const What[][2] = {
         {"an argument that overlaps a mutable reference argument",

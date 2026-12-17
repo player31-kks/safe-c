@@ -454,6 +454,36 @@ static StringRef stdRecordName(QualType T) {
   return stdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+// m.insert(...), try_emplace, emplace and insert_or_assign return a
+// pair<iterator, bool>, a class holding a borrow, which is refused whether
+// it is kept whole, bound by parts or read through .first. The bool alone
+// owns nothing, so name the rewrite that keeps it and finds the element
+// again. Empty when E is not such a call.
+static std::string insertResultHint(Sema &S, const Expr *E) {
+  if (!E)
+    return {};
+  const auto *MC =
+      dyn_cast<CXXMemberCallExpr>(E->IgnoreUnlessSpelledInSource());
+  const CXXMethodDecl *MD = MC ? MC->getMethodDecl() : nullptr;
+  if (!MD || !MD->getIdentifier() || !lifetimes::isInStd(MD) ||
+      !llvm::is_contained({"insert", "try_emplace", "emplace",
+                           "insert_or_assign"},
+                          MD->getName()) ||
+      stdRecordName(MC->getType()) != "pair")
+    return {};
+  StringRef Call;
+  if (!MC->getBeginLoc().isMacroID() && !MC->getEndLoc().isMacroID())
+    Call = Lexer::getSourceText(
+        CharSourceRange::getTokenRange(MC->getSourceRange()),
+        S.getSourceManager(), S.getLangOpts());
+  if (Call.empty())
+    return "keep only the bool from .second and look the element up "
+           "afterwards with find";
+  return ("keep only the bool: write 'bool inserted = " + Call +
+          ".second;' instead, and look the element up afterwards with find")
+      .str();
+}
+
 static bool hasIntegerDurationRep(QualType T) {
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       T.getNonReferenceType()->getAsCXXRecordDecl());
@@ -3820,10 +3850,15 @@ public:
           "what it frees; use one std::optional or std::unique_ptr per object");
     QualType Obj = T.getNonReferenceType();
     if ((containsBorrow(T) && !isTrackedBorrow(T)) ||
-        (T->isReferenceType() && containsBorrow(Obj) && !isTrackedBorrow(Obj)))
+        (T->isReferenceType() && containsBorrow(Obj) &&
+         !isTrackedBorrow(Obj))) {
+      std::string Hint = insertResultHint(S, VD->getInit());
       ban(S, VD->getLocation(),
           "a variable whose type holds a borrow inside a class",
-          "keep the reference, view or iterator in a variable of its own");
+          Hint.empty()
+              ? "keep the reference, view or iterator in a variable of its own"
+              : Hint);
+    }
     return true;
   }
 
@@ -4334,10 +4369,13 @@ public:
           "a container of __unsafe objects whose destructors run code",
           "use one std::optional or std::unique_ptr per object");
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
-        !isTrackedBorrow(T))
+        !isTrackedBorrow(T)) {
+      std::string Hint = insertResultHint(S, E);
       ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
-          "the checker cannot follow the borrow inside it; pass the reference, "
-          "view or iterator itself");
+          Hint.empty() ? "the checker cannot follow the borrow inside it; pass "
+                         "the reference, view or iterator itself"
+                       : Hint);
+    }
   }
 
   const Expr *CurCall = nullptr;
