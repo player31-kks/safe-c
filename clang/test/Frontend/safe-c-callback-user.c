@@ -78,13 +78,21 @@ int on_value(void *user, const char *name) { // expected-note {{make 'on_value' 
   (void)name;
   return c->v;
 }
+int use(void) {
+  struct cfg c = {0, 0};
+  return parse("x", on_value, &c); // expected-error {{'struct cfg' holds pointers, and passing it as 'void *' lets 'parse' write any bytes into it}}
+}
 
 //--- escapes.c
 #include "api.h"
 static int on_value(void *user, const char *name) {
-  struct cfg *c = (struct cfg *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
+  struct other *o = (struct other *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
   (void)name;
-  return c->v;
+  return o->w;
+}
+int use(void) {
+  struct other o = {0};
+  return parse("x", on_value, &o);
 }
 handler keep(void) {
   return on_value; // expected-note {{the address of 'on_value' is used here other than as the callback of a call declared 'callback(...)', so it could be called with any pointer}}
@@ -106,20 +114,28 @@ int f(void) {
 #include "api.h"
 void sink(void *p);
 static int on_value(void *user, const char *name) {
-  struct cfg *c = (struct cfg *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
-  sink(user); // expected-note {{'on_value' uses its 'void *' parameter here for something other than turning it into 'struct cfg *'}}
+  struct other *o = (struct other *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
+  sink(user); // expected-note {{'on_value' uses its 'void *' parameter here for something other than turning it into 'struct other *'}}
   (void)name;
-  return c->v;
+  return o->w;
+}
+int use(void) {
+  struct other o = {0};
+  return parse("x", on_value, &o);
 }
 
 //--- two-types.c
 #include "api.h"
 static int on_value(void *user, const char *name) {
-  struct cfg *c = (struct cfg *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
-  struct other *o = (struct other *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}} \
-                                          // expected-note 2 {{'on_value' also turns it into 'struct other *' here}}
+  struct other *o = (struct other *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}}
+  const struct other *k = (const struct other *)user; // expected-error {{can treat memory as the wrong type}} expected-note {{keep the typed pointer}} \
+                                                      // expected-note 2 {{'on_value' also turns it into 'const struct other *' here}}
   (void)name;
-  return c->v + o->w;
+  return o->w + k->w;
+}
+int use(void) {
+  struct other o = {0};
+  return parse("x", on_value, &o);
 }
 
 //--- used-after.c

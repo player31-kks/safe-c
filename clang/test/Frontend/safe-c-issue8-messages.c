@@ -16,9 +16,10 @@ int *_Nullable alloc_item(struct state *s, int *__counted_by(n) arr, unsigned n)
 typedef int (*cb_t)(void *user);
 int run(cb_t cb, void *user) { return cb(user); }
 struct cfg { int v; };
-// my_cb is not 'static', so the callback form (safe-c-callback-user.c) does
-// not apply either, and a note says so.
-int my_cb(void *user) { // expected-note {{make 'my_cb' 'static'}}
+// The note no longer suggests __attribute__((callback)) as clang's did; run
+// is not declared with it, so the callback form (safe-c-callback-user.c) does
+// not apply.
+int my_cb(void *user) {
   struct cfg *c = (struct cfg *)user; // expected-error {{converting 'void *__single' to 'struct cfg *' can treat memory as the wrong type}} \
                                       // expected-note {{keep the typed pointer instead of 'void *', or convert in a small function marked '__unsafe' that does only the cast}}
   return c->v;

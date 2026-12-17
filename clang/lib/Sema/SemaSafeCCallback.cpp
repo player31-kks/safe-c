@@ -315,11 +315,16 @@ void clang::checkSafeCCallbacks(Sema &S) {
           Ctx, safec::CheckedCallbackUser, nullptr, 0));
       continue;
     }
+    // Why it is not a checked callback, said only of a function some call
+    // declared 'callback(...)' is given: any other is not meant as one.
+    bool Paired = llvm::any_of(W.Uses.lookup(F->getCanonicalDecl()),
+                               [](const Walk::Use &U) { return U.Position != ~0u; });
     for (const auto *C : Cand.Casts) {
       S.Diag(C->Loc, diag::warn_safe_c_void_pointer_cast)
           << C->From << C->To << C->Range;
       S.SafeCDiag(C->Loc, "void-cast-fix");
-      Why();
+      if (Paired)
+        Why();
     }
   }
 
