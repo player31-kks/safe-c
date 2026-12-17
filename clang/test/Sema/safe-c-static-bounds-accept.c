@@ -342,3 +342,26 @@ __bounds_proven char at_index(struct str2 s, const size_t *at) {
   return *at < s.len ? s.p[*at] : 0;
 }
 
+
+// A check that stops the program teaches the same as one that returns:
+// exit, abort, a trap, and assert in the form Darwin expands it to
+// (the condition inside __builtin_expect).
+void exit(int);
+void abort(void);
+_Noreturn void assert_rtn(void);
+__bounds_proven int guard_exit(const int *__counted_by(n) a, size_t n, size_t i) {
+  if (i >= n) exit(1);
+  return a[i];
+}
+__bounds_proven int guard_abort(const int *__counted_by(n) a, size_t n, size_t i) {
+  if (i >= n) abort();
+  return a[i];
+}
+__bounds_proven int guard_trap(const int *__counted_by(n) a, size_t n, size_t i) {
+  if (i >= n) __builtin_trap();
+  return a[i];
+}
+__bounds_proven int guard_assert(const int *__counted_by(n) a, size_t n, size_t i) {
+  (__builtin_expect(!(i < n), 0) ? assert_rtn() : (void)0);
+  return a[i];
+}

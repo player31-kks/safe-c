@@ -375,3 +375,12 @@ __bounds_proven char punned_store(struct wide_len *v, const char *__counted_by(1
   return buf[v->len]; // expected-error {{Safe C cannot prove 'v->len < 10' for 'buf[v->len]'}} expected-note {{}}
 }
 
+
+// __builtin_expect passes its first argument through and nothing more: an
+// assert whose condition is the wrong way round proves nothing.
+_Noreturn void assert_rtn(void);
+__bounds_proven int guard_assert_wrong(const int *__counted_by(n) a, size_t n, size_t i) {
+  (__builtin_expect(!(i >= n), 0) ? assert_rtn() : (void)0);
+  return a[i]; // expected-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
+                  expected-note {{check it first}}
+}

@@ -367,7 +367,26 @@ __bounds_proven int sum3(const int *__counted_by(n) a, size_t n, size_t i) {
 }
 ```
 
-Add `if (n < 3 || i > n - 3) return 0;` first, and all three reads are proven and compile to plain loads.
+Rewritten, it compiles, and all three reads are plain loads:
+
+```c
+__bounds_proven int sum3(const int *__counted_by(n) a, size_t n, size_t i) {
+  if (n < 3 || i > n - 3)
+    return 0;
+  return a[i] + a[i + 1] + a[i + 2];
+}
+```
+
+The check can stop the program instead of returning: `exit`, `abort`, `__builtin_trap()` and `assert` all
+work. An `assert` is compiled out under `NDEBUG`, and then the read is refused again. A loop needs the check once, before
+it, not on every pass:
+
+```c
+if (last > size)
+  return 0;
+for (size_t p = pos; p < last; p++)
+  sum += start[p];   // proven: p < last <= size
+```
 
 **Compile time**
 
