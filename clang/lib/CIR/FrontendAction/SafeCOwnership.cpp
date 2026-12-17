@@ -86,6 +86,9 @@ struct Node {
   int Field = -1;
   mlir::Type Record;
   bool Same = false; // Borrow: the very pointer Parent is now. Dropped likewise.
+  // Borrow: points into a block a pool allocator handed out, which a later
+  // allocation from the pool keeps. Kept by 'hang': the memory is the same.
+  bool Block = false;
   // Own: known to be null on this path, so it holds nothing. Dead: on another
   // path it was not freed, which a return reports.
   bool Null = false, Leaky = false;
@@ -173,7 +176,8 @@ struct Val {
               View, ViewAt } K; // a '_View' struct by value, and
               // behind a parameter that may change it
   Value Of; // Pointer, Address: the node; Local, OwnerOf: the variable
-  bool Zeroed = false, Typed = false; // Owner
+  bool Zeroed = false, Typed = false; // Owner; Pointer when Fresh
+  bool Fresh = false; // Pointer: a pool allocator's result, given no type yet
   bool Table = false; // Static: inside a constant table of static pointers
   // Static: a '_Thread_local' variable's address. Valid in this thread, but
   // gone when it ends, so it is not '_Static' (found by review 2026-11-29: a
@@ -744,7 +748,10 @@ private:
   }
   /// What V's object owns changes: every other borrow with its root ends.
   /// Act and After name the operation for the notes: "'f'" and "the call".
-  void mutate(Value V, const Twine &Why, StringRef Act, StringRef After) {
+  /// With KeepBlocks (a pool allocator's call), what points into a block the
+  /// pool handed out lives on; a borrow of the pool's own fields still ends.
+  void mutate(Value V, const Twine &Why, StringRef Act, StringRef After,
+              bool KeepBlocks = false) {
     Node *N = live(V, "change");
     if (!N)
       return;
@@ -757,6 +764,8 @@ private:
     SmallVector<Value, 8> Anc = ancestors(*S, V);
     killIf(
         [&](Value X) {
+          if (KeepBlocks && inBlock(X))
+            return false;
           // (A load of a pointer that goes on is that pointer.)
           const Node *N = node(*S, X);
           while (N && N->K == Node::Borrow && N->Same) {
@@ -768,14 +777,29 @@ private:
         },
         Why, changeNote(V, Act), After);
   }
+  /// X, or a borrow it was made from, points into a pool's block.
+  bool inBlock(Value X) const {
+    for (unsigned I = 0; X && I < 1000; ++I) {
+      const Node *N = node(*S, X);
+      if (!N || N->K != Node::Borrow)
+        return false;
+      if (N->Block)
+        return true;
+      X = N->Parent;
+    }
+    return false;
+  }
   /// V is about to mean something else: its borrows now hang off its parent.
   void reparent(Value V) {
     Node *N = node(V);
     Value P = N ? N->Parent : Value();
+    // (What was made from a block is still inside it.)
+    bool Blk = inBlock(V);
     for (auto &KV : S->N)
       if (KV.second.Parent == V) {
         if (P) {
           KV.second.hang(P);
+          KV.second.Block |= Blk;
         } else {
           KV.second = Node();
           KV.second.Why = "its source was reassigned";
@@ -1819,6 +1843,7 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     } else if (X.sameAs(*Y)) {
       J = X;
       J.Capable = X.Capable && Y->Capable;
+      J.Block = X.Block && Y->Block;
     } else if ((X.K == Node::Static && Y->K == Node::Borrow) ||
                (Y->K == Node::Static && X.K == Node::Borrow)) {
       // Static on one path, a borrow on the other ('s = c ? text_str(&e->msg)
@@ -1843,7 +1868,8 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
       J.UntestedBy = X.Untested ? X.UntestedBy : Y->UntestedBy;
     }
     Node &Cur = Old.N[K];
-    if (!J.sameAs(Cur) || J.Capable != Cur.Capable || J.Untested != Cur.Untested) {
+    if (!J.sameAs(Cur) || J.Capable != Cur.Capable || J.Untested != Cur.Untested ||
+        J.Block != Cur.Block) {
       Cur = J;
       Changed = true;
     }
@@ -2094,6 +2120,29 @@ void FunctionCheck::cast(cir::CastOp Op) {
     N.Zeroed = V.Zeroed;
     P->Typed = true;
     return Rename(N);
+  }
+  // A pool's fresh block, given its one type as malloc's is. Destroying the
+  // pool frees nothing its fields own, so the type holds no owner.
+  if (V.K == Val::Pointer && V.Fresh && FromVoid && !ToVoid) {
+    if (V.Typed)
+      return fail("one block of a pool is given two types");
+    if (ownersIn(T) && !V.Zeroed)
+      return fail("memory that will hold pointers must start null; allocate "
+                  "it with a '_Zeroed' allocator");
+    if (auto RT = mlir::dyn_cast<cir::RecordType>(T)) {
+      auto It = RT.getName() ? Records.find(RT.getName().getValue()) : Records.end();
+      if (It == Records.end() || R.canFree(R.Ctx.getCanonicalTagType(It->second)))
+        return fail("a block of a pool holds no owner, since destroying the "
+                    "pool frees nothing its fields own; allocate this struct "
+                    "with 'malloc' and keep it in an '_Owned' pointer");
+    } else if (ownersIn(T)) {
+      return fail("a block of a pool holds no pointer of this kind");
+    }
+    P->Typed = true;
+    Val N = V;
+    N.Typed = true;
+    Vals[Res] = N;
+    return;
   }
   auto OnlyFreed = [&] {
     return llvm::all_of(Res.getUsers(), [&](mlir::Operation *U) {
@@ -2390,11 +2439,14 @@ void FunctionCheck::assignBorrow(Value A, Value P, bool Cap) {
   // (Still inside the field of it that the last temporary was.)
   int Field = -1;
   mlir::Type Record;
+  bool Blk = false;
   while (P) {
     Node *N = node(P);
     bool Temp = !Vars.count(P) && N && N->K == Node::Borrow && N->Parent;
     if (P != A && !Temp)
       break;
+    if (Temp && P != A)
+      Blk |= N->Block;
     if (P == A || !N || !N->Same) {
       Field = Temp && P != A ? N->Field : -1;
       Record = Field >= 0 ? N->Record : mlir::Type();
@@ -2423,6 +2475,7 @@ void FunctionCheck::assignBorrow(Value A, Value P, bool Cap) {
   if (S->N[A].K == Node::Borrow) {
     S->N[A].Field = Field;
     S->N[A].Record = Record;
+    S->N[A].Block = Blk;
   }
 }
 
@@ -3185,6 +3238,8 @@ void FunctionCheck::call(cir::CallOp Op) {
   for (const Use &U : Uses)
     if (int(U.Index) == First)
       From = &U;
+  // A pool allocator changes the pool, but frees and moves no block of it.
+  const bool Alloc = Ours && FileRules::poolAllocator(Callee);
   bool FromCap = From && capable(node(From->Base));
   for (unsigned I = 0; I < Args.size() && I < NumParams(); ++I) {
     QualType PT = ParamType(I);
@@ -3203,7 +3258,7 @@ void FunctionCheck::call(cir::CallOp Op) {
              Pair && U.Index == Pair->User && !CalledBack.empty() ? CalledBack
              // (Name is a phrase for a call through a pointer.)
              : PointerName.empty() ? ("'" + Name + "'").str() : std::string(Name),
-             "the call");
+             "the call", Alloc && &U == From);
       if (Failed())
         return;
     }
@@ -3289,6 +3344,12 @@ void FunctionCheck::call(cir::CallOp Op) {
     return;
   setNode(Res, borrow(From->Base, FromCap));
   Vals[Res] = mk(ResView ? Val::View : Val::Pointer, Res);
+  if (Alloc && !ResView) {
+    if (Node *N = node(Res); N && N->K == Node::Borrow)
+      N->Block = true;
+    Vals[Res].Fresh = true;
+    Vals[Res].Zeroed = FileRules::annotated(Callee, "safec_zeroed");
+  }
 }
 
 void FunctionCheck::ret(cir::ReturnOp Op) {
