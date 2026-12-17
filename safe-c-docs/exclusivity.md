@@ -39,7 +39,7 @@ visible, rule 2 checks every recipient of two borrows, and rules 3 and 4 follow 
    is never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
 2. **A recipient gets exclusive access to anything it can write.** Two borrows handed to the same call, constructor,
    container or lambda can't overlap when one of them can write. The recipient never has to check whether its arguments
-   overlap, because every place that passes it borrows enforces this.
+   overlap, because every place that passes it borrowed values enforces this.
 3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis inside each function ends every borrow of memory that a call may free or move. For example, `push_back` invalidates every reference into the vector.
 4. **Borrows carry the lifetimes of what they borrow from.** The result of
    `std::string_view first_word(const std::string &s)` can't outlive `s`. A struct holding views is a borrow too:
