@@ -8516,6 +8516,24 @@ static bool isFrameSend(QualType T) {
   }
   if (T->isFunctionPointerType())
     return true;
+  // A library view is a reference to its elements, so it follows the same
+  // rule: a read-only view needs elements several threads may read at once,
+  // a writable one elements that may move between threads. Which object it
+  // borrows, and for how long, is checked by the task's borrow of its
+  // arguments; this only asks whether that use may happen on another thread.
+  StringRef N = stdRecordName(T);
+  if (N == "basic_string_view" || N == "span") {
+    const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        T->getAsCXXRecordDecl());
+    if (!CTSD || CTSD->getTemplateArgs().size() == 0 ||
+        CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return false;
+    QualType E = CTSD->getTemplateArgs()[0].getAsType().getCanonicalType();
+    if (N == "basic_string_view")
+      E.addConst();
+    return E.isConstQualified() ? isSyncType(E, Seen)
+                                : isSendType(E, Seen, /*UnderConst=*/false);
+  }
   return isSendType(T.getUnqualifiedType(), Seen, /*UnderConst=*/false);
 }
 
