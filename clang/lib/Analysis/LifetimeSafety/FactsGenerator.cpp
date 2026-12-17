@@ -1929,7 +1929,12 @@ void FactsGenerator::VisitReturnStmt(const ReturnStmt *RS) {
 void FactsGenerator::handleAssignment(const Expr *TargetExpr,
                                       const Expr *LHSExpr,
                                       const Expr *RHSExpr) {
-  LHSExpr = getSafeCXXWriteTarget(LHSExpr);
+  // Outside Safe C++ keep upstream's reading: View{v} = x writes a temporary,
+  // and seeing through it would warn on upstream's own tests. Safe C++ refuses
+  // writes through such casts separately, so it may look through them here.
+  LHSExpr = AC.getASTContext().getLangOpts().SafeCXX
+                ? getSafeCXXWriteTarget(LHSExpr)
+                : ignoreParensAndImpCasts(LHSExpr);
   handleAccess(LHSExpr);
   OriginList *RHSList = readValue(RHSExpr);
   OriginList *LHSList = nullptr;
