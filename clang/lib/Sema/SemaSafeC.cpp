@@ -826,8 +826,13 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   // round 5: 'char *_Owned tm_zone', then free what gmtime_r set). Taken as
   // the library's own definition, so no second error follows.
   if (!S.getPreprocessor().isSafeCTypesFile(New->getLocation())) {
+    // An anonymous struct goes by its typedef's name.
+    StringRef Name = New->getName();
+    if (Name.empty())
+      if (const auto *TD = New->getTypedefNameForAnonDecl())
+        Name = TD->getName();
     S.SafeCDiag(New->getLocation(), "types-file")
-        << ("this restatement of '" + New->getName() + "'").str();
+        << ("this restatement of '" + Name + "'").str();
     return true;
   }
   ASTContext &Ctx = S.Context;
