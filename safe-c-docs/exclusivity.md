@@ -210,6 +210,39 @@ parameter: `std::string_view first(const std::string &s [[clang::lifetimebound]]
 
 Try both: [Rust](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=struct%20Entry%3C'k%2C%20'v%3E%20%7B%20k%3A%20%26'k%20str%2C%20v%3A%20%26'v%20str%20%7D%0A%0Afn%20make%3C'a%2C%20'b%3E(a%3A%20%26'a%20str%2C%20b%3A%20%26'b%20str)%20-%3E%20Entry%3C'a%2C%20'b%3E%20%7B%20Entry%20%7B%20k%3A%20a%2C%20v%3A%20b%20%7D%20%7D%0A%0Apub%20fn%20key_of(name%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20e%3B%0A%20%20%20%20%7B%0A%20%20%20%20%20%20%20%20let%20value%20%3D%20String%3A%3Afrom(%2242%22)%3B%0A%20%20%20%20%20%20%20%20e%20%3D%20make(name%2C%20%26value)%3B%0A%20%20%20%20%7D%0A%20%20%20%20e.k%0A%7D%0A%0Apub%20fn%20val_of(name%3A%20%26str)%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20e%3B%0A%20%20%20%20%7B%0A%20%20%20%20%20%20%20%20let%20value%20%3D%20String%3A%3Afrom(%2242%22)%3B%0A%20%20%20%20%20%20%20%20e%20%3D%20make(name%2C%20%26value)%3B%0A%20%20%20%20%7D%0A%20%20%20%20e.v%0A%7D%0A), [Safe C++](https://safe-c-project.github.io/playground/#lang=cpp&code=d.xZDBasMwEETv-oohgWKBSaD0ZNe59SuCMbK9CUKyHCRZxQT_e5FdaBL73uPOPmZnZy9No4eW8Om8leZ6YvsXpQqSvk-MOW-HxuN8brQw1yzT8kJedlTdhBWdSxSNKYLQvCzxZbwdcWdY45GLiPNtlj1cgMo38V_HFR4iPt9JOAq0dBGD9n_i2j_dMOHIoBLFU4QkcNwnNuWMHY9QuPXSeAdpfA-RIjwJ9YGtos4VoJhhoVGg5mXJlio6oShpeuP8Ywi8iRQbas3z2PfrAzRW_WXLxYiO-Fz3co1iDXHEExeEHggFdh_vu3zexmmOFh3SBeBxNTHAkh-sAR1UzqaNPEHo_8kTYp4f)
 
+A function that stores a borrow from one argument into another needs Rust's outlives bound, `where 's: 'out`. In
+Safe C++ that is `[[clang::lifetime_capture_by(out)]]` on the parameter being stored:
+
+<table>
+<tr><th>Rust</th><th>Safe C++</th></tr>
+<tr><td>
+
+```rust
+fn push<'out, 's>(out: &mut Vec<&'out str>,
+                  s: &'s str)
+where 's: 'out {
+    out.push(s);
+}
+```
+
+</td><td>
+
+```cpp
+void push(std::vector<std::string_view> &out,
+          std::string_view s
+              [[clang::lifetime_capture_by(out)]]) {
+  out.push_back(s);
+}
+```
+
+</td></tr>
+</table>
+
+The body may store into `out` only borrows of the parameters marked for it (or of statics); storing anything else is
+an error, as is a missing bound in Rust. After `push(v, a)`, `v` borrows `a`, so `a` going out of scope, `a.clear()`
+or `a = ...` before `v` is used again is an error. Without the attribute a non-const reference to a container of views
+is not allowed as a parameter.
+
 ## 3. Arguments can't alias when one of them can write
 
 <table>

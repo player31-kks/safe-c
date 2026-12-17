@@ -997,6 +997,28 @@ getCaptureByAttrFromFunctionType(const FunctionDecl *FD) {
   return getImplicitObjectParamAttr<LifetimeCaptureByAttr>(FD);
 }
 
+bool capturesInto(const FunctionDecl *FD, const ParmVarDecl *Q,
+                  const ParmVarDecl *Target) {
+  if (Q == Target || Target->getDeclContext() != FD)
+    return false;
+  // Attribute indices count the implicit object parameter first (as Sema
+  // numbers them: a constructor has one too).
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  int Idx = Target->getFunctionScopeIndex() +
+            (MD && MD->isImplicitObjectMemberFunction() ? 1 : 0);
+  return llvm::any_of(Q->specific_attrs<LifetimeCaptureByAttr>(),
+                      [&](const LifetimeCaptureByAttr *A) {
+                        return !A->isImplicit() &&
+                               llvm::is_contained(A->params(), Idx);
+                      });
+}
+
+bool isCaptureByTarget(const FunctionDecl *FD, const ParmVarDecl *Target) {
+  return llvm::any_of(FD->parameters(), [&](const ParmVarDecl *Q) {
+    return capturesInto(FD, Q, Target);
+  });
+}
+
 FunctionCallInfo::FunctionCallInfo(const Expr *Call) {
   if (!Call)
     return;
