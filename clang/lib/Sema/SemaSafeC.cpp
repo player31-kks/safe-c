@@ -796,6 +796,13 @@ struct FieldRebinder : TreeTransform<FieldRebinder> {
   llvm::DenseMap<Decl *, Decl *> Map;
   FieldRebinder(Sema &S) : TreeTransform(S) {}
   bool AlwaysRebuild() { return true; }
+  // A TypeSourceInfo made from a type has no attribute in its locations, so
+  // the rebuilt type would drop a pointer's mark ('_In_pool'); the type has it.
+  QualType TransformAttributedType(TypeLocBuilder &TLB, AttributedTypeLoc TL) {
+    if (!TL.getAttr())
+      TL.setAttr(TL.getTypePtr()->getAttr());
+    return TreeTransform::TransformAttributedType(TLB, TL);
+  }
   Decl *TransformDecl(SourceLocation, Decl *D) {
     auto It = Map.find(D);
     return It != Map.end() ? It->second : D;
