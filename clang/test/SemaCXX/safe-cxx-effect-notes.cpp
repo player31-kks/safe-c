@@ -8,16 +8,14 @@
 // RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes %s 2>&1 | FileCheck %s --implicit-check-not=error: --implicit-check-not="no effect note"
 // RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes -DMISSING %s 2>&1 | FileCheck %s --check-prefix=MISSING --implicit-check-not=error:
 // CHECK: remark: checked the effect notes of {{[1-9][0-9]*}} standard library members, 0 missing
-// MISSING: remark: no effect note for 'std::istream_iterator::operator*'
+// MISSING: remark: no effect note for 'std::list::unique'
 // MISSING: remark: checked the effect notes of {{[0-9]+}} standard library members, 1 missing
 
 #include <deque>
 #include <initializer_list>
-#include <iterator>
 #include <list>
 #include <map>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -36,8 +34,7 @@ int use(std::vector<int> &v, std::list<int> &l, std::map<int, int> &m,
   s.append("x");
   n += v.at(0) + l.front() + d.back() + s[0] + o.value() + (int)v.size();
 #ifdef MISSING
-  std::istringstream in("1 2");
-  n += *std::istream_iterator<int>(in);
+  l.unique();
 #endif
   return n;
 }
