@@ -11005,6 +11005,36 @@ bool PointerExprEvaluator::VisitCastExpr(const CastExpr *E) {
       ItemCount = APInt(64, 1);
     }
 
+    // A cast to another pointee type, such as (unsigned char *)"mp4",
+    // invalidates the designator, but the complete object and the byte
+    // offset into it are still known, so measure the room in bytes. A forged
+    // pointer's bounds are not the object's; leave it to the check below.
+    if (SubObj.Invalid && !Result.isForgeBidi() && !Result.isForgeSingle() &&
+        !Result.isForgeTerminatedBy()) {
+      if (!Result.Base || Result.InvalidBase)
+        return false;
+      QualType ObjTy = getType(Result.Base);
+      QualType PointeeTy = ResultPtrTy->getPointeeType();
+      if (ObjTy.isNull() || ObjTy->isIncompleteType() ||
+          PointeeTy->isIncompleteType() || Result.Offset.isNegative())
+        return false;
+      if (ItemCount.isNegative())
+        return false;
+      APInt Need = ItemCount.zextOrTrunc(64);
+      const auto *DCP = E->getType()->getAs<CountAttributedType>();
+      if (!DCP || !DCP->isCountInBytes()) {
+        bool Overflow;
+        Need = Need.umul_ov(
+            APInt(64, Info.Ctx.getTypeSizeInChars(PointeeTy).getQuantity()),
+            Overflow);
+        if (Overflow)
+          return false;
+      }
+      APInt Room(64, (Info.Ctx.getTypeSizeInChars(ObjTy) - Result.Offset)
+                         .getQuantity());
+      return Need.ule(Room);
+    }
+
     // ensure that there is room for at least that many elements
     auto MaxAdjustment = SubObj.validIndexAdjustments().second;
     return ItemCount <= MaxAdjustment;
