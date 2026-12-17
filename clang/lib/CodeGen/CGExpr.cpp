@@ -11,6 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "ABIInfoImpl.h"
+#include "BoundsSafetyOptRemarks.h"
+#include "BoundsSafetyTraps.h"
 #include "CGCUDARuntime.h"
 #include "CGCXXABI.h"
 #include "CGCall.h"
@@ -25,8 +27,6 @@
 #include "CodeGenModule.h"
 #include "CodeGenPGO.h"
 #include "ConstantEmitter.h"
-#include "BoundsSafetyOptRemarks.h"
-#include "BoundsSafetyTraps.h"
 #include "TargetInfo.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
@@ -37,6 +37,7 @@
 #include "clang/AST/MatrixUtils.h"
 #include "clang/AST/NSAPI.h"
 #include "clang/AST/ParentMapContext.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/CodeGenOptions.h"
@@ -134,6 +135,8 @@ llvm::Value *CodeGenFunction::GetWidePointerElement(Address Addr,
 void CodeGenFunction::EmitPtrCastLECheck(llvm::Value *LHS, llvm::Value *RHS,
                                          BoundsSafetyTrapKind TrapKind,
                                          BoundsSafetyTrapCtx::Kind TrapCtx) {
+  if (safeCSkipBoundsCheck())
+    return;
   // TODO(dliew): rdar://109574814: opt-remarks could be added here.
   {
     BoundsSafetyOptRemarkScope Scope(this, GetBoundsSafetyOptRemarkForTrap(TrapKind));
@@ -147,6 +150,8 @@ void CodeGenFunction::EmitBoundsSafetyBoundsCheck(
     llvm::Value *Lower, bool AcceptNullPtr, BoundsSafetyTrapCtx::Kind TrapCtx,
     PartialDiagnostic *PD) {
   if (!Upper && !Lower)
+    return;
+  if (safeCSkipBoundsCheck())
     return;
   assert(TrapCtx != BoundsSafetyTrapCtx::UNKNOWN);
 
@@ -262,6 +267,8 @@ void CodeGenFunction::EmitBoundsSafetyRangeCheck(llvm::Value *LowerBound,
                                               llvm::Value *UpperBound,
                                               BoundsSafetyTrapCtx::Kind TrapCtx) {
   // rdar://109574814: opt-remarks could be added here.
+  if (safeCSkipBoundsCheck())
+    return;
 
   // LowerBound <= LowerAccess <= UpperAccess <= UpperBound.
   // This function assumes that LowerAccess <= UpperAccess and
@@ -1785,12 +1792,39 @@ static bool safeCNoBoundsChecks(const Decl *D) {
   });
 }
 
+bool CodeGenFunction::safeCSkipBoundsCheck() {
+  // Only the body of a function whose bounds are proven: a block
+  // in it is not analyzed (CurCodeDecl is the block), so it keeps its checks.
+  if (!getLangOpts().SafeC || !safec::boundsProven(CurCodeDecl) ||
+      safeCNoBoundsChecks(CurFuncDecl))
+    return false;
+  const Expr *E = SafeCEmitStack.empty() ? nullptr : SafeCEmitStack.back();
+  if (E) {
+    auto It = getContext().SafeCBoundsVerdicts.find(E);
+    if (It != getContext().SafeCBoundsVerdicts.end())
+      return It->second == ASTContext::SafeCBoundsVerdict::Proven;
+  }
+  // The prover never saw this check. Emitting it would be control flow the
+  // source does not show, so the build fails instead.
+  if (SafeCUnprovenReported.insert(E).second) {
+    SourceLocation Loc = E             ? E->getExprLoc()
+                         : CurFuncDecl ? CurFuncDecl->getLocation()
+                                       : SourceLocation();
+    CGM.getDiags().Report(
+        Loc, CGM.getDiags().getCustomDiagID(
+                 DiagnosticsEngine::Error,
+                 "unproven bounds check reached code generation; this is a "
+                 "compiler bug, please report it"));
+  }
+  return true;
+}
+
 void CodeGenFunction::EmitBoundsSafetyTrapCheck(const Expr *Cond,
                                              BoundsSafetyTrapKind kind) {
   auto OptRemark = GetBoundsSafetyOptRemarkForTrap(kind);
   assert(BoundsSafetyOptRemarkScope::InScope(this, OptRemark));
   llvm::Value *CondVal = EvaluateExprAsBool(Cond);
-  if (safeCNoBoundsChecks(CurFuncDecl))
+  if (safeCNoBoundsChecks(CurFuncDecl) || safeCSkipBoundsCheck())
     return; // evaluated for its bindings, not checked
 
   // The result of `EvaluateExprAsBool()` might be a phi instruction
@@ -2331,6 +2365,7 @@ LValue CodeGenFunction::EmitLValue(const Expr *E,
                                    KnownNonNull_t IsKnownNonNull) {
   // Running with sufficient stack space to avoid deeply nested expressions
   // cause a stack overflow.
+  SafeCEmitScope SafeCScope(*this, E);
   LValue LV;
   CGM.runWithSufficientStackSpace(
       E->getExprLoc(), [&] { LV = EmitLValueHelper(E, IsKnownNonNull); });
@@ -5611,7 +5646,7 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
 void CodeGenFunction::EmitBoundsSafetyTrapCheck(
     llvm::Value *Checked, BoundsSafetyTrapKind kind,
     BoundsSafetyTrapCtx::Kind TrapCtx, TrapReason *TR) {
-  if (safeCNoBoundsChecks(CurFuncDecl))
+  if (safeCNoBoundsChecks(CurFuncDecl) || safeCSkipBoundsCheck())
     return;
   auto OptRemark = GetBoundsSafetyOptRemarkForTrap(kind);
   assert(BoundsSafetyOptRemarkScope::InScope(this, OptRemark));
@@ -6241,6 +6276,7 @@ void CodeGenFunction::EmitCountedByBoundsChecking(
 
 LValue CodeGenFunction::EmitArraySubscriptExpr(const ArraySubscriptExpr *E,
                                                bool Accessed) {
+  SafeCEmitScope SafeCScope(*this, E);
   const auto *PT = E->getBase()->getType()->getAs<PointerType>();
   if (PT && !PT->hasRawPointerLayout())
     return EmitWidePtrArraySubscriptExpr(E, Accessed);

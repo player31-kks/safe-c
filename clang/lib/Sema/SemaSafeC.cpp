@@ -545,6 +545,64 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "and the pointer assigned here may outlive it; declare it as a named "
      "variable in the block where the pointer is used (as in "
      "'int vals[] = {1, 2};'), or initialize a new pointer with it"},
+    // Static bounds (SemaSafeCBounds.cpp), in a function whose bounds are
+    // proven: an access the compiler cannot prove in bounds. No run-time check
+    // is inserted there, so each is an error.
+    {"bounds-subscript", false, "Safe C cannot prove '%0' for '%1'%2"},
+    {"bounds-subscript-unknown", false,
+     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
+     "bounds of '%1' here|it does not know where '%1' points in its bounds "
+     "here}2"},
+    {"bounds-deref", false,
+     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
+     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
+    {"bounds-member", false,
+     "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
+     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
+    {"bounds-single", false,
+     "Safe C cannot prove '%0' points to a whole element, as a pointer "
+     "without bounds must: %select{it does not know the bounds of '%1' "
+     "here|'%1' may point outside its bounds here}2"},
+    {"bounds-indexable", false,
+     "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
+     "its start"},
+    {"bounds-call", false,
+     "Safe C cannot prove the buffer passed to %select{|the C library "
+     "function }0'%1' holds as much as the size or count passed with it"},
+    {"bounds-count-assign", false,
+     "Safe C cannot prove the pointer assigned here holds as many elements as "
+     "its count says"},
+    {"bounds-ctype", false,
+     "Safe C cannot prove the argument of '%0' is EOF or an unsigned char's "
+     "value (-1 to 255)"},
+    {"bounds-flex", false,
+     "Safe C cannot prove the count of the flexible array member fits the "
+     "memory the pointer has"},
+    {"bounds-term-step", false,
+     "Safe C cannot prove '%0' does not step past the terminator"},
+    {"bounds-term-assign", false,
+     "Safe C cannot prove '%0' does not overwrite the terminator"},
+    {"bounds-term-from", false,
+     "Safe C cannot prove a terminator lies within the pointer's bounds; "
+     "finding one would be a search at run time"},
+    {"bounds-note-check", true, "check it first, for example: %0"},
+    {"bounds-note-param", true,
+     "'%0' is a parameter: check it first, for example: %1 or have the "
+     "caller pass '&%2[%0]' instead of '%2' and '%0'"},
+    {"bounds-note-unknown", true,
+     "Safe C knows the bounds of arrays, of '__counted_by' and '__sized_by' "
+     "pointers, and of local pointers set from them at a known offset"},
+    {"bounds-note-offset", true,
+     "index the object from its start ('v[i]') and check the index, as in "
+     "'if (i >= n) return -1;'"},
+    {"bounds-note-call", true,
+     "compare the size or count with the buffer's before the call (for an "
+     "array, 'sizeof' gives it)"},
+    {"bounds-note-count-assign", true,
+     "assign a count the pointer is known to hold, such as the count it came "
+     "with"},
+    {"bounds-note-ctype", true,
+     "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
 };
 } // namespace
 

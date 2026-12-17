@@ -348,6 +348,27 @@ compiler can't prove away, plus traps for a few kinds of undefined behavior.
 | stb_image | 49%, or 23% with its 7 hottest functions in `__unsafe` |
 | parson | about 49% |
 
+**Bounds checks: three levels (C)**
+
+| Level | How to get it | What happens to an index Safe C can't prove |
+|---|---|---|
+| No check | `__unsafe`, or code not built with Safe C | nothing |
+| Run-time check | ordinary Safe C code (the default) | a check that stops the program |
+| Compile-time check | mark the function `__bounds_proven` | a compile error that shows the check to write |
+
+`__bounds_proven` is for hot loops: instead of putting them in `__unsafe`, prove every index and pay nothing at run
+time.
+
+```c
+__bounds_proven int sum3(const int *__counted_by(n) a, size_t n, size_t i) {
+  return a[i] + a[i + 1] + a[i + 2];
+  // error: Safe C cannot prove 'i < n' for 'a[i]' ('a' holds 'n' elements)
+  // (and the same for a[i + 1] and a[i + 2])
+}
+```
+
+Add `if (n < 3 || i > n - 3) return 0;` first, and all three reads are proven and compile to plain loads.
+
 **Compile time**
 
 | | Build (`-O2`) | Check only |

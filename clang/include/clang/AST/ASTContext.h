@@ -3399,6 +3399,14 @@ public:
   /// Determine if two types are similar, ignoring only CVR qualifiers.
   bool hasCvrSimilarType(QualType T1, QualType T2);
 
+  /// Safe C static bounds: what the bounds prover (SemaSafeCBounds.cpp) decided
+  /// for each expression at which CodeGen emits a bounds check in a function
+  /// whose bounds are proven (safec::boundsProven). CodeGen emits no check for
+  /// a proven one, keeps the check for one in __unsafe code, and reports any
+  /// other as a compiler bug.
+  enum class SafeCBoundsVerdict : uint8_t { Proven, Runtime };
+  llvm::DenseMap<const Expr *, SafeCBoundsVerdict> SafeCBoundsVerdicts;
+
   /* TO_UPSTREAM(BoundsSafety) ON */
   /// Determine if two types have same -fbounds-safety pointer layouts, recursively.
   bool hasSameBoundsSafetyPointerLayout(QualType T1, QualType T2);
