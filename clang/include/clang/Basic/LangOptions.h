@@ -39,6 +39,7 @@ namespace clang {
 /// members used to implement virtual inheritance.
 enum class MSVtorDispMode { Never, ForVBaseOverride, ForVFTable };
 
+
 /// Shader programs run in specific pipeline stages.
 /// The order of these values matters, and must be kept in sync with the
 /// Triple Environment enum in llvm::Triple. The ordering is enforced in
@@ -111,6 +112,10 @@ public:
   // Automatic variables live on the stack, and when trivial they're usually
   // uninitialized because it's undefined behavior to use them without
   // initializing them.
+  /// Safe C bounds checks: inserted at run time, or proven at compile time in
+  /// every function (-fsafe-c-bounds=).
+  enum class SafeCBoundsMode { Runtime, Proven };
+
   enum class TrivialAutoVarInitKind { Uninitialized, Zero, Pattern };
 
   enum SignedOverflowBehaviorTy {
