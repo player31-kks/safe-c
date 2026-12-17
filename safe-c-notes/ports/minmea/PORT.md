@@ -29,3 +29,21 @@ allows and Safe C does not; it is tested first now. `memset` over a `struct tm` 
 `timegm` had no rule in the compiler, like `mktime`; it has now.
 
 minmea's own tests are not run: most of them test `minmea_scan` itself, and they need the `check` library.
+
+## Compile-time bounds (2026-12-17)
+
+The port builds with `-fsafe-c-bounds=proven`: every index and pointer step is proven at compile time, with no
+run-time bounds check left. It took three edits: a terminator test next to each checksum digit's `hex2int` check,
+and a local `name` so `strlen(name)` bounds the `memcmp`. The `\r`/`\n` skip loop needed a prover fix, not an edit.
+
+Parsing 2,000,000 generated sentences, `-O2`, Apple M-series, best of runs:
+
+| Build | Time |
+|---|---|
+| upstream minmea | 1.98 s |
+| this port, no Safe C checks (`-include safec.h`, no `-fsafe-c`) | 2.36 s |
+| this port, `-fsafe-c` (run-time bounds) | 2.61 s |
+| this port, `-fsafe-c -fsafe-c-bounds=proven` | 2.48 s |
+
+The proven build costs about what the unchecked port does. The gap to upstream is the port's own code (the scan
+rewrite), not checks.

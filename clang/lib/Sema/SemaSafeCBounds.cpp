@@ -3327,8 +3327,23 @@ private:
     if (B->succ_size() != 2)
       return;
     const Stmt *Cond = B->getTerminatorCondition(/*StripParens=*/false);
-    if (const auto *CE = dyn_cast_or_null<Expr>(Cond))
+    const auto *CE = dyn_cast_or_null<Expr>(Cond);
+    if (!CE)
+      return;
+    assume(CE, SuccIdx == 0);
+    // The CFG gives `a || b` (and &&) its own block for b, whose terminator
+    // is the if or loop, so its condition reads as the whole `a || b`. That
+    // block is reached only when a did not decide, so its branch is b's
+    // value: assuming b too lets `*p == '\r' || *p == '\n'` teach on both
+    // paths what each side teaches.
+    if (isa_and_nonnull<BinaryOperator>(T))
+      return;
+    while (const auto *BO = dyn_cast<BinaryOperator>(CE->IgnoreParens())) {
+      if (!BO->isLogicalOp())
+        break;
+      CE = BO->getRHS();
       assume(CE, SuccIdx == 0);
+    }
   }
 
   //===--- Obligations

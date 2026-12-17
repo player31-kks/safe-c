@@ -365,3 +365,10 @@ __bounds_proven int guard_assert(const int *__counted_by(n) a, size_t n, size_t 
   (__builtin_expect(!(i < n), 0) ? assert_rtn() : (void)0);
   return a[i];
 }
+// Each side of '||' shows the character is not the terminator, so both paths
+// into the body do.
+__bounds_proven int skip_newlines(const char *s) {
+  while (*s == '\r' || *s == '\n')
+    s++;
+  return *s;
+}
