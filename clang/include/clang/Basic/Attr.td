@@ -3487,17 +3487,27 @@ def SafeCXXEffect : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
-// Safe C++: what API notes say about a library class or function that its
-// declaration does not: a plain library class whose methods checked code may
-// call (SafeCXXKind: library), or a function checked code may (callable) or
-// may not (not_callable) call (SafeCXXCallable). Only API notes add it.
-def SafeCXXLibrary : InheritableAttr {
-  let Spellings = [];
-  let SemaHandler = 0;
+// Safe C++: a plain library class (a mutex, an executor): checked code may
+// call its methods; it is neither an owner nor a view, and its fields hold no
+// borrows. Written in a library's header, or as API notes SafeCXXKind:
+// library (owner and view there are [[gsl::Owner]] and [[gsl::Pointer]]).
+def SafeCXXKind : InheritableAttr {
+  let Spellings = [Clang<"safe_cxx_kind">];
+  let Subjects = SubjectList<[Record]>;
   let Args = [EnumArgument<"Kind", "LibraryKind", /*is_string=*/false,
-                           ["class", "callable", "not_callable"],
-                           ["Class", "Callable", "NotCallable"]>];
-  let Documentation = [InternalOnly];
+                           ["library"], ["Library"]>];
+  let Documentation = [Undocumented];
+}
+
+// Safe C++: whether checked code may call a library function: yes vouches
+// for one its parameters do not, no refuses it in checked code while the
+// library's own templates still call it. API notes: SafeCXXCallable.
+def SafeCXXCallable : InheritableAttr {
+  let Spellings = [Clang<"safe_cxx_callable">];
+  let Subjects = SubjectList<[Function]>;
+  let Args = [EnumArgument<"Callable", "CallableKind", /*is_string=*/false,
+                           ["yes", "no"], ["Yes", "No"]>];
+  let Documentation = [Undocumented];
 }
 
 def SwiftAttr : DeclOrTypeAttr {

@@ -705,12 +705,12 @@ static void ProcessAPINotes(Sema &S, FunctionOrMethod AnyFunc,
   // Safe C++: whether checked code may call this library function. Trusted
   // only for a library (a system header), as SafeCXXEffect is.
   if (auto Callable = Info.SafeCXXCallable;
-      Callable && FD && !FD->hasAttr<SafeCXXLibraryAttr>() &&
+      Callable && FD && !FD->hasAttr<SafeCXXCallableAttr>() &&
       S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getExpansionLoc(FD->getLocation())))
-    FD->addAttr(SafeCXXLibraryAttr::CreateImplicit(
-        S.Context, *Callable ? SafeCXXLibraryAttr::Callable
-                             : SafeCXXLibraryAttr::NotCallable));
+    FD->addAttr(SafeCXXCallableAttr::CreateImplicit(
+        S.Context,
+        *Callable ? SafeCXXCallableAttr::Yes : SafeCXXCallableAttr::No));
 
   // Add [[clang::unsafe_buffer_usage]]
   if (Info.UnsafeBufferUsage && !D->getAttr<UnsafeBufferUsageAttr>()) {
@@ -895,10 +895,10 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
   // its specializations).
   if (auto Kind = Info.SafeCXXKindInfo;
       Kind && !D->hasAttr<OwnerAttr>() && !D->hasAttr<PointerAttr>() &&
-      !D->hasAttr<SafeCXXLibraryAttr>()) {
+      !D->hasAttr<SafeCXXKindAttr>()) {
     if (*Kind == api_notes::SafeCXXKind::Library)
-      D->addAttr(SafeCXXLibraryAttr::CreateImplicit(
-          S.Context, SafeCXXLibraryAttr::Class));
+      D->addAttr(SafeCXXKindAttr::CreateImplicit(S.Context,
+                                                 SafeCXXKindAttr::Library));
     else if (*Kind == api_notes::SafeCXXKind::Owner)
       D->addAttr(OwnerAttr::CreateImplicit(S.Context, nullptr));
     else

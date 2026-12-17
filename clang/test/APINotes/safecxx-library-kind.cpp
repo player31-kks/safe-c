@@ -8,6 +8,9 @@
 //                          library's own templates still may (Availability:
 //                          none would break them too).
 //   SafeCXXCallable: true  vouches for a free function its parameters do not.
+// Each key attaches the attribute a library may write in its header instead
+// ([[clang::safe_cxx_kind(library)]], [[clang::safe_cxx_callable(yes|no)]]);
+// SemaCXX/safe-cxx-library-kind-attr.cpp checks the same file with those.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -fapinotes -isystem %t/sys -verify %t/use.cpp
 // RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -fcxx-exceptions -fexceptions -isystem %t/sys -verify=nonotes %t/plain.cpp

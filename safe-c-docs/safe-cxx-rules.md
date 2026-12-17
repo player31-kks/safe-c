@@ -325,7 +325,9 @@ A class that is neither a container nor a view (a mutex, an event, an executor) 
 code may call its methods, it promises nothing about elements, and its own fields count as holding no borrows. On any
 library function or method, `SafeCXXCallable: false` refuses calls from checked code while the library's own templates
 still make them, and `SafeCXXCallable: true` vouches for a free function its parameters do not (one taking a
-`std::vector` of the library's tasks).
+`std::vector` of the library's tasks). A library may write the same in its own header as
+`[[clang::safe_cxx_kind(library)]]` on the class and `[[clang::safe_cxx_callable(no)]]` or
+`[[clang::safe_cxx_callable(yes)]]` on the function; in checked code both are refused.
 
 A library function or constructor whose declaration states no lifetimes, given an argument that may hold a borrow (a
 reference, a view, or a library class such as a task whose frame borrows), and returning a library class or one that

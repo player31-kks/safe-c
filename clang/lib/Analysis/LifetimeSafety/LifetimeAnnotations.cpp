@@ -792,8 +792,8 @@ bool isSafeCXXLibraryClass(const CXXRecordDecl *RD) {
       !isInSafeCXXSystemHeader(RD))
     return false;
   auto Marked = [](const CXXRecordDecl *C) {
-    const auto *A = C->getAttr<SafeCXXLibraryAttr>();
-    return A && A->getKind() == SafeCXXLibraryAttr::Class;
+    const auto *A = C->getAttr<SafeCXXKindAttr>();
+    return A && A->getKind() == SafeCXXKindAttr::Library;
   };
   if (Marked(RD))
     return true;
@@ -818,12 +818,8 @@ std::optional<bool> getSafeCXXLibraryCallable(const FunctionDecl *FD) {
        {FD, static_cast<const FunctionDecl *>(FD->getCanonicalDecl()),
         static_cast<const FunctionDecl *>(
             FD->getTemplateInstantiationPattern())})
-    if (const auto *A = D ? D->getAttr<SafeCXXLibraryAttr>() : nullptr) {
-      if (A->getKind() == SafeCXXLibraryAttr::Callable)
-        return true;
-      if (A->getKind() == SafeCXXLibraryAttr::NotCallable)
-        return false;
-    }
+    if (const auto *A = D ? D->getAttr<SafeCXXCallableAttr>() : nullptr)
+      return A->getCallable() == SafeCXXCallableAttr::Yes;
   return std::nullopt;
 }
 
