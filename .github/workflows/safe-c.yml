@@ -41,6 +41,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /safe-c-lean/
+            /clang/include/clang/Sema/SafeCXXKinds.def
             /clang/lib/Headers/safec.h
             /safe-c-std/safec.h
             /safe-cxx-std/
@@ -56,7 +57,7 @@ jobs:
           done; done; done
       - name: Lean model (if changed)
         run: |
-          git diff --name-only HEAD^1 HEAD | grep -q '^safe-c-lean/' || { echo 'safe-c-lean unchanged'; exit 0; }
+          git diff --name-only HEAD^1 HEAD | grep -qE '^(safe-c-lean/|clang/include/clang/Sema/SafeCXXKinds.def)' || { echo 'safe-c-lean and recipient kinds unchanged'; exit 0; }
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           export PATH=$HOME/.elan/bin:$PATH
           bash safe-c-lean/check.sh
