@@ -1821,7 +1821,8 @@ static bool isSendType(QualType T, SendSeen &Seen, bool UnderConst) {
     return false;
   if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
     return isSendType(AT->getElementType(), Seen, UnderConst);
-  if (T->isScalarType())
+  // void holds nothing (the argument of safe::task<void>).
+  if (T->isScalarType() || T->isVoidType())
     return true;
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
@@ -2148,6 +2149,9 @@ static bool isAllowedStmt(Stmt::StmtClass C) {
   case Stmt::CoroutineBodyStmtClass:
   case Stmt::CoyieldExprClass:
   case Stmt::CoreturnStmtClass:
+  // Allowed only on an awaitable from a trusted header (VisitCoawaitExpr), with
+  // what the frame holds across it checked by AwaitFrameChecker.
+  case Stmt::CoawaitExprClass:
   // Refused with their own message elsewhere.
   case Stmt::CXXNewExprClass:
   case Stmt::CXXDeleteExprClass:
@@ -3599,6 +3603,49 @@ public:
   bool VisitCoreturnStmt(CoreturnStmt *C) {
     checkCoroutineValue(C->getOperand(), "co_return of a reference, pointer, "
                                          "view or iterator");
+    return true;
+  }
+  // co_await E: the awaiter decides when the frame resumes and on which
+  // thread, and nothing checks it, so every part of it (await_transform or
+  // operator co_await, await_ready, await_suspend, await_resume) must come
+  // from a trusted header. safe::task's promise takes only another task.
+  // What the await hands back comes from the awaited coroutine, which the
+  // borrow checker does not follow, so it must be owned.
+  bool VisitCoawaitExpr(CoawaitExpr *E) {
+    const Expr *Operand = E->getOperand();
+    bool Ok = true;
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *St) {
+      if (!St || !Ok || St == Operand || isa<OpaqueValueExpr>(St))
+        return;
+      const Decl *Callee = nullptr;
+      if (const auto *CE = dyn_cast<CallExpr>(St))
+        Callee = CE->getCalleeDecl();
+      else if (const auto *CE = dyn_cast<CXXConstructExpr>(St))
+        Callee = CE->getConstructor();
+      // __builtin_coro_frame() in the handle passed to await_suspend is
+      // declared where it is first used.
+      if (const auto *FD = dyn_cast_or_null<FunctionDecl>(Callee);
+          FD && FD->getBuiltinID())
+        Callee = nullptr;
+      if (Callee && !isTrusted(S, Callee->getLocation()))
+        Ok = false;
+      for (const Stmt *C : St->children())
+        Walk(C);
+    };
+    for (const Expr *X : {E->getCommonExpr(), E->getReadyExpr(),
+                          E->getSuspendExpr(), E->getResumeExpr()})
+      Walk(X);
+    const CXXRecordDecl *RD =
+        E->getCommonExpr()
+            ? E->getCommonExpr()->getType()->getAsCXXRecordDecl()
+            : nullptr;
+    if (!Ok || !RD || !isTrusted(S, RD->getLocation()))
+      ban(S, E->getKeywordLoc(),
+          "co_await of an awaitable that is not from a trusted header",
+          "await a safe::task<T> from <safe/task.hpp>");
+    else
+      checkCoroutineValue(E, "co_await of a reference, pointer, view or "
+                             "iterator");
     return true;
   }
 
@@ -8418,6 +8465,255 @@ static bool swapPlacesMayAlias(ASTContext &Ctx, const FunctionDecl *FD) {
   return false;
 }
 
+// A lock guard, or something holding one: std::lock_guard, unique_lock,
+// scoped_lock, shared_lock, and the guards of safe::guarded and
+// safe::synchronized.
+static bool isLockType(QualType T, SendSeen &Seen) {
+  T = T.getNonReferenceType().getCanonicalType();
+  if (const auto *AT = dyn_cast<ConstantArrayType>(T.getTypePtr()))
+    return isLockType(AT->getElementType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !Seen.insert(T.getTypePtr()).second)
+    return false;
+  StringRef N = stdRecordName(RD);
+  if (N == "lock_guard" || N == "unique_lock" || N == "scoped_lock" ||
+      N == "shared_lock")
+    return true;
+  if (const auto *NS = dyn_cast<NamespaceDecl>(RD->getDeclContext());
+      NS && NS->getIdentifier() && NS->getName() == "safe" &&
+      NS->getParent()->isTranslationUnit() && RD->getIdentifier() &&
+      (RD->getName() == "guard" || RD->getName() == "read_guard" ||
+       RD->getName() == "write_guard"))
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    if (!allTypeArgs(CTSD->getTemplateArgs().asArray(),
+                     [&](QualType A) { return !isLockType(A, Seen); }))
+      return true;
+  if (isInStd(RD) || !(RD = RD->getDefinition()))
+    return false;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (isLockType(B.getType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (isLockType(F->getType(), Seen))
+      return true;
+  return false;
+}
+
+// A value a coroutine frame may hold while the task that owns it moves to
+// another thread (Rust's Send for what a future holds): a const reference to
+// a Sync object, a non-const one to a Send object, an owned Send value.
+// Pointers are refused, function pointers aside.
+static bool isFrameSend(QualType T) {
+  T = T.getCanonicalType();
+  llvm::SmallPtrSet<const void *, 8> Seen;
+  if (T->isReferenceType()) {
+    QualType P = T.getNonReferenceType();
+    if (P->isFunctionType())
+      return true;
+    return P.isConstQualified() ? isSyncType(P, Seen)
+                                : isSendType(P, Seen, /*UnderConst=*/false);
+  }
+  if (T->isFunctionPointerType())
+    return true;
+  return isSendType(T.getUnqualifiedType(), Seen, /*UnderConst=*/false);
+}
+
+namespace {
+// Safe C++: what a coroutine frame holds across co_await. The task that owns
+// the frame may be resumed on another thread (by an executor, or a library
+// awaitable completing there), so everything alive across a co_await must be
+// Send: the variables in scope there, the parameters, *this, and the values
+// of the enclosing full-expression evaluated before it (temporaries, an
+// operand already computed, the object of a call whose argument awaits). A
+// lock may not be held there: other code runs while the frame waits, and the
+// unlock could happen on another thread. A task's parameters are checked even
+// when its body never awaits: the frame holds them until it is started.
+// Scopes, not liveness, decide what is alive: a variable whose last use is
+// before the co_await still counts.
+class AwaitFrameChecker {
+public:
+  AwaitFrameChecker(Sema &S, const FunctionDecl *Fn) : S(S), Fn(Fn) {}
+
+  void run(const CoroutineBodyStmt *C) {
+    bool Awaits = containsAwait(C->getBody());
+    const CXXRecordDecl *RD = Fn->getReturnType()->getAsCXXRecordDecl();
+    std::optional<SafeCXXThreadAttr::ThreadKind> K = libraryThreadKind(RD);
+    bool SendResult =
+        K == SafeCXXThreadAttr::Send || K == SafeCXXThreadAttr::Sync;
+    if (!Awaits && !SendResult)
+      return;
+    const char *ParamFix =
+        "a task may run on another thread; take it by value or by const "
+        "reference to an object several threads may read at once";
+    for (const ParmVarDecl *P : Fn->parameters())
+      check(P, P->getLocation(), P->getType(),
+            "a task parameter that is not safe to send to another thread",
+            ParamFix);
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(Fn);
+        MD && MD->isImplicitObjectMemberFunction() &&
+        !MD->getParent()->isLambda())
+      check(MD, MD->getLocation(),
+            S.Context.getLValueReferenceType(
+                MD->getFunctionObjectParameterType()),
+            "a member task of a class that is not safe to share between "
+            "threads",
+            ParamFix);
+    if (Awaits)
+      walkStmt(C->getBody());
+  }
+
+private:
+  Sema &S;
+  const FunctionDecl *Fn;
+  SmallVector<const VarDecl *, 16> Live;
+  llvm::SmallPtrSet<const void *, 16> Reported;
+
+  static bool containsAwait(const Stmt *St) {
+    if (!St || isa<LambdaExpr>(St))
+      return false;
+    if (isa<CoawaitExpr>(St))
+      return true;
+    return llvm::any_of(St->children(),
+                        [](const Stmt *C) { return containsAwait(C); });
+  }
+
+  void check(const void *Key, SourceLocation Loc, QualType T,
+             const char *What, const char *Fix) {
+    if (T.isNull() || T->isDependentType() || T->isVoidType() ||
+        T->isPlaceholderType() || Reported.contains(Key))
+      return;
+    llvm::SmallPtrSet<const void *, 8> Seen;
+    if (isLockType(T, Seen)) {
+      Reported.insert(Key);
+      ban(S, Loc, "a lock held across co_await",
+          "end the guard's scope before the co_await: other code runs while "
+          "the frame waits, and it may resume on another thread");
+    } else if (!isFrameSend(T)) {
+      Reported.insert(Key);
+      ban(S, Loc, What, Fix);
+    }
+  }
+
+  void checkAcross(const void *Key, SourceLocation Loc, QualType T) {
+    check(Key, Loc, T,
+          "a value that is not safe to send to another thread alive across "
+          "co_await",
+          "the frame may resume on another thread; end its scope before the "
+          "co_await, or hold an owned value (a reference: const, to an "
+          "object several threads may read at once)");
+  }
+
+  void walkStmt(const Stmt *St) {
+    if (!St)
+      return;
+    if (const auto *E = dyn_cast<Expr>(St)) {
+      if (containsAwait(E))
+        visit(E);
+      return;
+    }
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D)) {
+          walkStmt(VD->getInit());
+          if (VD->hasLocalStorage())
+            Live.push_back(VD);
+        }
+      return;
+    }
+    // co_return E is promise.return_value(E): only E is the program's.
+    if (const auto *CR = dyn_cast<CoreturnStmt>(St)) {
+      walkStmt(CR->getOperand());
+      return;
+    }
+    // Every variable a statement declares (in a compound statement, a
+    // condition, a for or range-for, a catch) ends with it.
+    size_t N = Live.size();
+    if (const auto *CS = dyn_cast<CXXCatchStmt>(St))
+      if (const VarDecl *VD = CS->getExceptionDecl())
+        Live.push_back(VD);
+    for (const Stmt *C : St->children())
+      walkStmt(C);
+    Live.resize(N);
+  }
+
+  // Whether the expression contains a co_await; its other operands, whose
+  // values may be held across it, are checked.
+  bool visit(const Stmt *St) {
+    if (!St || isa<LambdaExpr>(St))
+      return false;
+    if (const auto *A = dyn_cast<CoawaitExpr>(St)) {
+      visit(A->getOperand());
+      for (const VarDecl *VD : Live)
+        checkAcross(VD, VD->getLocation(), VD->getType());
+      // The awaited object stays in the frame until the co_await ends.
+      if (const Expr *Op = A->getOperand()) {
+        checkAcross(Op, Op->getBeginLoc(), Op->getType().getNonReferenceType());
+        checkTemporaries(Op);
+      }
+      return true;
+    }
+    SmallVector<const Stmt *, 4> Kids;
+    for (const Stmt *K : St->children())
+      Kids.push_back(K);
+    SmallVector<bool, 4> Has;
+    bool Any = false;
+    for (const Stmt *K : Kids) {
+      Has.push_back(visit(K));
+      Any |= Has.back();
+    }
+    if (Any)
+      for (unsigned I = 0; I < Kids.size(); ++I)
+        if (!Has[I])
+          if (const auto *E = dyn_cast_or_null<Expr>(Kids[I]))
+            held(E);
+    return Any;
+  }
+
+  // The value of E, computed before a co_await in the same full-expression
+  // and used after it.
+  void held(const Expr *E) {
+    checkTemporaries(E);
+    E = E->IgnoreParens();
+    if (isa<MaterializeTemporaryExpr>(E->IgnoreImpCasts()))
+      return;
+    // obj.f(co_await t): the object, not the bound member.
+    if (const auto *ME = dyn_cast<MemberExpr>(E);
+        ME && E->getType()->isSpecificPlaceholderType(BuiltinType::BoundMember))
+      return held(ME->getBase());
+    if (isa<CXXThisExpr>(E))
+      return checkAcross(E, E->getBeginLoc(),
+                         S.Context.getLValueReferenceType(
+                             E->getType()->getPointeeType()));
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
+      if (ICE->getCastKind() == CK_FunctionToPointerDecay ||
+          ICE->getCastKind() == CK_BuiltinFnToFnPtr)
+        return;
+      if (ICE->getCastKind() == CK_ArrayToPointerDecay &&
+          isa<StringLiteral>(ICE->getSubExpr()->IgnoreParens()))
+        return;
+    }
+    if (isa<OpaqueValueExpr>(E))
+      return;
+    QualType T = E->getType();
+    if (E->isGLValue())
+      T = S.Context.getLValueReferenceType(T);
+    checkAcross(E, E->getBeginLoc(), T);
+  }
+
+  // A temporary lives to the end of its full-expression, past a co_await in
+  // it.
+  void checkTemporaries(const Stmt *St) {
+    if (!St || isa<LambdaExpr>(St))
+      return;
+    if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(St))
+      checkAcross(M, M->getBeginLoc(), M->getType().getNonReferenceType());
+    for (const Stmt *C : St->children())
+      checkTemporaries(C);
+  }
+};
+} // namespace
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   // A method is refused with its class.
@@ -8701,6 +8997,9 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   BanVisitor V(S);
   V.Fn = dyn_cast<FunctionDecl>(D);
   V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
+  if (const auto *C = dyn_cast_or_null<CoroutineBodyStmt>(D->getBody()))
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      AwaitFrameChecker(S, FD).run(C);
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
     for (const CXXCtorInitializer *I : Ctor->inits())
       if (I->isWritten()) {

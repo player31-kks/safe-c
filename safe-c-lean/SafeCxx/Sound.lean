@@ -445,6 +445,10 @@ theorem All2.map_left {α β γ} {R : α → β → Prop} {S : γ → β → Pro
     (h : All2 R l1 l2) (H : ∀ {x y}, R x y → S (f x) y) : All2 S (l1.map f) l2 := by
   simpa using All2.map_both (g := id) h H
 
+theorem All2.imp {α β} {R S : α → β → Prop} (H : ∀ {x y}, R x y → S x y) : ∀ {l1 l2}, All2 R l1 l2 → All2 S l1 l2
+  | _, _, .nil => .nil
+  | _, _, .cons h t => .cons (H h) (All2.imp H t)
+
 theorem All2.trans {α β γ} {R : α → β → Prop} {S : β → γ → Prop} {T : α → γ → Prop} {l1 l2 l3}
     (h1 : All2 R l1 l2) (h2 : All2 S l2 l3) (H : ∀ {x y z}, R x y → S y z → T x z) : All2 T l1 l3 := by
   induction h1 generalizing l3 with
@@ -557,6 +561,11 @@ theorem step_pres {cap mo a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag 
     dsimp only; split
     · exact All2.append (hr.bor r') (All2.flatMap fun j _ => hr.bor j)
     · exact hr.bor r'
+  | suspend hn =>
+    -- Nothing moved: every loan still points where it did.
+    simp only [stepA, Option.some.injEq] at ha; subst ha
+    exact ⟨hr.alive, fun r => (hr.bor r).imp fun ⟨h1, h2, h3⟩ =>
+      ⟨h1, h2, fun hv => ⟨(h3 hv).1, (hn _ _).trans (h3 hv).2⟩⟩⟩
 
 theorem run_cons {cap fl mo a i is} (h : runA cap fl mo a (i :: is) = true) :
     ∃ a', stepA cap fl mo a i = some a' ∧ runA cap fl mo a' is = true := by
@@ -702,6 +711,7 @@ theorem StepW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : �
   | use => exact .use
   | multi => exact .multi
   | outFlow => exact .outFlow
+  | suspend hn => exact .suspend hn
 
 theorem BadW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : ∀ {b p h h'}, W b p h h' → W' b p h h')
     {s is} (h : BadW W s is) : BadW W' s is := by

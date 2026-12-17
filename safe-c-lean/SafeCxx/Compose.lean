@@ -111,6 +111,14 @@ nothing (a trivially destructible object). -/
 def FW (F : Fr) (b : Base) (p : List CEl) (G G' : Heap) : Prop :=
   (F.kd b p).mutable = true ∧ Write (F.σ b p).1 (F.σ b p).2 G G' ∧ ((F.kd b p).owns = false → NoMove G G')
 
+/-- Heap changes in sequence. -/
+inductive Steps (R : Heap → Heap → Prop) : Heap → Heap → Prop
+  | refl {h} : Steps R h h
+  | step {h1 h2 h3} : R h1 h2 → Steps R h2 h3 → Steps R h1 h3
+
+/-- A write a callee makes to its own storage, at any depth below the frame. -/
+def Deep (d : Nat) (G G' : Heap) : Prop := ∃ b e p, d < e ∧ Write b (.fld e :: p) G G'
+
 /-- One straight-line step of a function, on the program's heap. -/
 inductive FStep (F : Fr) : CSt → Ins → CSt → Prop
   | bor {s r e cs} : EvC s e cs →
@@ -121,6 +129,9 @@ inductive FStep (F : Fr) : CSt → Ins → CSt → Prop
   | multi {s r es} : FStep F s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
   | outFlow {s outs ins} : FStep F s (.outFlow outs ins)
       { s with bor := fun r => if outs.contains r then s.bor r ++ ins.flatMap s.bor else s.bor r }
+  -- A co_await: the code that runs until the frame resumes writes only storage of its own, deeper than
+  -- every place the frame names (the frames above it hold no mutable access to what this one borrows).
+  | suspend {s h'} : Steps (Deep F.d) s.h h' → FStep F s .suspend { s with h := h' }
 
 /-- What a parameter is bound to: the caller's place its argument points to, or one place per element. -/
 inductive Bnd | ref (t : Base × List CEl) | many (ts : List (Base × List CEl))
@@ -231,6 +242,18 @@ theorem depth_apart {b b' e e' p r G G'} (hw : Write b (.fld e :: p) G G') (hne 
   Classical.byContradiction fun h => hne (by
     have := (underBuf_cons_cancel (write_moves hw h).2).1; simpa using this)
 
+/-- Code that writes only storage deeper than the frame moves nothing the frame names. -/
+theorem deep_view {F} (hF : FrOk F) {G G'} (h : Steps (Deep F.d) G G') : NoMove (G.view F.σ) (G'.view F.σ) := by
+  intro b q
+  show G'.addr (F.σ b q).1 (F.σ b q).2 = G.addr (F.σ b q).1 (F.σ b q).2
+  obtain ⟨e', r', he', hr'⟩ := hF.below b q
+  rw [hr']
+  induction h with
+  | refl => rfl
+  | step hd _ ih =>
+    obtain ⟨b0, e, p, hlt, hw⟩ := hd
+    rw [ih, depth_apart hw (by omega)]
+
 theorem evC_vw {F s e cs} (h : EvC s e cs) : EvC (vw F s) e cs := by
   cases h with
   | place h => exact .place h
@@ -244,12 +267,9 @@ theorem fstep_view {F s i s'} (hF : FrOk F) (h : FStep F s i s') : StepC (vw F s
   | use => exact .use
   | multi => exact .multi
   | outFlow => exact .outFlow
+  | suspend hs => exact .suspend (deep_view hF hs)
 
 /-! ## What a call does to the caller's heap -/
-
-inductive Steps (R : Heap → Heap → Prop) : Heap → Heap → Prop
-  | refl {h} : Steps R h h
-  | step {h1 h2 h3} : R h1 h2 → Steps R h2 h3 → Steps R h1 h3
 
 theorem Steps.trans {R h1 h2 h3} (a : Steps R h1 h2) (b : Steps R h2 h3) : Steps R h1 h3 := by
   induction a with
@@ -261,9 +281,6 @@ theorem Steps.mono {R R' : Heap → Heap → Prop} (H : ∀ {a b}, R a b → R' 
   induction a with
   | refl => exact .refl
   | step r _ ih => exact .step (H r) ih
-
-/-- A write a callee makes to its own storage, at any depth below the frame. -/
-def Deep (d : Nat) (G G' : Heap) : Prop := ∃ b e p, d < e ∧ Write b (.fld e :: p) G G'
 
 /-- One heap change while the frame runs: a write it makes, or one made in a callee's own storage. -/
 def Eff (F : Fr) (G G' : Heap) : Prop := (∃ b p, FW F b p G G') ∨ Deep F.d G G'
@@ -287,6 +304,7 @@ theorem eff_lift {F ps bs G G'} (ht : Typed F ps bs) (h : Eff (callFr F ps bs) G
 theorem fstep_eff {F s i s'} (h : FStep F s i s') : Steps (Eff F) s.h s'.h := by
   cases h with
   | modify _ _ hw => exact .step (.inl ⟨_, _, hw⟩) .refl
+  | suspend hs => exact hs.mono fun h => .inr h
   | _ => exact .refl
 
 theorem prun_eff {P F s is G} (h : PRun P F s is G) : Steps (Eff F) s.h G := by

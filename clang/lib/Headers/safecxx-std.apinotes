@@ -540,3 +540,8 @@ Namespaces:
     Tags:
       - Name: guarded
         SafeCXXThread: sync
+      # <safe/task.hpp>: a task owns its frame. -fsafe-cxx checks that what
+      # the frame holds across each co_await (and a task's parameters) may move
+      # between threads, so the task may move when its result type may.
+      - Name: task
+        SafeCXXThread: send
