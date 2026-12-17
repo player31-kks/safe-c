@@ -3494,6 +3494,17 @@ public:
       checkBorrowTemporary(E);
     return true;
   }
+  // A temporary is held to the same library type rules as a variable
+  // (std::function<std::string_view(...)>(f)(s) is as unchecked as a named
+  // one). One that a reference variable extends was checked with it; a bare
+  // name is refused where it is spelled.
+  bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *E) {
+    if (E->getExtendingDecl())
+      return true;
+    if (DisallowedStd Bad = disallowedStdType(E->getType()); Bad && !Bad.IsName)
+      banStdType(S, E->getBeginLoc(), Bad);
+    return true;
+  }
   // std::max({a, b}): what a function returns from the list is not tied to
   // the elements.
   bool VisitCXXStdInitializerListExpr(CXXStdInitializerListExpr *E) {
@@ -5251,6 +5262,16 @@ public:
             "safe::synchronized<T> for the shared state");
         return;
       }
+    // std::bind copies its arguments into an object the checker cannot see
+    // into, and it shares its name with the listed POSIX bind. A lambda says
+    // the same with captures the checker follows.
+    if (FD->getIdentifier() && isInStd(FD) &&
+        llvm::is_contained({"bind", "bind_front", "bind_back"},
+                           FD->getName())) {
+      ban(S, Loc, ("std::" + FD->getName()).str(),
+          "use a lambda instead, e.g. [x](auto y) { return f(x, y); }");
+      return;
+    }
     if (!isAllowedLibraryCall(FD)) {
       // A constructor has no identifier: name it by its class.
       const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
