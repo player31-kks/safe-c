@@ -58,12 +58,14 @@ private:
   T *p_ = nullptr;
 };
 template <class T, class... A> unique_ptr<T> make_unique(A &&...a);
+template <class T> T &&move(T &t) noexcept { return static_cast<T &&>(t); }
 } // namespace std
 
 //--- sys/lib.h
 #pragma clang system_header
 #pragma once
 #include <coroutine>
+#include <memory>
 namespace lib {
 struct task {
   struct promise_type {
@@ -88,6 +90,15 @@ struct awaitable {
 awaitable wrap(task t);
 template <class... T> awaitable wrap_all(T &&...t);
 void run(awaitable a);
+class event {
+public:
+  event();
+  bool is_set() const;
+private:
+  void *waiters_ = nullptr;
+};
+// A factory whose std result holds a library class: tied like a direct one.
+std::unique_ptr<task> make(event &e);
 // Keeps a pointer to what it is built from.
 class holder {
 public:
@@ -109,11 +120,14 @@ Namespaces:
         SafeCXXKind: owner
       - Name: holder
         SafeCXXKind: library
+      - Name: event
+        SafeCXXKind: library
 
 //--- use.cpp
 #include <lib.h>
 #include <memory>
 lib::task wait(const int &e) { (void)e; co_return; }
+lib::task idle() { co_return; }
 
 lib::awaitable by_function() {
   int e = 1;
@@ -155,4 +169,22 @@ lib::holder direct() {
 int forwarded(const int &x) {
   std::unique_ptr<lib::holder> h = std::make_unique<lib::holder>(x); // expected-error {{building a library class that may keep a borrow of its arguments inside a standard library object}}
   return (*h).get();
+}
+
+// A std template result (unique_ptr<task>) holding a library class.
+std::unique_ptr<lib::task> factory() {
+  lib::event e;
+  return lib::make(e); // expected-error {{stack memory associated with local variable 'e' is returned}} expected-note {{returned here}}
+}
+
+// A named object passed by rvalue reference may be kept by reference: the
+// result borrows it too, not only what it borrows. A temporary (wrap_all(wait(
+// outer)) in fine() above) is moved in.
+lib::awaitable named_move() {
+  lib::task t = idle();
+  return lib::wrap_all(std::move(t)); // expected-error {{stack memory associated with local variable 't' is returned}} expected-note {{returned here}}
+}
+lib::awaitable named_cast() {
+  lib::task t = idle();
+  return lib::wrap_all(static_cast<lib::task &&>(t)); // expected-error {{stack memory associated with local variable 't' is returned}} expected-note {{returned here}}
 }

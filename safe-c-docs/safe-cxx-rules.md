@@ -332,7 +332,7 @@ still make them, and `SafeCXXCallable: true` vouches for a free function its par
 A library function or constructor whose declaration states no lifetimes, given an argument that may hold a borrow (a
 reference, a view, or a library class such as a task whose frame borrows), and returning a library class or one that
 holds a view, is taken to keep every such argument: its result borrows them, and a method's result borrows the object
-too. A library class passed by rvalue reference is moved in, so the result takes what it borrows. `Lifetimebound` in
+too; a std result that holds such a class (`std::unique_ptr<task>`, `std::optional<awaitable>`) counts as one. A temporary passed by rvalue reference is moved in, so the result takes only what it borrows; a named object passed by rvalue reference (`std::move(t)`) may be kept by reference, so the result borrows it too. `Lifetimebound` in
 the notes, `[[clang::lifetimebound]]` or `[[clang::lifetimes]]` say exactly what it keeps instead. Because the borrow
 checker cannot follow a construction inside `std::make_unique`, `std::make_shared` or `emplace`, a library class with
 such a constructor may be built there only from no arguments.

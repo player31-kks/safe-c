@@ -831,6 +831,35 @@ static bool isSafeCXXOpaqueLibraryClass(QualType T) {
          isInSafeCXXSystemHeader(RD);
 }
 
+// A std template result that names a library class or a borrow-holding type
+// among its template arguments (unique_ptr<task>, optional<awaitable>,
+// pair<int, task>): it may hold what that class holds.
+static bool stdResultMayHoldLibraryBorrow(QualType T, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  T = T.getNonReferenceType();
+  while (T->isPointerType() || T->isArrayType())
+    T = T->isPointerType() ? T->getPointeeType()
+                           : QualType(T->getPointeeOrArrayElementType(), 0);
+  if (isSafeCXXOpaqueLibraryClass(T) || containsSafeCXXBorrow(T))
+    return true;
+  const auto *CTSD =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl());
+  if (!CTSD || !isInStlNamespace(CTSD))
+    return false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() == TemplateArgument::Type &&
+        stdResultMayHoldLibraryBorrow(A.getAsType(), Depth + 1))
+      return true;
+    if (A.getKind() == TemplateArgument::Pack)
+      for (const TemplateArgument &P : A.pack_elements())
+        if (P.getKind() == TemplateArgument::Type &&
+            stdResultMayHoldLibraryBorrow(P.getAsType(), Depth + 1))
+          return true;
+  }
+  return false;
+}
+
 static bool isSafeCXXLibraryArgThatMayBorrow(QualType T) {
   return canCarryAnyBorrow(T) || isSafeCXXOpaqueLibraryClass(T);
 }
@@ -887,7 +916,8 @@ bool isSafeCXXLibraryDefaultTie(const FunctionDecl *FD) {
   // (safeCXXElidedLifetimeBound). A view class's constructor has its own rule.
   if (R->isReferenceType() || R->isPointerType() || isGslPointerType(R) ||
       !R->isRecordType() ||
-      !(containsSafeCXXBorrow(R) || isSafeCXXOpaqueLibraryClass(R)))
+      !(containsSafeCXXBorrow(R) || isSafeCXXOpaqueLibraryClass(R) ||
+        stdResultMayHoldLibraryBorrow(R)))
     return false;
   // A promise's get_return_object builds the result from the frame, which
   // the coroutine's own rule ties to its arguments (isSafeCXXCoroutine).
