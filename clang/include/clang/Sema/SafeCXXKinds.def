@@ -1,0 +1,609 @@
+//===--- SafeCXXKinds.def - What Safe C++ does with each Stmt kind -*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Every concrete statement and expression kind in StmtNodes.td, once, with
+// what -fsafe-cxx does with it. The switch that includes this file
+// (kindStatus in SemaSafeCXX.cpp) has no default and makes -Wswitch an error,
+// so a kind missing here, a misspelled or abstract kind (no such StmtClass)
+// and a kind listed twice (duplicate case) all fail the build: a kind added
+// upstream has to be classified before the compiler builds.
+//
+// SAFE_CXX_KIND(Kind, Status, Fix, Why)
+//   Modeled          the borrow checker follows it; Why names the function
+//                    that does (FactsGenerator unless said)
+//   Irrelevant       it cannot carry or create a borrow; Why says why
+//   Refused          always refused, with Fix as the suggestion ("" for none)
+//   RefusedOwn       a BanVisitor visitor refuses it with its own message,
+//                    sometimes only in some forms (named in Why)
+//   RefusedIfBorrow  the borrow checker does not follow it: accepted only
+//                    where it is a prvalue whose type cannot hold a borrow
+//   NotCxx           another language's kind (ObjC, OpenMP, OpenACC, HLSL,
+//                    CUDA, SYCL, MS, bounds-safety); refused if reached
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef SAFE_CXX_KIND
+#error define SAFE_CXX_KIND(Kind, Status, Fix, Why) before including this file
+#endif
+
+// Statements
+SAFE_CXX_KIND(NullStmt, Irrelevant, "",
+              "does nothing")
+SAFE_CXX_KIND(CompoundStmt, Modeled, "",
+              "scope ends come from the CFG (FactsGenerator::handleLifetimeEnds)")
+SAFE_CXX_KIND(IfStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; init, condition variable and condition are elements of their own")
+SAFE_CXX_KIND(SwitchStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; init, condition variable and condition are elements of their own")
+SAFE_CXX_KIND(WhileStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; condition variable and condition are elements of their own")
+SAFE_CXX_KIND(DoStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; the condition is an element of its own")
+SAFE_CXX_KIND(ForStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; init, condition and increment are elements of their own")
+SAFE_CXX_KIND(GotoStmt, Refused, "use a loop with break or continue, or return",
+              "an unstructured jump")
+SAFE_CXX_KIND(IndirectGotoStmt, Refused, "use a switch",
+              "a computed goto")
+SAFE_CXX_KIND(ReturnStmt, Modeled, "",
+              "FactsGenerator::VisitReturnStmt")
+SAFE_CXX_KIND(DeferStmt, NotCxx, "",
+              "C2y defer")
+SAFE_CXX_KIND(DeclStmt, Modeled, "",
+              "FactsGenerator::VisitDeclStmt")
+SAFE_CXX_KIND(CaseStmt, Irrelevant, "",
+              "a label: control flow only")
+SAFE_CXX_KIND(DefaultStmt, Irrelevant, "",
+              "a label: control flow only")
+SAFE_CXX_KIND(CapturedStmt, NotCxx, "",
+              "OpenMP outlined region")
+SAFE_CXX_KIND(UnresolvedSYCLKernelCallStmt, NotCxx, "",
+              "SYCL")
+SAFE_CXX_KIND(SYCLKernelCallStmt, NotCxx, "",
+              "SYCL")
+SAFE_CXX_KIND(ContinueStmt, Irrelevant, "",
+              "control flow only")
+SAFE_CXX_KIND(BreakStmt, Irrelevant, "",
+              "control flow only")
+SAFE_CXX_KIND(LabelStmt, Refused, "use a loop with break or continue, or return",
+              "a goto target")
+SAFE_CXX_KIND(AttributedStmt, Irrelevant, "",
+              "attributes on a statement; the statement is visited on its own ([[clang::suppress]] in BanVisitor::TraverseAttributedStmt)")
+SAFE_CXX_KIND(GCCAsmStmt, RefusedOwn, "",
+              "BanVisitor::VisitAsmStmt")
+SAFE_CXX_KIND(MSAsmStmt, RefusedOwn, "",
+              "BanVisitor::VisitAsmStmt")
+SAFE_CXX_KIND(CXXCatchStmt, Modeled, "",
+              "FactsGenerator::run ends the try block's locals at the handler; BanVisitor::VisitCXXCatchStmt")
+SAFE_CXX_KIND(CXXTryStmt, Irrelevant, "",
+              "control flow: the CFG gives its edges; handlers are CXXCatchStmt")
+SAFE_CXX_KIND(CXXForRangeStmt, Modeled, "",
+              "FactsGenerator::trackLoopElements; begin, end and loop variable are DeclStmts of their own")
+SAFE_CXX_KIND(CoroutineBodyStmt, Modeled, "",
+              "BanVisitor::VisitCoroutineBodyStmt (trusted promise only) and AwaitFrameChecker; the result borrows the arguments (isSafeCXXCoroutine)")
+SAFE_CXX_KIND(CoreturnStmt, Modeled, "",
+              "BanVisitor::VisitCoreturnStmt refuses an operand that can hold a borrow")
+SAFE_CXX_KIND(CXXExpansionStmtPattern, Refused, "use a loop or a fold over a parameter pack",
+              "a C++26 expansion statement")
+SAFE_CXX_KIND(CXXExpansionStmtInstantiation, Refused, "use a loop or a fold over a parameter pack",
+              "a C++26 expansion statement")
+SAFE_CXX_KIND(SEHTryStmt, NotCxx, "",
+              "MS structured exception handling")
+SAFE_CXX_KIND(SEHExceptStmt, NotCxx, "",
+              "MS structured exception handling")
+SAFE_CXX_KIND(SEHFinallyStmt, NotCxx, "",
+              "MS structured exception handling")
+SAFE_CXX_KIND(SEHLeaveStmt, NotCxx, "",
+              "MS structured exception handling")
+SAFE_CXX_KIND(MSDependentExistsStmt, NotCxx, "",
+              "MS __if_exists")
+
+// Names, literals, operators
+SAFE_CXX_KIND(PredefinedExpr, Irrelevant, "",
+              "__func__: a static array, never freed")
+SAFE_CXX_KIND(DeclRefExpr, Modeled, "",
+              "FactsGenerator::VisitDeclRefExpr")
+SAFE_CXX_KIND(IntegerLiteral, Irrelevant, "",
+              "a number")
+SAFE_CXX_KIND(FixedPointLiteral, NotCxx, "",
+              "Embedded C fixed point")
+SAFE_CXX_KIND(FloatingLiteral, Irrelevant, "",
+              "a number")
+SAFE_CXX_KIND(ImaginaryLiteral, Refused, "use std::complex",
+              "a GNU complex literal")
+SAFE_CXX_KIND(StringLiteral, Irrelevant, "",
+              "a static array, never freed or written")
+SAFE_CXX_KIND(CharacterLiteral, Irrelevant, "",
+              "a number")
+SAFE_CXX_KIND(CXXBoolLiteralExpr, Irrelevant, "",
+              "a number")
+SAFE_CXX_KIND(CXXNullPtrLiteralExpr, Modeled, "",
+              "FactsGenerator::VisitCXXNullPtrLiteralExpr")
+SAFE_CXX_KIND(GNUNullExpr, Irrelevant, "",
+              "__null: an integer zero, borrows nothing")
+SAFE_CXX_KIND(UserDefinedLiteral, Modeled, "",
+              "FactsGenerator::VisitCallExpr (a call to the literal operator)")
+SAFE_CXX_KIND(ParenExpr, Modeled, "",
+              "OriginManager::getOrCreateList looks through it")
+SAFE_CXX_KIND(UnaryOperator, Modeled, "",
+              "FactsGenerator::VisitUnaryOperator")
+SAFE_CXX_KIND(BinaryOperator, Modeled, "",
+              "FactsGenerator::VisitBinaryOperator")
+SAFE_CXX_KIND(CompoundAssignOperator, Modeled, "",
+              "FactsGenerator::VisitBinaryOperator")
+SAFE_CXX_KIND(ConditionalOperator, Modeled, "",
+              "FactsGenerator::VisitAbstractConditionalOperator")
+SAFE_CXX_KIND(BinaryConditionalOperator, Refused, "write a ? a : b",
+              "the GNU a ?: b")
+SAFE_CXX_KIND(CXXRewrittenBinaryOperator, Modeled, "",
+              "FactsGenerator::VisitCXXRewrittenBinaryOperator (flows the rewritten form, a call to operator== or operator<=>)")
+SAFE_CXX_KIND(OffsetOfExpr, Refused, "name the member",
+              "offsetof")
+SAFE_CXX_KIND(UnaryExprOrTypeTraitExpr, Irrelevant, "",
+              "sizeof or alignof: a number, operand not evaluated (BanVisitor::TraverseUnaryExprOrTypeTraitExpr)")
+SAFE_CXX_KIND(TypeTraitExpr, Irrelevant, "",
+              "a bool, nothing evaluated")
+SAFE_CXX_KIND(ArrayTypeTraitExpr, Refused, "use std::rank or std::extent",
+              "an MS array trait")
+SAFE_CXX_KIND(ExpressionTraitExpr, Refused, "",
+              "an MS expression trait")
+SAFE_CXX_KIND(CXXNoexceptExpr, Irrelevant, "",
+              "a bool, operand not evaluated (BanVisitor::TraverseCXXNoexceptExpr)")
+SAFE_CXX_KIND(ConceptSpecializationExpr, Irrelevant, "",
+              "a bool, nothing evaluated")
+SAFE_CXX_KIND(RequiresExpr, Irrelevant, "",
+              "a bool, nothing evaluated")
+SAFE_CXX_KIND(SizeOfPackExpr, Irrelevant, "",
+              "a number")
+SAFE_CXX_KIND(GenericSelectionExpr, Refused, "use overloads or if constexpr",
+              "C _Generic")
+SAFE_CXX_KIND(ChooseExpr, Refused, "use if constexpr",
+              "__builtin_choose_expr")
+SAFE_CXX_KIND(AddrLabelExpr, Refused, "use a switch",
+              "&&label")
+SAFE_CXX_KIND(StmtExpr, Refused, "use a lambda called in place",
+              "a GNU statement expression")
+SAFE_CXX_KIND(AtomicExpr, Refused, "use std::atomic",
+              "an __atomic or __c11_atomic builtin")
+SAFE_CXX_KIND(SourceLocExpr, Refused, "",
+              "__builtin_FILE, __builtin_LINE, __builtin_source_location")
+SAFE_CXX_KIND(EmbedExpr, Refused, "",
+              "#embed data")
+SAFE_CXX_KIND(ShuffleVectorExpr, Refused, "",
+              "a vector builtin")
+SAFE_CXX_KIND(ConvertVectorExpr, Refused, "",
+              "a vector builtin")
+SAFE_CXX_KIND(ExtVectorElementExpr, Refused, "",
+              "a vector element")
+SAFE_CXX_KIND(MatrixSingleSubscriptExpr, Refused, "",
+              "a matrix extension subscript")
+SAFE_CXX_KIND(MatrixSubscriptExpr, Refused, "",
+              "a matrix extension subscript")
+SAFE_CXX_KIND(MatrixElementExpr, Refused, "",
+              "a matrix extension element")
+SAFE_CXX_KIND(BlockExpr, Refused, "use a lambda",
+              "a block (^{...})")
+SAFE_CXX_KIND(CXXReflectExpr, Refused, "",
+              "reflection")
+SAFE_CXX_KIND(CXXExpansionSelectExpr, Refused, "use a loop or a fold over a parameter pack",
+              "a C++26 expansion statement")
+SAFE_CXX_KIND(PseudoObjectExpr, Refused, "",
+              "a property or a builtin with a rewritten form")
+SAFE_CXX_KIND(RecoveryExpr, Refused, "",
+              "error recovery: the program already has an error")
+SAFE_CXX_KIND(AsTypeExpr, NotCxx, "",
+              "OpenCL as_type")
+
+// Calls, members, objects
+SAFE_CXX_KIND(CallExpr, Modeled, "",
+              "FactsGenerator::VisitCallExpr")
+SAFE_CXX_KIND(CXXMemberCallExpr, Modeled, "",
+              "FactsGenerator::VisitCXXMemberCallExpr")
+SAFE_CXX_KIND(CXXOperatorCallExpr, Modeled, "",
+              "FactsGenerator::VisitCXXOperatorCallExpr")
+SAFE_CXX_KIND(CUDAKernelCallExpr, NotCxx, "",
+              "CUDA kernel launch")
+SAFE_CXX_KIND(MemberExpr, Modeled, "",
+              "FactsGenerator::VisitMemberExpr")
+SAFE_CXX_KIND(ArraySubscriptExpr, Modeled, "",
+              "FactsGenerator::VisitArraySubscriptExpr; BanVisitor::VisitArraySubscriptExpr allows only checked shapes")
+SAFE_CXX_KIND(CXXThisExpr, Modeled, "",
+              "OriginManager::getOrCreateList gives it the implicit object's origins")
+SAFE_CXX_KIND(CXXConstructExpr, Modeled, "",
+              "FactsGenerator::VisitCXXConstructExpr")
+SAFE_CXX_KIND(CXXTemporaryObjectExpr, Modeled, "",
+              "FactsGenerator::VisitCXXConstructExpr")
+SAFE_CXX_KIND(CXXInheritedCtorInitExpr, RefusedIfBorrow, "",
+              "only in an inheriting constructor the compiler writes, which the checker does not walk")
+SAFE_CXX_KIND(CXXScalarValueInitExpr, Irrelevant, "",
+              "T(): zero or null, borrows nothing")
+SAFE_CXX_KIND(CXXDefaultArgExpr, Modeled, "",
+              "FactsGenerator::VisitCXXDefaultArgExpr; the argument itself by SafeCXXCheckDefaultArg")
+SAFE_CXX_KIND(CXXDefaultInitExpr, Modeled, "",
+              "FactsGenerator::VisitCXXDefaultInitExpr; the initializer itself by SafeCXXCheckFieldInit")
+SAFE_CXX_KIND(InitListExpr, Modeled, "",
+              "FactsGenerator::VisitInitListExpr; BanVisitor::VisitInitListExpr")
+SAFE_CXX_KIND(CXXParenListInitExpr, RefusedIfBorrow,
+              "give the class a constructor taking what it borrows",
+              "the borrow checker does not follow T(a, b) aggregate initialization")
+SAFE_CXX_KIND(DesignatedInitExpr, Irrelevant, "",
+              "only in the written form of a braced list; the checker uses the semantic InitListExpr")
+SAFE_CXX_KIND(DesignatedInitUpdateExpr, Refused, "initialize each member once",
+              "a designator that overrides part of an earlier initializer")
+SAFE_CXX_KIND(ImplicitValueInitExpr, Irrelevant, "",
+              "zero or null, borrows nothing")
+SAFE_CXX_KIND(NoInitExpr, Refused, "",
+              "a member left without an initializer by a designator override")
+SAFE_CXX_KIND(ArrayInitLoopExpr, Refused, "use std::array",
+              "an array copied element by element (lambda capture or structured binding of an array)")
+SAFE_CXX_KIND(ArrayInitIndexExpr, Refused, "use std::array",
+              "an array copied element by element")
+SAFE_CXX_KIND(ParenListExpr, RefusedIfBorrow, "",
+              "only in templates and vector literals")
+SAFE_CXX_KIND(CompoundLiteralExpr, Refused, "use a braced temporary, T{...}",
+              "a C compound literal")
+SAFE_CXX_KIND(CXXStdInitializerListExpr, Modeled, "",
+              "FactsGenerator::VisitCXXStdInitializerListExpr; BanVisitor::VisitCXXStdInitializerListExpr")
+SAFE_CXX_KIND(LambdaExpr, Modeled, "",
+              "FactsGenerator::VisitLambdaExpr; the body is checked as its own function")
+SAFE_CXX_KIND(CXXThrowExpr, Modeled, "",
+              "FactsGenerator::VisitCXXThrowExpr; BanVisitor::VisitCXXThrowExpr refuses throwing a borrow")
+SAFE_CXX_KIND(CXXTypeidExpr, Refused, "use a virtual function",
+              "typeid")
+SAFE_CXX_KIND(CXXUuidofExpr, NotCxx, "",
+              "MS __uuidof")
+SAFE_CXX_KIND(VAArgExpr, RefusedOwn, "",
+              "BanVisitor::VisitVAArgExpr")
+SAFE_CXX_KIND(CXXNewExpr, RefusedOwn, "",
+              "BanVisitor::VisitCXXNewExpr (FactsGenerator::VisitCXXNewExpr models it for the warning)")
+SAFE_CXX_KIND(CXXDeleteExpr, RefusedOwn, "",
+              "BanVisitor::VisitCXXDeleteExpr")
+SAFE_CXX_KIND(CXXPseudoDestructorExpr, RefusedOwn, "",
+              "BanVisitor::VisitCXXPseudoDestructorExpr")
+
+// Casts (the cast kind is checked by isAllowedCast)
+SAFE_CXX_KIND(ImplicitCastExpr, Modeled, "",
+              "FactsGenerator::VisitCastExpr")
+SAFE_CXX_KIND(CStyleCastExpr, Modeled, "",
+              "FactsGenerator::VisitCastExpr; BanVisitor::checkCStyleCast refuses pointer and reference targets")
+SAFE_CXX_KIND(CXXFunctionalCastExpr, Modeled, "",
+              "FactsGenerator::VisitCXXFunctionalCastExpr; BanVisitor::checkCStyleCast")
+SAFE_CXX_KIND(CXXStaticCastExpr, Modeled, "",
+              "FactsGenerator::VisitCastExpr; BanVisitor::VisitCXXStaticCastExpr refuses downcasts and void* casts")
+SAFE_CXX_KIND(CXXDynamicCastExpr, Modeled, "",
+              "FactsGenerator::VisitCastExpr")
+SAFE_CXX_KIND(CXXReinterpretCastExpr, RefusedOwn, "",
+              "BanVisitor::VisitCXXReinterpretCastExpr")
+SAFE_CXX_KIND(CXXConstCastExpr, RefusedOwn, "",
+              "BanVisitor::VisitCXXConstCastExpr")
+SAFE_CXX_KIND(CXXAddrspaceCastExpr, NotCxx, "",
+              "OpenCL addrspace_cast")
+SAFE_CXX_KIND(BuiltinBitCastExpr, RefusedOwn, "",
+              "BanVisitor::VisitBuiltinBitCastExpr refuses a type with pointers; without one it carries no borrow")
+
+// Temporaries and the compiler's own nodes
+SAFE_CXX_KIND(MaterializeTemporaryExpr, Modeled, "",
+              "FactsGenerator::VisitMaterializeTemporaryExpr")
+SAFE_CXX_KIND(CXXBindTemporaryExpr, Modeled, "",
+              "FactsGenerator::VisitCXXBindTemporaryExpr")
+SAFE_CXX_KIND(ExprWithCleanups, Modeled, "",
+              "OriginManager::getOrCreateList looks through it")
+SAFE_CXX_KIND(ConstantExpr, Irrelevant, "",
+              "a constant: its value can point only at static storage")
+SAFE_CXX_KIND(OpaqueValueExpr, Modeled, "",
+              "OriginManager::getOrCreateList uses its source expression's origins")
+SAFE_CXX_KIND(SubstNonTypeTemplateParmExpr, Irrelevant, "",
+              "a template argument: a constant, so it can point only at static storage")
+
+// Templates (an uninstantiated template is not checked; an instantiation has none of these)
+SAFE_CXX_KIND(DependentScopeDeclRefExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(CXXUnresolvedConstructExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(CXXDependentScopeMemberExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(DependentTemplateIdExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(UnresolvedLookupExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(UnresolvedMemberExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(SubstNonTypeTemplateParmPackExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(FunctionParmPackExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(DependentCoawaitExpr, Refused, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(PackExpansionExpr, RefusedIfBorrow, "",
+              "only in uninstantiated templates")
+SAFE_CXX_KIND(CXXFoldExpr, RefusedIfBorrow, "",
+              "instantiation expands it into the operators it names")
+SAFE_CXX_KIND(PackIndexingExpr, Refused, "use std::get on a tuple",
+              "a C++26 pack index")
+
+// Coroutines
+SAFE_CXX_KIND(CoawaitExpr, Modeled, "",
+              "BanVisitor::VisitCoawaitExpr: trusted awaiters only, and what it hands back must be owned; AwaitFrameChecker")
+SAFE_CXX_KIND(CoyieldExpr, RefusedIfBorrow, "",
+              "the operand is checked by BanVisitor::TraverseCoyieldExpr; what the promise hands back is not followed")
+
+// Another language's kinds
+SAFE_CXX_KIND(ObjCAtTryStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAtCatchStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAtFinallyStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAtThrowStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAtSynchronizedStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCForCollectionStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAutoreleasePoolStmt, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(SYCLUniqueStableNameExpr, NotCxx, "",
+              "SYCL")
+SAFE_CXX_KIND(ArraySectionExpr, NotCxx, "",
+              "OpenMP and OpenACC array sections")
+SAFE_CXX_KIND(OMPIteratorExpr, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPArrayShapingExpr, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(ObjCStringLiteral, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCBoxedExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCArrayLiteral, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCDictionaryLiteral, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCEncodeExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCMessageExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCSelectorExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCProtocolExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCIvarRefExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCPropertyRefExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCIsaExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCIndirectCopyRestoreExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCBoolLiteralExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCSubscriptRefExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCAvailabilityCheckExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(ObjCBridgedCastExpr, NotCxx, "",
+              "Objective-C")
+SAFE_CXX_KIND(MSPropertyRefExpr, NotCxx, "",
+              "MS __declspec(property)")
+SAFE_CXX_KIND(MSPropertySubscriptExpr, NotCxx, "",
+              "MS __declspec(property)")
+SAFE_CXX_KIND(AssumptionExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(BoundsSafetyPointerPromotionExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(ForgePtrExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(GetBoundExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(PredefinedBoundsCheckExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(BoundsCheckExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(MaterializeSequenceExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(TerminatedByToIndexableExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(TerminatedByFromIndexableExpr, NotCxx, "",
+              "-fbounds-safety (C only)")
+SAFE_CXX_KIND(OMPCanonicalLoop, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMetaDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTileDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPStripeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPUnrollDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPReverseDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPSplitDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPInterchangeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPFlattenDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPFuseDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPSectionsDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPSectionDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPSingleDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMasterDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPCriticalDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMasterDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelSectionsDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskyieldDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPBarrierDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskwaitDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskgroupDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPFlushDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDepobjDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPScanDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPOrderedStandaloneDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPOrderedBlockAssocDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPAtomicDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetDataDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetEnterDataDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetExitDataDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetParallelDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetParallelForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetUpdateDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPCancellationPointDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPCancelDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPScopeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTaskLoopSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMasterTaskLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMasterTaskLoopSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMasterTaskLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMasterTaskLoopSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMaskedTaskLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMaskedTaskLoopSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMaskedTaskLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMaskedTaskLoopSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDistributeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDistributeParallelForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDistributeParallelForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDistributeSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetParallelForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsDistributeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsDistributeSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsDistributeParallelForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsDistributeParallelForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsDistributeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsDistributeParallelForDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsDistributeParallelForSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsDistributeSimdDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPInteropDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPDispatchDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPMaskedDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelMaskedDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTeamsGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetTeamsGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPParallelGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetParallelGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPTargetGenericLoopDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPAssumeDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OMPErrorDirective, NotCxx, "",
+              "OpenMP")
+SAFE_CXX_KIND(OpenACCComputeConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCLoopConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCCombinedConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCDataConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCEnterDataConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCExitDataConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCHostDataConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCWaitConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCInitConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCShutdownConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCSetConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCUpdateConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCAtomicConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCCacheConstruct, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(OpenACCAsteriskSizeExpr, NotCxx, "",
+              "OpenACC")
+SAFE_CXX_KIND(HLSLOutArgExpr, NotCxx, "",
+              "HLSL")
+
+#undef SAFE_CXX_KIND
