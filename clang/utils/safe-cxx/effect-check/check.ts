@@ -10,6 +10,8 @@
 //   --only <substring of case name>   run a subset (skips the case-count floor)
 //   --override tag::method=effect     pretend the notes say this (gate self-test)
 //   --cxx <clang++>  --keep <dir> (keep the generated sources and binaries)
+//   --coverage-only                   only the note coverage check below
+//   --safecxx <clang++>               the fork compiler for it (or SAFECXX)
 //
 // A `reads` case also holds an iterator to the element across the call and
 // checks it still names it. Before running, every `reads` member is looked up
@@ -20,6 +22,10 @@
 // that is not in SKIP below, a SKIP entry whose member a compile probe finds
 // after all, a reads member with no const overload, a compile error, fewer
 // cases than MIN_CASES, or fewer entries checked or skipped than the notes have.
+//
+// Then coverage: the fork compiler lists every std member the spike programs
+// and ports call that needs a note and has none (-fsafe-cxx-check-effect-notes).
+// Any such member fails the gate, as does a file it did not finish.
 
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir, availableParallelism } from "os";
@@ -66,12 +72,22 @@ const SKIP: Record<string, string> = {
 type Effect = "reads" | "keeps-elements" | "invalidates";
 interface Entry { tag: string; method: string; effect: Effect; where?: string }
 
+const NOT_CONTAINERS = new Set([
+  "__bounded_iter", "__static_bounded_iter", "__wrap_iter", "__map_iterator", "__map_const_iterator",
+  "__tree_iterator", "__tree_const_iterator", "__deque_iterator", "reverse_iterator", "initializer_list",
+  "__set_node_handle_specifics",
+]);
+
 function readNotes(): Entry[] {
   const y = Bun.YAML.parse(require("fs").readFileSync(NOTES, "utf8")) as any;
   const out: Entry[] = [];
   const walk = (ns: any) => {
     if (ns.Name !== "std") return;
     for (const t of ns.Tags ?? [])
+      // An iterator or a node handle holds no elements of its own: what
+      // its operator* hands out is the element the container's begin, find or
+      // extract entry already checks here.
+      if (!NOT_CONTAINERS.has(t.Name))
       for (const m of t.Methods ?? [])
         if (m.SafeCXXEffect)
           out.push({ tag: t.Name, method: m.Name, effect: m.SafeCXXEffect,
@@ -431,7 +447,61 @@ function summarize(err: string): string {
   return (pick.length ? pick : lines.filter((l) => l.trim()).slice(-3)).map((l) => l.trim()).join("\n      ");
 }
 
+// ---- coverage: every std member the Safe C++ programs call has a note ----
+
+// Safe C++ reads a std member's effect from its note alone and takes a member
+// with none at its worst, so a missing note shows up only as a refused
+// program. This names it instead: the fork's compiler, with
+// -fsafe-cxx-check-effect-notes, lists each std member a file calls that has
+// no note, over the same programs and ports the cxx gate builds.
+const SAFECXX = opt("--safecxx") ?? process.env.SAFECXX ?? join(REPO, "build.noindex/bin/clang++");
+const SPIKE = join(REPO, "clang/utils/safe-cxx/spike");
+// A floor under today's count (about 2,650 files): a glob that stops matching
+// must fail, not pass with nothing checked.
+const MIN_COVERAGE_FILES = 2500;
+
+async function coverage(): Promise<boolean> {
+  const { readdirSync, existsSync } = require("fs");
+  const files: { src: string; cwd?: string }[] = [];
+  for (const d of ["good", "bad", "trap"])
+    for (const f of readdirSync(join(SPIKE, d)).sort())
+      if (f.endsWith(".cpp")) files.push({ src: join(SPIKE, d, f) });
+  const ports = join(REPO, "clang/utils/safe-cxx/ports");
+  for (const p of readdirSync(ports).sort()) {
+    const dir = join(ports, p);
+    const cpp = existsSync(join(dir, "main.cpp")) ? ["main.cpp"]
+      : (readdirSync(dir) as string[]).filter((f) => f.endsWith(".cpp")).sort().slice(0, 1);
+    if (cpp.length) files.push({ src: join(dir, cpp[0]), cwd: dir });
+  }
+  const flags = ["-std=c++23", "-fsafe-cxx", "-w", "-fsyntax-only", "-ferror-limit=0", "-isystem", join(SPIKE, "include"),
+    "-isystem", join(REPO, "safe-cxx-std"), "-isysroot", SDK, "-isystem", `${SDK}/usr/include/c++/v1`,
+    "-Xclang", "-fsafe-cxx-check-effect-notes"];
+  const missing = new Map<string, string[]>();
+  const silent: string[] = [];
+  let calls = 0;
+  await pool(files, JOBS, async ({ src, cwd }) => {
+    const p = Bun.spawn([SAFECXX, ...flags, src], { cwd, stdout: "pipe", stderr: "pipe" });
+    const err = await new Response(p.stderr).text();
+    await p.exited;
+    const done = /checked the effect notes of (\d+) standard library members/.exec(err);
+    // A file the compiler stopped on before the end (a crash, a fatal error)
+    // checked nothing.
+    if (!done) { silent.push(src.slice(REPO.length + 1)); return; }
+    calls += +done[1];
+    for (const m of err.matchAll(/no effect note for 'std::([^']+)'/g))
+      missing.set(m[1], [...(missing.get(m[1]) ?? []), src.slice(REPO.length + 1)]);
+  });
+  console.log(`\nnote coverage: ${files.length} files, ${calls} std member calls, ${missing.size} members with no note`);
+  for (const [k, fs] of [...missing].sort())
+    console.log(`  NO NOTE std::${k} (${fs.length} files, e.g. ${fs[0]})`);
+  for (const f of silent.slice(0, 10)) console.log(`  NOT CHECKED ${f}`);
+  const few = files.length < MIN_COVERAGE_FILES;
+  if (few) console.log(`  only ${files.length} files, expected at least ${MIN_COVERAGE_FILES}`);
+  return !(missing.size || silent.length || few || calls === 0);
+}
+
 async function main() {
+  if (args.includes("--coverage-only")) process.exit((await coverage()) ? 0 : 1);
   const t0 = performance.now();
   const entries = readNotes();
   const { tus, covered, skipped, missing } = plan(entries);
@@ -529,7 +599,8 @@ async function main() {
     `${compileFail ? `, ${compileFail} TU(s) failed to compile` : ""}${tooFew ? `, below the floor of ${MIN_CASES}` : ""}` +
     `, ${secs}s`);
   if (!keep) rmSync(work, { recursive: true, force: true });
-  const bad = fails.length || missing.length || compileFail || tooFew || results.length === 0 ||
+  const noted = only ? true : await coverage();
+  const bad = !noted || fails.length || missing.length || compileFail || tooFew || results.length === 0 ||
     skipWrong.length || noConst.length || short;
   process.exit(bad ? 1 : 0);
 }
