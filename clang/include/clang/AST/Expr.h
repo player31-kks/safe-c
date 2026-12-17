@@ -847,6 +847,13 @@ public:
   bool EvaluateAsTerminatorValue(
       llvm::APSInt &Result, const ASTContext &Ctx,
       SideEffectsKind AllowSideEffects = SE_NoSideEffects) const;
+
+  /// This is a BoundsSafetyPointerCast to a __counted_by or __sized_by
+  /// pointer. Returns true if its operand is a constant pointer whose bounds
+  /// have room for \p Count, the count the caller resolved (for a struct
+  /// field, from the sibling count field's initializer).
+  bool isCountedPointerCastConstantWithCount(const ASTContext &Ctx,
+                                             const llvm::APSInt &Count) const;
   /* TO_UPSTREAM(BoundsSafety) OFF*/
 
   bool EvaluateCharRangeAsString(std::string &Result,

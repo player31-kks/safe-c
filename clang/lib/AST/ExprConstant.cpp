@@ -10620,6 +10620,80 @@ static bool EvaluatePointer(const Expr* E, LValue& Result, EvalInfo &Info,
   return PointerExprEvaluator(Info, Result, InvalidBaseOK).Visit(E);
 }
 
+/* TO_UPSTREAM(BoundsSafety) ON */
+/// Whether \p Result, the evaluated operand of the BoundsSafetyPointerCast
+/// \p E to a __single or count-attributed pointer, has room for
+/// \p ItemCount elements (bytes for __sized_by).
+static bool countedCastHasRoom(EvalInfo &Info, const CastExpr *E,
+                               LValue &Result, const APSInt &ItemCount) {
+  auto &SubObj = Result.getLValueDesignator();
+  QualType PointeeTy = E->getType()->getAs<PointerType>()->getPointeeType();
+
+  // A cast to another pointee type, such as (unsigned char *)"mp4",
+  // invalidates the designator, but the complete object and the byte
+  // offset into it are still known, so measure the room in bytes. A forged
+  // pointer's bounds are not the object's; leave it to the check below.
+  if (SubObj.Invalid && !Result.isForgeBidi() && !Result.isForgeSingle() &&
+      !Result.isForgeTerminatedBy()) {
+    if (!Result.Base || Result.InvalidBase)
+      return false;
+    QualType ObjTy = getType(Result.Base);
+    if (ObjTy.isNull() || ObjTy->isIncompleteType() ||
+        PointeeTy->isIncompleteType() || Result.Offset.isNegative())
+      return false;
+    if (ItemCount.isNegative())
+      return false;
+    APInt Need = ItemCount.zextOrTrunc(64);
+    const auto *DCP = E->getType()->getAs<CountAttributedType>();
+    if (!DCP || !DCP->isCountInBytes()) {
+      bool Overflow;
+      Need = Need.umul_ov(
+          APInt(64, Info.Ctx.getTypeSizeInChars(PointeeTy).getQuantity()),
+          Overflow);
+      if (Overflow)
+        return false;
+    }
+    APInt Room(
+        64, (Info.Ctx.getTypeSizeInChars(ObjTy) - Result.Offset).getQuantity());
+    return Need.ule(Room);
+  }
+
+  // ensure that there is room for at least that many elements
+  auto MaxAdjustment = SubObj.validIndexAdjustments().second;
+  return ItemCount <= MaxAdjustment;
+}
+
+bool Expr::isCountedPointerCastConstantWithCount(const ASTContext &Ctx,
+                                                 const APSInt &Count) const {
+  assert(!isValueDependent() &&
+         "Expression evaluator can't be called on a dependent expression.");
+  const auto *CE = dyn_cast<CastExpr>(IgnoreParens());
+  if (!CE || CE->getCastKind() != CK_BoundsSafetyPointerCast)
+    return false;
+  const auto *DCP = CE->getType()->getAs<CountAttributedType>();
+  if (!DCP || CE->getType()->isDynamicRangePointerType())
+    return false;
+  const Expr *Sub = CE->getSubExpr();
+  if (Sub->isValueDependent())
+    return false;
+
+  Expr::EvalStatus Status;
+  EvalInfo Info(Ctx, /*SProxy=*/nullptr, Status, EvaluationMode::ConstantFold);
+  Info.InConstantContext = true;
+  LValue Result;
+  if (!EvaluatePointer(Sub, Result, Info) || Status.HasSideEffects)
+    return false;
+
+  // Same rules as the cast's own evaluation: nothing unsafe becomes counted.
+  auto InputFA = Sub->getType()->getAs<PointerType>()->getPointerAttributes();
+  if (InputFA.isUnsafeOrUnspecified() && !Result.IsNullPtr)
+    return false;
+  if (DCP->isOrNull() && Result.IsNullPtr)
+    return true;
+  return countedCastHasRoom(Info, CE, Result, Count);
+}
+/* TO_UPSTREAM(BoundsSafety) OFF */
+
 bool PointerExprEvaluator::VisitBinaryOperator(const BinaryOperator *E) {
   if (E->getOpcode() != BO_Add &&
       E->getOpcode() != BO_Sub)
@@ -11005,39 +11079,7 @@ bool PointerExprEvaluator::VisitCastExpr(const CastExpr *E) {
       ItemCount = APInt(64, 1);
     }
 
-    // A cast to another pointee type, such as (unsigned char *)"mp4",
-    // invalidates the designator, but the complete object and the byte
-    // offset into it are still known, so measure the room in bytes. A forged
-    // pointer's bounds are not the object's; leave it to the check below.
-    if (SubObj.Invalid && !Result.isForgeBidi() && !Result.isForgeSingle() &&
-        !Result.isForgeTerminatedBy()) {
-      if (!Result.Base || Result.InvalidBase)
-        return false;
-      QualType ObjTy = getType(Result.Base);
-      QualType PointeeTy = ResultPtrTy->getPointeeType();
-      if (ObjTy.isNull() || ObjTy->isIncompleteType() ||
-          PointeeTy->isIncompleteType() || Result.Offset.isNegative())
-        return false;
-      if (ItemCount.isNegative())
-        return false;
-      APInt Need = ItemCount.zextOrTrunc(64);
-      const auto *DCP = E->getType()->getAs<CountAttributedType>();
-      if (!DCP || !DCP->isCountInBytes()) {
-        bool Overflow;
-        Need = Need.umul_ov(
-            APInt(64, Info.Ctx.getTypeSizeInChars(PointeeTy).getQuantity()),
-            Overflow);
-        if (Overflow)
-          return false;
-      }
-      APInt Room(64, (Info.Ctx.getTypeSizeInChars(ObjTy) - Result.Offset)
-                         .getQuantity());
-      return Need.ule(Room);
-    }
-
-    // ensure that there is room for at least that many elements
-    auto MaxAdjustment = SubObj.validIndexAdjustments().second;
-    return ItemCount <= MaxAdjustment;
+    return countedCastHasRoom(Info, E, Result, ItemCount);
   }
   /* TO_UPSTREAM(BoundsSafety) OFF */
 

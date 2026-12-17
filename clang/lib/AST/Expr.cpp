@@ -3705,6 +3705,40 @@ const ValueDecl *getUnderlyingDecl(ASTContext &Ctx, const Expr *E) {
     return DRE->getDecl();
   return nullptr;
 }
+
+/// For a count-attributed \p Field whose count is a sibling field, the
+/// constant value of that sibling's initializer in \p ILE.
+std::optional<llvm::APSInt> evaluateSiblingCount(const ASTContext &Ctx,
+                                                 const InitListExpr *ILE,
+                                                 const FieldDecl *Field) {
+  const auto *DCP = Field->getType()->getAs<CountAttributedType>();
+  if (!DCP)
+    return std::nullopt;
+  const auto *DRE =
+      dyn_cast<DeclRefExpr>(DCP->getCountExpr()->IgnoreParenImpCasts());
+  const auto *CountField = DRE ? dyn_cast<FieldDecl>(DRE->getDecl()) : nullptr;
+  const RecordDecl *RD = Field->getParent();
+  if (!CountField || CountField->getParent() != RD || RD->isUnion())
+    return std::nullopt;
+  if (const auto *CXXRD = dyn_cast<CXXRecordDecl>(RD))
+    if (CXXRD->getNumBases())
+      return std::nullopt;
+  // Same element numbering as the field walk in isConstantInitializer.
+  unsigned Index = 0;
+  for (const FieldDecl *F : RD->fields()) {
+    if (F == CountField)
+      break;
+    if (!F->isUnnamedBitField())
+      ++Index;
+  }
+  if (Index >= ILE->getNumInits())
+    return std::nullopt;
+  Expr::EvalResult Result;
+  const Expr *CountInit = ILE->getInit(Index);
+  if (CountInit->isValueDependent() || !CountInit->EvaluateAsInt(Result, Ctx))
+    return std::nullopt;
+  return Result.Val.getInt();
+}
 } // namespace
 
 bool Expr::isConstantInitializer(ASTContext &Ctx, bool IsForRef,
@@ -3860,6 +3894,16 @@ bool Expr::isConstantInitializer(ASTContext &Ctx, bool IsForRef,
                     Elt = FPPE->getPointer();
                   }
                 }
+              } else if (std::optional<llvm::APSInt> Count =
+                             evaluateSiblingCount(Ctx, ILE, Field)) {
+                // Any other constant pointer, such as (u_char *)"mp4": the
+                // cast alone is not a constant because its count names a
+                // field, so check the bounds against the count's initializer.
+                const auto *ICE =
+                    dyn_cast<ImplicitCastExpr>(Elt->IgnoreParens());
+                if (ICE && ICE->getCastKind() == CK_BoundsSafetyPointerCast &&
+                    ICE->isCountedPointerCastConstantWithCount(Ctx, *Count))
+                  Elt = ICE->getSubExpr();
               }
             }
 
