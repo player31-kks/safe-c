@@ -11,8 +11,15 @@
 //   --override tag::method=effect     pretend the notes say this (gate self-test)
 //   --cxx <clang++>  --keep <dir> (keep the generated sources and binaries)
 //
+// A `reads` case also holds an iterator to the element across the call and
+// checks it still names it. Before running, every `reads` member is looked up
+// in the SDK's libc++ declarations: it must have a const overload, since a
+// member with none is one libc++ itself treats as changing the object.
+//
 // Fails closed: a failing case, a reads/keeps-elements entry with no recipe
-// that is not in SKIP below, a compile error, or fewer cases than MIN_CASES.
+// that is not in SKIP below, a SKIP entry whose member a compile probe finds
+// after all, a reads member with no const overload, a compile error, fewer
+// cases than MIN_CASES, or fewer entries checked or skipped than the notes have.
 
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir, availableParallelism } from "os";
@@ -38,7 +45,9 @@ const SDK = (process.env.SDKROOT ||
   Bun.spawnSync(["xcrun", "--show-sdk-path"]).stdout.toString().trim());
 const JOBS = availableParallelism();
 
-// Entries with no recipe, on purpose. Each says why.
+// Entries with no recipe, on purpose. Each says why. A reason that starts
+// "libc++ <class> has no" is checked by a compile probe (`using C::member;`
+// must fail), so a libc++ that adds the member turns this gate red.
 const SKIP: Record<string, string> = {
   // Members libc++ does not declare; the note matches nothing.
   "deque::data": "libc++ deque has no data()",
@@ -277,18 +286,27 @@ function keepsRecipes(family: string, tag: string, m: string): Recipe[] | null {
 }
 
 function recipes(k: Kind, e: Entry): Recipe[] | null {
-  return e.effect === "reads" ? readsRecipes(k.family, e.method) : keepsRecipes(k.family, k.tag, e.method);
+  // A recipe says how to call the member; the effect says what must survive
+  // the call. Either table serves either effect, so a mutating member wrongly
+  // marked `reads` still gets called (and its reference and iterator checked).
+  return readsRecipes(k.family, e.method) ?? keepsRecipes(k.family, k.tag, e.method);
 }
+
+// Kinds whose element an iterator can name (see iter_of in harness.h).
+const ITERABLE = new Set(["vector", "deque", "list", "forward_list", "set", "map", "uset", "umap",
+                          "fset", "fmap", "array", "span", "valarray", "string", "sview"]);
 
 // ---- generation ----
 
 interface CaseInfo { name: string; entry: string; kind: string; recipe: string; state: string; pos: string }
 
-function genCase(k: Kind, rc: Recipe, state: string, pos: number): string {
+function genCase(k: Kind, rc: Recipe, state: string, pos: number, effect: Effect): string {
   const src = rc.from === "o" ? "o" : "c";
   const base = rc.from === "o" ? "50000" : "0";
   const idx = rc.from === "o" ? "1" : `pick(n, ${pos})`;
   const loc = k.locate.replace("SRC", src).replace("BASE", base);
+  // keeps-elements promises nothing about iterators, so only reads checks one.
+  const it = effect === "reads" && ITERABLE.has(k.family);
   return `{
   using C = ${k.decl(state)};
   ${k.build(state)}
@@ -297,12 +315,60 @@ function genCase(k: Kind, rc: Recipe, state: string, pos: number): string {
   auto &r = ${loc};
   const void *addr = &r;
   std::remove_cvref_t<decltype(r)> saved = r;
+  ${it ? `auto it = iter_of(${src}, ${base}, i);\n  CHECK((const void *)&val(*it) == addr, "iterator setup");` : ""}
   ${rc.call};
   CHECK(r == saved, "value changed");
   CHECK(${k.relocate} == addr, "element moved or gone");
+  ${it ? `CHECK((const void *)&val(*it) == addr && val(*it) == saved, "iterator no longer names the element");
+  // Walk it to the end too: a libc++ deque iterator derefs through its element
+  // pointer alone, and only stepping across a block reads its (maybe freed)
+  // block-map pointer.
+  for (auto j = it; j != std::end(${src}); ++j) sink(*j);` : ""}
   (void)n;
 }`;
 }
+
+// ---- static: reads members against the SDK's libc++ declarations ----
+
+// The headers that declare each class. A reads member must have at least one
+// declaration `name(...) const` there.
+const DECL_FILES: Record<string, string[]> = {
+  vector: ["__vector/vector.h"], basic_string: ["string"], deque: ["deque"], list: ["list"],
+  forward_list: ["forward_list"], set: ["set"], multiset: ["set"], map: ["map"], multimap: ["map"],
+  unordered_set: ["unordered_set"], unordered_multiset: ["unordered_set"],
+  unordered_map: ["unordered_map"], unordered_multimap: ["unordered_map"],
+  flat_set: ["__flat_set/flat_set.h"], flat_multiset: ["__flat_set/flat_multiset.h"],
+  flat_map: ["__flat_map/flat_map.h"], flat_multimap: ["__flat_map/flat_multimap.h"],
+  unique_ptr: ["__memory/unique_ptr.h"], shared_ptr: ["__memory/shared_ptr.h"], array: ["array"],
+  optional: ["optional"], expected: ["__expected/expected.h"], span: ["span"],
+  basic_string_view: ["string_view"], queue: ["queue"], valarray: ["valarray"], bitset: ["bitset"],
+};
+
+function hasConstOverload(tag: string, method: string): string | null {
+  const files = DECL_FILES[tag];
+  if (!files) return `no header listed for ${tag} in DECL_FILES`;
+  const fs = require("fs");
+  const text = files.map((f) => fs.readFileSync(join(SDK, "usr/include/c++/v1", f), "utf8")).join("\n");
+  const name = method.replace(/[[\]*>()-]/g, (ch) => "\\" + ch);
+  // `name(` not preceded by an identifier character or `.`/`->` (a call).
+  const re = new RegExp(`(?<![\\w.>])${name}\\s*\\(`, "g");
+  let decls = 0;
+  for (const m of text.matchAll(re)) {
+    let k = m.index! + m[0].length, depth = 1;
+    while (k < text.length && depth) { if (text[k] === "(") depth++; else if (text[k] === ")") depth--; k++; }
+    decls++;
+    if (/^\s*const\b/.test(text.slice(k, k + 40))) return null;
+  }
+  return decls ? `${decls} declarations of ${method}, none const` : `${method} not found in ${files.join(", ")}`;
+}
+
+// A SKIP entry that says the member is absent: compile `using C::member;`,
+// which must fail, next to a control with a member C has, which must pass.
+const ABSENT_PROBE: Record<string, string> = {
+  deque: "std::deque<int>", set: "std::set<int>", multiset: "std::multiset<int>",
+  multimap: "std::multimap<int, int>", unordered_set: "std::unordered_set<int>",
+  unordered_multiset: "std::unordered_multiset<int>", unordered_multimap: "std::unordered_multimap<int, int>",
+};
 
 const POS = ["first", "mid", "last"];
 
@@ -332,7 +398,7 @@ function plan(entries: Entry[]) {
             const name = `${k.name} ${e.method} {${rc.label}} state=${st} pos=${rc.from === "o" ? "o[1]" : POS[p]}`;
             if (only && !name.includes(only)) continue;
             tu.cases.push({ info: { name, entry: `${key} (${e.effect})`, kind: k.name, recipe: rc.label, state: st, pos: POS[p] },
-                            body: genCase(k, rc, st, p) });
+                            body: genCase(k, rc, st, p, e.effect) });
           }
         }
     }
@@ -404,10 +470,50 @@ async function main() {
     }
   });
 
+  // Static: every reads member has a const overload in libc++.
+  const noConst: string[] = [];
+  for (const k of new Set(entries.filter((e) => e.effect === "reads").map((e) => `${e.tag}::${e.method}`))) {
+    const [tag, method] = k.split("::");
+    if (/ has no /.test(SKIP[k] ?? "")) continue;  // the absence probe below covers it
+    const why = hasConstOverload(tag, method);
+    if (why) noConst.push(`${k}: ${why}`);
+  }
+  // A skip that claims libc++ lacks the member must still be true.
+  const skipWrong: string[] = [];
+  await pool(skipped.filter(([, why]) => / has no /.test(why)), JOBS, async ([k]) => {
+    const [tag, method] = k.split("::");
+    const C = ABSENT_PROBE[tag];
+    if (!C) { skipWrong.push(`${k}: no ABSENT_PROBE type for ${tag}`); return; }
+    const probe = async (m: string) => {
+      const f = join(work, `absent_${tag}_${m}.cpp`);
+      writeFileSync(f, `#include "harness.h"\nstruct P : ${C} { using ${C}::${m}; };\n`);
+      return (await run([CXX, ...flags, "-fsyntax-only", f])).code === 0;
+    };
+    if (!(await probe("size"))) skipWrong.push(`${k}: the control probe (using ${C}::size) did not compile`);
+    else if (await probe(method)) skipWrong.push(`${k}: skipped as absent, but ${C} declares ${method}`);
+  });
+
   const fails = results.filter((x) => !x.ok);
-  console.log(`effect notes: ${covered.size} reads/keeps-elements entries covered, ${skipped.length} skipped, ${missing.length} without a recipe`);
+  // One row per entry: how many cases ran and how many failed.
+  const rows = new Map<string, { n: number; bad: number }>();
+  for (const x of results) {
+    const row = rows.get(x.info.entry) ?? { n: 0, bad: 0 };
+    row.n++; if (!x.ok) row.bad++;
+    rows.set(x.info.entry, row);
+  }
+  console.log(`${"entry".padEnd(52)} ${"cases".padStart(6)}  result`);
+  for (const [entry, row] of [...rows].sort())
+    console.log(`${entry.padEnd(52)} ${String(row.n).padStart(6)}  ${row.bad ? `FAIL (${row.bad})` : "pass"}`);
+  const total = new Set(entries.filter((e) => e.effect !== "invalidates").map((e) => `${e.tag}::${e.method}${e.effect}`)).size;
+  const accounted = rows.size + skipped.length;
+  console.log(`\neffect notes: ${total} reads/keeps-elements entries, ${rows.size} checked by cases, ` +
+    `${skipped.length} skipped, ${missing.length} without a recipe`);
   for (const [k, why] of skipped) console.log(`  skip ${k}: ${why}`);
   for (const k of missing) console.log(`  NO RECIPE ${k}`);
+  for (const k of skipWrong) console.log(`  BAD SKIP ${k}`);
+  for (const k of noConst) console.log(`  NO CONST OVERLOAD ${k}`);
+  const short = !only && accounted < total;
+  if (short) console.log(`  only ${accounted} of ${total} entries checked or skipped`);
   if (fails.length) {
     const byEntry = new Map<string, typeof fails>();
     for (const f of fails) byEntry.set(f.info.entry, [...(byEntry.get(f.info.entry) ?? []), f]);
@@ -423,7 +529,8 @@ async function main() {
     `${compileFail ? `, ${compileFail} TU(s) failed to compile` : ""}${tooFew ? `, below the floor of ${MIN_CASES}` : ""}` +
     `, ${secs}s`);
   if (!keep) rmSync(work, { recursive: true, force: true });
-  const bad = fails.length || missing.length || compileFail || tooFew || results.length === 0;
+  const bad = fails.length || missing.length || compileFail || tooFew || results.length === 0 ||
+    skipWrong.length || noConst.length || short;
   process.exit(bad ? 1 : 0);
 }
 

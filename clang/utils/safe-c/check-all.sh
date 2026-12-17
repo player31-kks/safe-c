@@ -50,7 +50,8 @@ GATES=(
   # The Safe C++ hole judges still call a known race and a known UBSan error a HOLE (plain clang++ as the checker).
   "cxxjudge|bash clang/utils/safe-cxx/holes/selftest.sh"
   # The SafeCXXEffect notes (reads, keeps-elements) against libc++ at run time: a reference taken before
-  # the call must name the same live element after it, under ASan (Homebrew clang++, the SDK's libc++).
+  # the call must name the same live element after it, under ASan (Homebrew clang++, the SDK's libc++); for reads an
+  # iterator must too, and libc++ must declare the member const.
   "effects|bun clang/utils/safe-cxx/effect-check/check.ts"
 )
 
