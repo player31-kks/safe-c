@@ -1262,6 +1262,12 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
       // Every type has a shape (getSafeCXXBorrowShape); the cases below
       // cover all of them, the worst case for one of unknown shape.
       SafeCXXBorrowShape Shape = getSafeCXXBorrowShape(U);
+      // A library member that forwards an argument (emplace_back(Args&&...),
+      // optional's in_place constructor) hands it to a constructor of the
+      // element, which may be a user view class that writes through it. So
+      // two forwarded views are compared like the arguments of that
+      // constructor, which the call never shows.
+      bool ViewsWrite = mayWriteThroughViews(FD) || isForwardingParam(*FD, P);
       if (const auto *LE = dyn_cast<LambdaExpr>(Args[I]->IgnoreImplicit());
           LE && Library && changesCaptures(LE)) {
         addAlgorithmCaptures(LE, Out);
@@ -1296,7 +1302,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
         }
         // const span<T>& still writes through: judge by what it points at.
         Kind = isSafeCXXReadOnlyView(T.getNonReferenceType()) ||
-                       !mayWriteThroughViews(FD)
+                       !ViewsWrite
                    ? K::Shared
                    : K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
@@ -1329,7 +1335,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
                          false, false, false});
           Roles.push_back(LibraryParam());
         }
-        Kind = isSafeCXXReadOnlyView(CV) || !mayWriteThroughViews(FD)
+        Kind = isSafeCXXReadOnlyView(CV) || !ViewsWrite
                    ? K::Shared
                    : K::Mutable;
         if (Args[I]->isGLValue() && L->peelOuterOrigin())
@@ -1357,7 +1363,7 @@ void FactsGenerator::handleSafeCXXCallArgs(const Expr *Call,
           // A view or iterator by value can write through itself unless what
           // it points at is const (span<const T>, string_view,
           // const_iterator).
-          Kind = isSafeCXXReadOnlyView(T) || !mayWriteThroughViews(FD)
+          Kind = isSafeCXXReadOnlyView(T) || !ViewsWrite
                      ? K::Shared
                      : K::Mutable;
           break;
