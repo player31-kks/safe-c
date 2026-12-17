@@ -15,7 +15,17 @@
 //
 // SAFE_CXX_KIND(Kind, Status, Fix, Why)
 //   Modeled          the borrow checker follows it; Why names the function
-//                    that does (FactsGenerator unless said)
+//                    that does (FactsGenerator unless said). At most one
+//                    borrow reaches its value at a time (a conditional
+//                    operator flows one of its arms, never both).
+//   Merge            modeled, and a place where several borrows meet in one
+//                    value or one callee, so the checker could lose which
+//                    owner each points into. Why names the overlap check that
+//                    keeps them apart (two borrows of overlapping places, one
+//                    of which can write, are refused) or the rule that
+//                    refuses the merge. Invalidation (a call that may free or
+//                    move ends the borrows into it) is sound only if every
+//                    merge is one of these.
 //   Irrelevant       it cannot carry or create a borrow; Why says why
 //   Refused          always refused, with Fix as the suggestion ("" for none)
 //   RefusedOwn       a BanVisitor visitor refuses it with its own message,
@@ -84,8 +94,8 @@ SAFE_CXX_KIND(CXXTryStmt, Irrelevant, "",
               "control flow: the CFG gives its edges; handlers are CXXCatchStmt")
 SAFE_CXX_KIND(CXXForRangeStmt, Modeled, "",
               "FactsGenerator::trackLoopElements; begin, end and loop variable are DeclStmts of their own")
-SAFE_CXX_KIND(CoroutineBodyStmt, Modeled, "",
-              "BanVisitor::VisitCoroutineBodyStmt (trusted promise only) and AwaitFrameChecker; the result borrows the arguments (isSafeCXXCoroutine)")
+SAFE_CXX_KIND(CoroutineBodyStmt, Merge, "",
+              "BanVisitor::VisitCoroutineBodyStmt (trusted promise only) and AwaitFrameChecker; the result borrows the arguments (isSafeCXXCoroutine); merge point: the frame holds only parameters that cannot write, and the call rule compares them at the call")
 SAFE_CXX_KIND(CoreturnStmt, Modeled, "",
               "BanVisitor::VisitCoreturnStmt refuses an operand that can hold a borrow")
 SAFE_CXX_KIND(CXXExpansionStmtPattern, Refused, "use a loop or a fold over a parameter pack",
@@ -126,14 +136,14 @@ SAFE_CXX_KIND(CXXNullPtrLiteralExpr, Modeled, "",
               "FactsGenerator::VisitCXXNullPtrLiteralExpr")
 SAFE_CXX_KIND(GNUNullExpr, Irrelevant, "",
               "__null: an integer zero, borrows nothing")
-SAFE_CXX_KIND(UserDefinedLiteral, Modeled, "",
-              "FactsGenerator::VisitCallExpr (a call to the literal operator)")
+SAFE_CXX_KIND(UserDefinedLiteral, Merge, "",
+              "FactsGenerator::VisitCallExpr (a call to the literal operator); merge point: the call rule")
 SAFE_CXX_KIND(ParenExpr, Modeled, "",
               "OriginManager::getOrCreateList looks through it")
 SAFE_CXX_KIND(UnaryOperator, Modeled, "",
               "FactsGenerator::VisitUnaryOperator")
-SAFE_CXX_KIND(BinaryOperator, Modeled, "",
-              "FactsGenerator::VisitBinaryOperator")
+SAFE_CXX_KIND(BinaryOperator, Merge, "",
+              "FactsGenerator::VisitBinaryOperator; merge point: an assignment into a value holding several borrows goes through checkMultiBorrowEntry (handleAssignment), a view class has no assignment")
 SAFE_CXX_KIND(CompoundAssignOperator, Modeled, "",
               "FactsGenerator::VisitBinaryOperator")
 SAFE_CXX_KIND(ConditionalOperator, Modeled, "",
@@ -200,12 +210,12 @@ SAFE_CXX_KIND(AsTypeExpr, NotCxx, "",
               "OpenCL as_type")
 
 // Calls, members, objects
-SAFE_CXX_KIND(CallExpr, Modeled, "",
-              "FactsGenerator::VisitCallExpr")
-SAFE_CXX_KIND(CXXMemberCallExpr, Modeled, "",
-              "FactsGenerator::VisitCXXMemberCallExpr")
-SAFE_CXX_KIND(CXXOperatorCallExpr, Modeled, "",
-              "FactsGenerator::VisitCXXOperatorCallExpr")
+SAFE_CXX_KIND(CallExpr, Merge, "",
+              "FactsGenerator::VisitCallExpr; merge point: the call rule (handleSafeCXXCallArgs, Checker::checkSafeCXXCall) compares every argument and what each holds")
+SAFE_CXX_KIND(CXXMemberCallExpr, Merge, "",
+              "FactsGenerator::VisitCXXMemberCallExpr; merge point: the call rule compares the object, what it holds, and every argument")
+SAFE_CXX_KIND(CXXOperatorCallExpr, Merge, "",
+              "FactsGenerator::VisitCXXOperatorCallExpr; merge point: the call rule, and checkMultiBorrowEntry for v[i] = view")
 SAFE_CXX_KIND(CUDAKernelCallExpr, NotCxx, "",
               "CUDA kernel launch")
 SAFE_CXX_KIND(MemberExpr, Modeled, "",
@@ -214,10 +224,10 @@ SAFE_CXX_KIND(ArraySubscriptExpr, Modeled, "",
               "FactsGenerator::VisitArraySubscriptExpr; BanVisitor::VisitArraySubscriptExpr allows only checked shapes")
 SAFE_CXX_KIND(CXXThisExpr, Modeled, "",
               "OriginManager::getOrCreateList gives it the implicit object's origins")
-SAFE_CXX_KIND(CXXConstructExpr, Modeled, "",
-              "FactsGenerator::VisitCXXConstructExpr")
-SAFE_CXX_KIND(CXXTemporaryObjectExpr, Modeled, "",
-              "FactsGenerator::VisitCXXConstructExpr")
+SAFE_CXX_KIND(CXXConstructExpr, Merge, "",
+              "FactsGenerator::VisitCXXConstructExpr; merge point: the call rule on the constructor, checkMultiBorrowEntry for a container of views")
+SAFE_CXX_KIND(CXXTemporaryObjectExpr, Merge, "",
+              "FactsGenerator::VisitCXXConstructExpr; merge point: the call rule on the constructor")
 SAFE_CXX_KIND(CXXInheritedCtorInitExpr, RefusedIfBorrow, "",
               "only in an inheriting constructor the compiler writes, which the checker does not walk")
 SAFE_CXX_KIND(CXXScalarValueInitExpr, Irrelevant, "",
@@ -226,8 +236,8 @@ SAFE_CXX_KIND(CXXDefaultArgExpr, Modeled, "",
               "FactsGenerator::VisitCXXDefaultArgExpr; the argument itself by SafeCXXCheckDefaultArg")
 SAFE_CXX_KIND(CXXDefaultInitExpr, Modeled, "",
               "FactsGenerator::VisitCXXDefaultInitExpr; the initializer itself by SafeCXXCheckFieldInit")
-SAFE_CXX_KIND(InitListExpr, Modeled, "",
-              "FactsGenerator::VisitInitListExpr; BanVisitor::VisitInitListExpr")
+SAFE_CXX_KIND(InitListExpr, Merge, "",
+              "FactsGenerator::VisitInitListExpr; BanVisitor::VisitInitListExpr; merge point: checkMultiBorrowEntry (Pairwise) for an array of views, a view class built without its constructor is refused")
 SAFE_CXX_KIND(CXXParenListInitExpr, RefusedIfBorrow,
               "give the class a constructor taking what it borrows",
               "the borrow checker does not follow T(a, b) aggregate initialization")
@@ -247,10 +257,10 @@ SAFE_CXX_KIND(ParenListExpr, RefusedIfBorrow, "",
               "only in templates and vector literals")
 SAFE_CXX_KIND(CompoundLiteralExpr, Refused, "use a braced temporary, T{...}",
               "a C compound literal")
-SAFE_CXX_KIND(CXXStdInitializerListExpr, Modeled, "",
-              "FactsGenerator::VisitCXXStdInitializerListExpr; BanVisitor::VisitCXXStdInitializerListExpr")
-SAFE_CXX_KIND(LambdaExpr, Modeled, "",
-              "FactsGenerator::VisitLambdaExpr; the body is checked as its own function")
+SAFE_CXX_KIND(CXXStdInitializerListExpr, Merge, "",
+              "FactsGenerator::VisitCXXStdInitializerListExpr; BanVisitor::VisitCXXStdInitializerListExpr; merge point: a list of references, views or iterators is refused")
+SAFE_CXX_KIND(LambdaExpr, Merge, "",
+              "FactsGenerator::VisitLambdaExpr; the body is checked as its own function; merge point: captures that can write are refused (BanVisitor), and the call rule compares the closure with the call arguments")
 SAFE_CXX_KIND(CXXThrowExpr, Modeled, "",
               "FactsGenerator::VisitCXXThrowExpr; BanVisitor::VisitCXXThrowExpr refuses throwing a borrow")
 SAFE_CXX_KIND(CXXTypeidExpr, Refused, "use a virtual function",

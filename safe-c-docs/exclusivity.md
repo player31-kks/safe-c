@@ -284,6 +284,14 @@ that promise, the same way every caller keeps it for separate arguments. Views t
 `std::string_view`. The Lean model covers this case (values holding several borrows), and the generated nested-borrow
 tests compare the compiler with the model on views of views at depth 2 and 3.
 
+The places where several borrows meet are a closed list, each overlap-checked or refused: a call (its arguments and
+what the object and each argument already hold), a braced aggregate, a constructor, including one the library runs
+for you (`v.emplace_back(a, b)`, `std::optional<T>(std::in_place, a, b)`, `o.emplace(a, b)`), a lambda (a capture
+that can write is refused, and a capture is compared with the call's arguments), a store of a view into a value that
+already holds one, and a coroutine frame (it may hold only parameters that cannot write). The kind table in
+`clang/include/clang/Sema/SafeCXXKinds.def` marks each of these `Merge`, and a new expression kind fails the build
+until it is classified; one the checker does not follow is refused when it can hold a borrow.
+
 Why that's enough: inside a callee, rules 1 and 2 are only sound if its parameters don't secretly share memory. Rule
 3 is what makes that true, at the one place two paths to the same memory can meet.
 
