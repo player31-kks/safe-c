@@ -616,6 +616,8 @@ public:
 
     if (uint8_t Effect = *Data++)
       Info.SafeCXXEffect = static_cast<SafeCXXEffectKind>(Effect - 1);
+    if (uint8_t Member = *Data++)
+      Info.SafeCXXMember = static_cast<SafeCXXMemberKind>(Member - 1);
     ReadFunctionInfo(Data, Info);
     if (HasThis) {
       Info.This = ParamInfo{};
@@ -722,6 +724,8 @@ public:
     if (uint8_t Kind = *Data++)
       Info.SafeCXXKindInfo = static_cast<SafeCXXKind>(Kind - 1);
     Info.TrustedInterface = *Data++;
+    if (uint8_t Owns = *Data++)
+      Info.SafeCXXOwns = Owns == 2;
 
     ReadCommonTypeInfo(Data, Info);
     return Info;

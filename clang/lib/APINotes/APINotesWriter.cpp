@@ -879,7 +879,7 @@ public:
   }
 
   unsigned getUnversionedInfoSize(const CXXMethodInfo &MI) {
-    auto size = getFunctionInfoSize(MI) + 2;
+    auto size = getFunctionInfoSize(MI) + 3;
     if (MI.This)
       size += getParamInfoSize(*MI.This);
     return size;
@@ -892,6 +892,8 @@ public:
     writer.write<uint8_t>(flags);
     writer.write<uint8_t>(
         MI.SafeCXXEffect ? static_cast<uint8_t>(*MI.SafeCXXEffect) + 1 : 0);
+    writer.write<uint8_t>(
+        MI.SafeCXXMember ? static_cast<uint8_t>(*MI.SafeCXXMember) + 1 : 0);
 
     emitFunctionInfo(OS, MI);
     if (MI.This)
@@ -1402,7 +1404,7 @@ public:
            2 + (TI.SwiftReleaseOp ? TI.SwiftReleaseOp->size() : 0) +
            2 + (TI.SwiftDestroyOp ? TI.SwiftDestroyOp->size() : 0) +
            2 + (TI.SwiftDefaultOwnership ? TI.SwiftDefaultOwnership->size() : 0) +
-           2 + 3 + 1 + getCommonTypeInfoSize(TI);
+           2 + 3 + 1 + 1 + getCommonTypeInfoSize(TI);
     // clang-format on
   }
 
@@ -1466,6 +1468,7 @@ public:
     writer.write<uint8_t>(
         TI.SafeCXXKindInfo ? static_cast<uint8_t>(*TI.SafeCXXKindInfo) + 1 : 0);
     writer.write<uint8_t>(TI.TrustedInterface);
+    writer.write<uint8_t>(TI.SafeCXXOwns ? 1 + *TI.SafeCXXOwns : 0);
 
     emitCommonTypeInfo(OS, TI);
   }

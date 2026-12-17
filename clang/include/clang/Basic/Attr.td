@@ -3490,6 +3490,30 @@ def SafeCXXEffect : InheritableAttr {
   let Documentation = [Undocumented];
 }
 
+// Safe C++: whether checked code may call a library method that has no
+// SafeCXXEffect: allowed (it changes the object unless it is const) or banned.
+// Stated only through API notes (SafeCXXMember); a std member with neither
+// note is refused.
+def SafeCXXMember : InheritableAttr {
+  let Spellings = [];
+  let SemaHandler = 0;
+  let Subjects = SubjectList<[CXXMethod]>;
+  let Args = [EnumArgument<"Kind", "MemberKind", /*is_string=*/false,
+                           ["allowed", "banned"], ["Allowed", "Banned"]>];
+  let Documentation = [InternalOnly];
+}
+
+// Safe C++: whether a library class owns its data (holds no reference into
+// anything it was built from) or holds a borrow. Stated only through API
+// notes (SafeCXXOwns); a std class without it is taken to hold a borrow.
+def SafeCXXOwns : InheritableAttr {
+  let Spellings = [];
+  let SemaHandler = 0;
+  let Subjects = SubjectList<[Record]>;
+  let Args = [BoolArgument<"Owns">];
+  let Documentation = [InternalOnly];
+}
+
 // Safe C++: a library interface checked code may use as written. On a
 // class (an event, an executor): checked code may call its methods; it is
 // neither an owner nor a view, and its fields hold no borrows (a lock class

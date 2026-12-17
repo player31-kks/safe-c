@@ -152,6 +152,8 @@ LLVM_DUMP_METHOD void CXXMethodInfo::dump(llvm::raw_ostream &OS) {
     This->dump(OS);
   if (SafeCXXEffect)
     OS << "SafeCXXEffect: " << static_cast<unsigned>(*SafeCXXEffect) << ' ';
+  if (SafeCXXMember)
+    OS << "SafeCXXMember: " << static_cast<unsigned>(*SafeCXXMember) << ' ';
 }
 
 LLVM_DUMP_METHOD void TagInfo::dump(llvm::raw_ostream &OS) {

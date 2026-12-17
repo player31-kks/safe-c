@@ -73,6 +73,14 @@ enum class SafeCXXEffectKind : uint8_t {
   Invalidates,   ///< may invalidate references into the object
 };
 
+/// Safe C++: whether checked code may call a library method (see
+/// SafeCXXMemberAttr). A std member with neither this nor a SafeCXXEffect is
+/// refused.
+enum class SafeCXXMemberKind : uint8_t {
+  Allowed, ///< callable; it changes the object unless it is const
+  Banned,  ///< refused in checked code
+};
+
 enum class EnumExtensibilityKind {
   None,
   Open,
@@ -860,13 +868,15 @@ public:
 
   std::optional<ParamInfo> This;
   std::optional<SafeCXXEffectKind> SafeCXXEffect;
+  std::optional<SafeCXXMemberKind> SafeCXXMember;
 
   LLVM_DUMP_METHOD void dump(llvm::raw_ostream &OS);
 };
 
 inline bool operator==(const CXXMethodInfo &LHS, const CXXMethodInfo &RHS) {
   return static_cast<const FunctionInfo &>(LHS) == RHS &&
-         LHS.This == RHS.This && LHS.SafeCXXEffect == RHS.SafeCXXEffect;
+         LHS.This == RHS.This && LHS.SafeCXXEffect == RHS.SafeCXXEffect &&
+         LHS.SafeCXXMember == RHS.SafeCXXMember;
 }
 
 inline bool operator!=(const CXXMethodInfo &LHS, const CXXMethodInfo &RHS) {
@@ -915,6 +925,10 @@ public:
   /// methods; it is neither an owner nor a view and its fields hold no
   /// borrows.
   bool TrustedInterface = false;
+  /// Safe C++: SafeCXXOwns, true when the class holds no reference into
+  /// anything it was built from (its constructors copy or move in), false
+  /// when it does. A std class without it is taken to hold a borrow.
+  std::optional<bool> SafeCXXOwns;
 
   std::optional<EnumExtensibilityKind> EnumExtensibility;
 
@@ -970,6 +984,8 @@ public:
     if (!SafeCXXKindInfo)
       SafeCXXKindInfo = RHS.SafeCXXKindInfo;
     TrustedInterface |= RHS.TrustedInterface;
+    if (!SafeCXXOwns)
+      SafeCXXOwns = RHS.SafeCXXOwns;
 
     if (!HasFlagEnum)
       setFlagEnum(RHS.isFlagEnum());
@@ -1001,6 +1017,7 @@ inline bool operator==(const TagInfo &LHS, const TagInfo &RHS) {
          LHS.SafeCXXThread == RHS.SafeCXXThread &&
          LHS.SafeCXXKindInfo == RHS.SafeCXXKindInfo &&
          LHS.TrustedInterface == RHS.TrustedInterface &&
+         LHS.SafeCXXOwns == RHS.SafeCXXOwns &&
          LHS.isFlagEnum() == RHS.isFlagEnum() &&
          LHS.isSwiftCopyable() == RHS.isSwiftCopyable() &&
          LHS.isSwiftEscapable() == RHS.isSwiftEscapable() &&

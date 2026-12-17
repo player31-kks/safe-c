@@ -833,6 +833,13 @@ static void ProcessAPINotes(Sema &S, CXXMethodDecl *Method,
            S.getSourceManager().getExpansionLoc(Method->getLocation()))))
     Method->addAttr(SafeCXXEffectAttr::CreateImplicit(
         S.Context, static_cast<SafeCXXEffectAttr::EffectKind>(*Effect)));
+  if (auto Member = Info.SafeCXXMember;
+      Member && !Method->hasAttr<SafeCXXMemberAttr>() &&
+      (!S.getLangOpts().SafeCXX ||
+       S.getSourceManager().isInSystemHeader(
+           S.getSourceManager().getExpansionLoc(Method->getLocation()))))
+    Method->addAttr(SafeCXXMemberAttr::CreateImplicit(
+        S.Context, static_cast<SafeCXXMemberAttr::MemberKind>(*Member)));
 
   ProcessAPINotes(S, (FunctionOrMethod)Method, Info, Metadata);
 }
@@ -902,6 +909,10 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
   // it; trusted only in a system header (isSafeCXXLibraryClass checks).
   if (Info.TrustedInterface && !D->hasAttr<TrustedInterfaceAttr>())
     D->addAttr(TrustedInterfaceAttr::CreateImplicit(S.Context));
+  // Trusted only for a library, as SafeCXXEffect is: the reader checks the
+  // class is in a system header.
+  if (auto Owns = Info.SafeCXXOwns; Owns && !D->hasAttr<SafeCXXOwnsAttr>())
+    D->addAttr(SafeCXXOwnsAttr::CreateImplicit(S.Context, *Owns));
   if (auto Thread = Info.SafeCXXThread; Thread && !D->hasAttr<SafeCXXThreadAttr>())
     D->addAttr(SafeCXXThreadAttr::CreateImplicit(
         S.Context, static_cast<SafeCXXThreadAttr::ThreadKind>(*Thread)));
