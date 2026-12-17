@@ -1,0 +1,22 @@
+// expect: an argument that overlaps a mutable reference argument
+// Merge point: a call building a library value that holds two views.
+#include <cstdio>
+#include <span>
+#include <utility>
+#include <vector>
+
+struct Node {
+  std::vector<Node> children;
+  int value = 42;
+};
+
+template <class T> void g(T &&p) {
+  p.first[0].children.reserve(65536);
+  printf("%d\n", p.second[0].value);
+}
+
+int main() {
+  std::vector<Node> roots(1);
+  roots[0].children.resize(1);
+  g(std::make_pair(std::span<Node>(roots), std::span<Node>(roots[0].children)));
+}
