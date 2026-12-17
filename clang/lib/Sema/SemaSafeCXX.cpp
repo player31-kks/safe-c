@@ -3962,7 +3962,8 @@ public:
       return;
     if (!T.isConstQualified() && !T->isScalarType())
       ban(S, Loc, "changing an object shared through std::shared_ptr",
-          "use std::shared_ptr<const T>, or give the object one owner");
+          "give it one owner (std::unique_ptr), or share it read-only "
+          "with std::shared_ptr<const T>");
   }
 
   // A const unique_ptr still hands out a non-const object; Safe C++ makes
