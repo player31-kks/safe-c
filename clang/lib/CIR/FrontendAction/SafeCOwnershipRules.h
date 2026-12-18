@@ -613,10 +613,10 @@ public:
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
     auto Refuse = [&](StringRef What) {
       error(F->getLocation(),
-            "a struct with '_In_pool' fields holds only numbers, arrays of "
-            "numbers, '_In_pool' pointers and structs like it, so nothing in "
-            "its pool is freed but with the pool; '" + F->getNameAsString() +
-                "' is " + What);
+            "field '" + F->getNameAsString() + "' is " + What + ", but a struct "
+            "with '_In_pool' fields may hold only numbers, '_In_pool' pointers "
+            "and structs like it, so that nothing in its pool can be freed "
+            "except by destroying the pool");
       return false;
     };
     if (inPool(F)) {
@@ -625,16 +625,15 @@ public:
           if (const ValueDecl *C = D.getDecl();
               C && !C->getType().isConstQualified()) {
             error(F->getLocation(),
-                  "the count of '" + F->getNameAsString() + "' in a struct with "
-                  "'_In_pool' fields is 'const': two pointers to one block could "
-                  "otherwise change its bounds under each other; declare '" +
-                      C->getNameAsString() + "' 'const'");
+                  "declare '" + C->getNameAsString() + "' 'const': it is the count of '" +
+                      F->getNameAsString() + "' in a pool struct, and two pointers "
+                  "to one block could otherwise change its bounds under each other");
             return false;
           }
       return true;
     }
     if (pointerKind(T) == "in_pool_of")
-      return Refuse("'_In_pool_of', whose pool another struct owns");
+      return Refuse("an '_In_pool_of' pointer, whose pool is owned elsewhere");
     if (E->isAnyPointerType() || E->isBlockPointerType() ||
         E->isMemberPointerType())
       return Refuse(isOwned(E) ? "an '_Owned' pointer" : "a pointer that is not '_In_pool'");
@@ -650,7 +649,7 @@ public:
     }
     if (E->isIntegralOrEnumerationType() || E->isRealFloatingType())
       return true;
-    return Refuse("of a kind it may not hold");
+    return Refuse("of a type a pool struct may not hold");
   }
   /// (With one member there is nothing to confuse it with.)
   static bool inUnion(const FieldDecl *F) {
@@ -840,22 +839,27 @@ public:
         continue;
       QualType PT = K >= 0 ? FD->getParamDecl(K)->getType() : QualType();
       if (K < 0 || K == I)
-        Bad(L, "'_In_pool_of(p)' on a parameter or a result names another "
-               "parameter of the function, the handle of the pool: 'T *p'");
+        Bad(L, "'_In_pool_of(p)' must name another parameter of this function, "
+               "the pool the pointer lives in, as in 'struct pool *p, struct "
+               "node *_In_pool_of(p) n'");
       else if (!PT->isPointerType() || PT->isFunctionPointerType() ||
                !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType())
-        Bad(L, "'_In_pool_of(p)' names a borrowed pool handle: 'T *p', not "
-               "'_Owned', '_Resets_pool', '_Static' or '_Unchecked'");
+        Bad(L, "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
+               "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
+               "function cannot free the pool its blocks live in");
       else if (!T->isPointerType() || T->isFunctionPointerType() ||
                T->getPointeeType()->isPointerType() || view(T->getPointeeType()))
-        Bad(L, "'_In_pool_of(p)' is said of a pointer to data in the pool");
+        Bad(L, "'_In_pool_of(p)' goes on a pointer to a block of the pool, as in "
+               "'struct node *_In_pool_of(p) n'");
     }
     // Callers read any declaration, and the body is checked by its own.
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       for (int I = -1; I < int(FD->getNumParams()); ++I)
         if (poolParamOf(FD, I) != poolParamOf(Prev, I)) {
-          Bad(FD->getLocation(), "every declaration of '" + FD->getNameAsString() +
-                                     "' says the same '_In_pool_of'");
+          Bad(FD->getLocation(), "this declaration of '" + FD->getNameAsString() +
+                                     "' disagrees with an earlier one about "
+                                     "'_In_pool_of'; every declaration must tag "
+                                     "the same parameters with the same pool");
           break;
         }
     for (const ParmVarDecl *P : FD->parameters()) {

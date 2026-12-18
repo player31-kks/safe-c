@@ -790,9 +790,10 @@ private:
           BA.getArgNumber() < FD->getNumParams() &&
           namedPool(FD, BA.getArgNumber()))
         return fail("'" + FD->getParamDecl(BA.getArgNumber())->getNameAsString() +
-                    "' is the pool of an '_In_pool_of' parameter or result, so "
-                    "its callers keep their blocks of it; change it only by its "
-                    "allocator or a function that takes it the same way");
+                    "' is the pool of an '_In_pool_of' parameter, so callers "
+                    "rely on its blocks staying alive across this call, and this "
+                    "may free some; only allocate from it here, or pass it to "
+                    "functions that take it the same way");
     SmallVector<Value, 8> Anc = ancestors(*S, V);
     killIf(
         [&](Value X) {
@@ -2298,9 +2299,10 @@ void FunctionCheck::cast(cir::CastOp Op) {
       };
       QualType RT2 = R.Ctx.getCanonicalTagType(It->second);
       if (!R.poolStruct(RT2) && Pointers(RT2, 0))
-        return fail("a block of a pool holds no pointer unless its struct has "
-                    "'_In_pool' fields; allocate this struct with 'malloc' and "
-                    "keep it in an '_Owned' pointer");
+        return fail("a pool block may hold only numbers and '_In_pool' pointers, "
+                    "and this struct holds other pointers; mark its pointer fields "
+                    "'_In_pool', or allocate it with 'malloc' and keep it in an "
+                    "'_Owned' pointer");
     } else if (ownersIn(T)) {
       return fail("a block of a pool holds no pointer of this kind");
     }
@@ -2740,8 +2742,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
     // The tags of the function's '_In_pool_of' pointers name this parameter's pool.
     if (const auto *P = dyn_cast_or_null<ParmVarDecl>(X.VD);
         P && namedPool(FD, P->getFunctionScopeIndex()))
-      return fail("'" + P->getNameAsString() + "' is the pool of an '_In_pool_of' "
-                  "parameter or result; it is not given another value");
+      return fail("'" + P->getNameAsString() + "' cannot be reassigned: it is the pool of an "
+                  "'_In_pool_of' parameter or result, which would then name the "
+                  "wrong pool");
     if (ownerOutVar(A))
       return fail(nameOf(A) + " is an owner out parameter, which keeps the address it "
                   "was given; assign to '*" + X.Name + "' instead");
@@ -2915,8 +2918,11 @@ void FunctionCheck::store(cir::StoreOp Op) {
                   P->getNameAsString() + "' is read for the allocation: 'c->" +
                   F->getNameAsString() + "' with 'c' a local or parameter");
     if (HV != HD)
-      return fail(Name + " is not a block of " + homeName(HD) + "; allocate it "
-                  "from there, through the same variable");
+      return fail(Name + " is stored in '" + F->getNameAsString() + "', which "
+                  "points into " + homeName(HD) + ", but it is not known to "
+                  "be a block of that pool, and its own pool may be freed "
+                  "first; copy it into " + homeName(HD) + " with that pool's "
+                  "allocator");
     return;
   }
   // The null half of '_Take'.
@@ -3486,9 +3492,9 @@ void FunctionCheck::call(cir::CallOp Op) {
   auto PoolOf = [&](int I) { return Callee ? poolParamOf(Callee, I) : -1; };
   for (unsigned I = 0; I < Args.size() && I < NumParams(); ++I) {
     if (Through && pointerKind(ParamType(I)) == "in_pool_of")
-      return fail("an '_In_pool_of' parameter names its pool by name, which a "
-                  "call through a pointer does not have; call the function by "
-                  "name");
+      return fail("a function with an '_In_pool_of' parameter is called by "
+                  "name, not through a function pointer, so the checker can "
+                  "see which argument is the pool");
     int K = PoolOf(int(I));
     if (K < 0 || unsigned(K) >= Args.size())
       continue;
@@ -3498,10 +3504,10 @@ void FunctionCheck::call(cir::CallOp Op) {
     Home H = homeOf(Args[I]), PH = handleHome(Args[K]);
     std::string P = Callee->getParamDecl(K)->getNameAsString();
     if (!X || X->K != Val::Pointer || !inBlock(X->Of) || !H || H != PH)
-      return fail("argument " + Twine(I + 1) + " of '" + Name + "' is '_In_pool_of(" +
-                  P + ")', but it is not known to be a block of the pool passed "
-                  "as '" + P + "'; pass a block of that pool (its allocator's "
-                  "result, or an '_In_pool' field of one)");
+      return fail("argument " + Twine(I + 1) + " of '" + Name + "' must be a block of the pool "
+                  "passed as '" + P + "' (it is '_In_pool_of(" + P + ")'), and "
+                  "this pointer is not known to be one; pass a pointer from that "
+                  "pool's allocator, or an '_In_pool' field of a block in it");
   }
   // A borrowed pool handle passed next to blocks of its own pool: a borrow
   // of a pool never ends a block (only its owner destroys or resets it, H1),
@@ -3548,7 +3554,7 @@ void FunctionCheck::call(cir::CallOp Op) {
     if (!From)
       return fail("the result of '" + Name + "' is in the pool passed as '" +
                   Callee->getParamDecl(ResPool)->getNameAsString() +
-                  "', which this call does not pass a pool for");
+                  "', but this call does not pass a pool for it");
   }
   // A borrowed handle of the pool a parameter or the result of a function
   // this program checks is '_In_pool_of': that function ends no block of the
@@ -3799,8 +3805,9 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
                  : inBlock(X->Of) && homeOf(V) == Home{Fn.getArgument(K), {}};
       }
       if (!Ok)
-        return fail("the result is '_In_pool_of(" + P + ")': return null or a "
-                    "block of the pool of parameter '" + P + "'");
+        return fail("this function's result is '_In_pool_of(" + P + ")', so "
+                    "it returns null or a block of the pool '" + P + "', and this "
+                    "value is not known to be one");
     } else if (X->K != Val::Null && X->K != Val::Static) {
       // H3: a block of a pool this function is given as a pool leaves only
       // through a result '_In_pool_of' that pool.
@@ -3810,8 +3817,9 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
             BA.getArgNumber() < FD->getNumParams() &&
             namedPool(FD, BA.getArgNumber())) {
           std::string P = FD->getParamDecl(BA.getArgNumber())->getNameAsString();
-          return fail("this returns a block of the pool of parameter '" + P +
-                      "'; declare the result '_In_pool_of(" + P + ")'");
+          return fail("this returns a block of the pool '" + P + "', which "
+                      "dies with '" + P + "'; declare the result '_In_pool_of(" +
+                      P + ")' so callers know");
         }
       std::optional<Value> B = base(V, "returned");
       if (!B)
