@@ -2,23 +2,20 @@
 # prebuilt compiler (clang plus its headers, safec.h among them). Pushing a tag
 # safe-c-v* also attaches the packages to a GitHub release.
 #
-# Pull requests get the quick job only: the full build is hours on three runners. The full build and gates run once a
-# day on main (skipped when main has not changed since the last nightly), on tags, by hand, and on a pull request
-# labelled full-ci (for a riskier change; adding the label starts it). Not on every merge: GitHub disabled Actions on
-# this fork once for the compute it used.
+# Pull requests get the quick job only: the full build is hours on three runners. The full build and gates run on
+# release tags, by hand (workflow_dispatch), and on a pull request labelled full-ci. Merges to main are gated by
+# check-all.sh run locally; GitHub disabled Actions on this fork once for the compute per-merge builds used.
 name: Safe C
 
 on:
   push:
     tags: ['safe-c-v*']
-  schedule:
-    - cron: '23 9 * * *'
   pull_request:
     branches: [main, safe-c]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
-# A newer push cancels a pull request's run; scheduled and tag runs queue instead.
+# A newer push cancels a pull request's run; tag and manual runs queue instead.
 concurrency:
   group: safe-c-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,23 +24,6 @@ permissions:
   contents: write
 
 jobs:
-  # The daily run builds only when main moved since the commit the nightly packages name.
-  changed:
-    runs-on: ubuntu-24.04
-    outputs:
-      run: ${{ steps.c.outputs.run }}
-    steps:
-      - id: c
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = schedule ] &&
-             gh release view nightly -R "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -q "$GITHUB_SHA"; then
-            echo run=false >> "$GITHUB_OUTPUT"
-          else
-            echo run=true >> "$GITHUB_OUTPUT"
-          fi
-
   # Checks that need no compiler. The Lean model runs here only when the pull request changes it.
   quick:
     if: github.event_name == 'pull_request'
@@ -82,8 +62,7 @@ jobs:
           bash safe-c-lean/check.sh
 
   lean:
-    needs: changed
-    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -97,8 +76,7 @@ jobs:
           bash safe-c-lean/check.sh
 
   build:
-    needs: changed
-    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     strategy:
       fail-fast: false
       matrix:
@@ -344,18 +322,17 @@ jobs:
           name: safe-c-${{ matrix.name }}
           path: safe-c-${{ matrix.name }}.tar.gz
 
-      # The daily run (or a manual run on main) refreshes the 'nightly' pre-release, so a fix reaches users within a
-      # day without a tag. The release and its tag were made once by hand: the job's token may not move a tag onto a commit
+      # A manual run on main refreshes the 'nightly' pre-release, so a fix can reach users without a tag. The release and its tag were made once by hand: the job's token may not move a tag onto a commit
       # that changed a workflow ("refusing to allow a GitHub App to create or update workflow"), so the tag stays put
       # and the notes name the commit the packages were built from.
-      - name: Attach to nightly (daily runs on main)
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+      - name: Attach to nightly (manual runs on main)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Until a maintainer makes the release, there is nothing to attach to; that is not a build failure.
           gh release view nightly >/dev/null 2>&1 || { echo 'no nightly release yet; skipping'; exit 0; }
-          printf 'Built once a day from main: commit %s.\n\nNot a numbered release: it can change at any time. `brew install safe-c-project/tap/safe-c` and the numbered releases are the stable ones.\n' "$GITHUB_SHA" > nightly.md
+          printf 'Built by hand from main: commit %s.\n\nNot a numbered release: it can change at any time. `brew install safe-c-project/tap/safe-c` and the numbered releases are the stable ones.\n' "$GITHUB_SHA" > nightly.md
           gh release edit nightly --notes-file nightly.md
           gh release upload nightly safe-c-${{ matrix.name }}.tar.gz --clobber
           tar czf safe-cxx-std-headers.tar.gz safe-cxx-std
