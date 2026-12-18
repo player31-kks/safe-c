@@ -382,8 +382,10 @@ public:
     // (A types file's pool struct is described field by field.)
     if (RD && !mine(RD) && !(restated(RD) && poolStruct(T)))
       return true;
+    // (inPool(F), not the field's type: '__ended_by' rebuilds the type
+    // without the mark, so only the field knows it is '_In_pool'.)
     return RD && llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
-             return canFree(F->getType());
+             return !inPool(F) && canFree(F->getType());
            });
   }
   /// A struct with an '_In_pool' field, or one embedding such a struct: it
