@@ -32,6 +32,7 @@
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
+#include "llvm/Support/MathExtras.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/Sema.h"
@@ -78,10 +79,10 @@ struct Term {
 };
 
 static bool addOv(int64_t A, int64_t B, int64_t &R) {
-  return __builtin_add_overflow(A, B, &R) || R > Big || R < -Big;
+  return llvm::AddOverflow(A, B, R) || R > Big || R < -Big;
 }
 static bool mulOv(int64_t A, int64_t B, int64_t &R) {
-  return __builtin_mul_overflow(A, B, &R) || R > Big || R < -Big;
+  return llvm::MulOverflow(A, B, R) || R > Big || R < -Big;
 }
 
 static int64_t floorDiv(int64_t A, int64_t B) {
