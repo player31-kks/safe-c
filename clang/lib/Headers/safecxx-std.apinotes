@@ -1260,6 +1260,16 @@ Namespaces:
             SafeCXXOwns: true
           - Name: __pipeable
             SafeCXXOwns: true
+      # std::pmr. A polymorphic_allocator points at its memory resource.
+      # Checked code builds one only from get_default_resource() or
+      # new_delete_resource() (Sema refuses any other resource argument and
+      # every arena type), and those live as long as the program: it owns
+      # nothing that can end, like std::allocator. memory_resource and the
+      # arenas are not on the library list.
+      - Name: pmr
+        Tags:
+          - Name: polymorphic_allocator
+            SafeCXXOwns: true
       - Name: chrono
         Tags:
           - Name: duration

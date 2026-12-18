@@ -2359,6 +2359,9 @@ static bool isAllowedStdType(StringRef N) {
                                           "basic_format_string",
                                           "char_traits",
                                           "allocator",
+                                          // std::pmr's, on the default resource
+                                          // only (checkPmrResourceArg)
+                                          "polymorphic_allocator",
                                           "vector",
                                           "array",
                                           "span",
@@ -2501,6 +2504,56 @@ static bool isAllowedStdType(StringRef N) {
   return Names.contains(N) || isReservedName(N);
 }
 
+// A std::pmr container takes its memory resource from a memory_resource*
+// or polymorphic_allocator argument. Checked code follows only the default
+// resource, which lives as long as the program (polymorphic_allocator's
+// SafeCXXOwns note rests on this): the argument must be a direct call of
+// get_default_resource() or new_delete_resource(), or the allocator's
+// default. Anything else may be an arena the container would outlive.
+static void checkPmrResourceArg(Sema &S, const Expr *A) {
+  QualType T = A->getType().getNonReferenceType();
+  auto IsStd = [](QualType Q, StringRef Name) {
+    return stdRecordName(Q) == Name;
+  };
+  bool Resource = T->isPointerType() &&
+                  IsStd(T->getPointeeType(), "memory_resource");
+  if (!Resource && !IsStd(T, "polymorphic_allocator"))
+    return;
+  const Expr *E = A;
+  while (true) {
+    E = E->IgnoreParens();
+    if (isa<CXXDefaultArgExpr>(E))
+      return;
+    if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = M->getSubExpr();
+    else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = B->getSubExpr();
+    else if (const auto *C = dyn_cast<CastExpr>(E);
+             C && (C->getCastKind() == CK_NoOp ||
+                   C->getCastKind() == CK_ConstructorConversion ||
+                   C->getCastKind() == CK_LValueToRValue))
+      E = C->getSubExpr();
+    else if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
+             CE && IsStd(CE->getType(), "polymorphic_allocator") &&
+             CE->getNumArgs() <= 1 &&
+             !CE->getConstructor()->isCopyOrMoveConstructor()) {
+      // polymorphic_allocator() takes the default resource;
+      // polymorphic_allocator(r) takes r.
+      if (CE->getNumArgs() == 0)
+        return;
+      E = CE->getArg(0);
+    } else
+      break;
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    if (const FunctionDecl *Callee = Call->getDirectCallee();
+        Callee && Callee->getIdentifier() && lifetimes::isInStd(Callee) &&
+        (Callee->getName() == "get_default_resource" ||
+         Callee->getName() == "new_delete_resource"))
+      return;
+  refuse(S, A->getBeginLoc(), Rule::PmrResourceNotDefault);
+}
+
 static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
   // A reader lock does not stop a method from writing what other readers
   // read; safe::synchronized hands readers only a const reference.
@@ -2540,6 +2593,12 @@ static DisallowedStd disallowedStdType(QualType T, unsigned Depth,
   StringRef N = stdRecordName(RD);
   if (!N.empty() && !isAllowedStdType(N))
     return {N, true};
+  // Its resource is checked only where a std::pmr container is built from
+  // it; held on its own it could come from anywhere.
+  if (Depth == 0 && N == "polymorphic_allocator")
+    return {N, true,
+            "use it only as a std::pmr container's allocator, through the "
+            "container"};
   // A call through a std::function ties its result to the function object
   // alone, not to the arguments it was given.
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
@@ -2590,6 +2649,10 @@ static bool isAllowedLibraryFunctionName(StringRef N) {
       "cend", "rbegin", "rend", "hash", "gcd", "lcm", "midpoint", "cmp_less",
       "cmp_equal", "cmp_not_equal", "cmp_greater", "cmp_less_equal",
       "cmp_greater_equal", "in_range", "to_integer",
+      // std::pmr: the resources that live as long as the program, and only
+      // as a container's argument (checkPmrResourceArg). Not
+      // set_default_resource: it would change what they hand out.
+      "get_default_resource", "new_delete_resource",
       // RTTI-checked: an empty shared_ptr on a mismatch, keeps const. Not
       // static_, const_ or reinterpret_pointer_cast.
       "dynamic_pointer_cast",
@@ -5157,6 +5220,11 @@ public:
               Args[I]->isNullPointerConstant(S.Context,
                                              Expr::NPC_ValueDependentIsNotNull))
             continue;
+          // A memory resource is not an array: checkPmrResourceArg allows
+          // only the default ones, which live as long as the program.
+          if (T->isPointerType() &&
+              stdRecordName(T->getPointeeType()) == "memory_resource")
+            continue;
           // span's constructor from a reference to an array takes the bound
           // from the array's type, so the span covers exactly the array.
           if (R == "span" && isa<CXXConstructorDecl>(MD) &&
@@ -5365,6 +5433,13 @@ public:
     }
     if (!isTrusted(S, FD->getLocation()))
       return;
+    // The allocator's own constructor is checked where the container takes
+    // the allocator, once.
+    if (!(isa<CXXConstructorDecl>(FD) &&
+          stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
+              "polymorphic_allocator"))
+      for (const Expr *A : Args)
+        checkPmrResourceArg(S, A);
     // A parallel algorithm (std::for_each(std::execution::par, ...)) runs its
     // callable on several threads at once, so a lambda that writes what it
     // captured races. The thread rules never see these threads.
@@ -6050,6 +6125,10 @@ public:
           T->isFunctionPointerType())
         continue;
       if (isa<CXXDefaultArgExpr>(Arg))
+        continue;
+      // Not a buffer: checkPmrResourceArg allows only the default memory
+      // resources, which live as long as the program.
+      if (isInStd(FD) && stdRecordName(T->getPointeeType()) == "memory_resource")
         continue;
       // Null only where the library expects it: a C++ library function
       // (stol's optional index), an out-parameter a C function may skip
@@ -9301,6 +9380,12 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         refuse(S, B.getBeginLoc(), Rule::ViewClassBaseNotView);
         noteInferredViewClass(S, RD);
       }
+  // A base is held to the library list as a field is: a class deriving from
+  // std::pmr::memory_resource would be a resource whose do_allocate the
+  // checker never sees.
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (DisallowedStd Bad = disallowedStdType(B.getType()))
+      banStdType(S, B.getBeginLoc(), Bad);
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
     if (hasAliasUnsafeCallableArg(T))

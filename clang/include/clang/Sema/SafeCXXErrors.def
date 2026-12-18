@@ -1055,5 +1055,12 @@ SCX(210, MonitorParamSharedAcrossThreads,
     "another thread; the method would share it across threads",
     "pass an owned value (by value)\n"
     "or an atomic, a monitor or a std::shared_ptr<const T>")
+// doc: Every std::pmr container in checked code uses the default resource, which lives as long as the program, so it owns its memory like the std:: container of the same name. An arena (monotonic_buffer_resource, a pool resource) would be a resource the container borrows; those are refused for now.
+SCX(211, PmrResourceNotDefault,
+    "a std::pmr container may only use the default memory resource; this "
+    "resource may be an arena the container would outlive",
+    "leave the resource out (std::pmr::vector<int> v;)\n"
+    "or pass std::pmr::get_default_resource() or "
+    "std::pmr::new_delete_resource() directly")
 
 #undef SCX
