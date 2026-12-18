@@ -332,7 +332,9 @@ holds a borrow only through its type arguments, so `std::vector<std::string_view
 one. A std class with neither note is taken to hold a borrow, unless it has no data at all (a comparator, a tag) or is
 a view or an iterator. `SafeCXXKind: immutable_view` is a view of an object nobody changes once it is built:
 `std::error_code` is one, of its category. It may not outlive a local category, but a function may return one tied to
-no argument (a code from `std::generic_category()`), and `std::expected<T, std::error_code>` is tracked as a container
+no argument (a code from `std::generic_category()`); one returned by a function with no visible body borrows every
+argument whose type may reach a category at any depth (`std::vector<Cat>`, `std::any`), but not a socket or a string;
+and `std::expected<T, std::error_code>` is tracked as a container
 of it, as `std::optional<std::string_view>` is.
 
 A class that is neither a container nor a view (an event, an executor) is `TrustedInterface: true`: checked code may

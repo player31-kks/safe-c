@@ -209,7 +209,7 @@ const bulk = (m: string) => r(`for (long j = 0; j < 3000; ++j) c.${m}(NEW(j))`, 
 
 const KEYED = new Set(["set", "map", "uset", "umap", "fset", "fmap"]);
 const MAPS = new Set(["map", "umap", "fmap"]);
-const ITER = new Set(["begin", "end", "rbegin", "rend", "cbegin", "cend", "data", "front", "back"]);
+const ITER = new Set(["begin", "end", "rbegin", "rend", "cbegin", "cend", "crbegin", "crend", "data", "front", "back"]);
 
 function readsRecipes(family: string, m: string): Recipe[] | null {
   const twice = (e: (c: string) => string) => [r(`sink(${e("c")})`), r(`sink(${e("std::as_const(c)")})`)];
