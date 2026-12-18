@@ -44,3 +44,4 @@ void tag(void) {
   *q = 1;
   t.k++;         // expected-error {{'k' is a tag}}
 }
+// expected-note@* {{above stopped the ownership check}}

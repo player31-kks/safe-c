@@ -36,3 +36,4 @@ int retyped(void) {
   ngx_destroy_pool(pool);
   return n;
 }
+// expected-note@* {{above stopped the ownership check}}

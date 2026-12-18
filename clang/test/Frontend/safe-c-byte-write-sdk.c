@@ -31,3 +31,4 @@ void f(struct H *h, struct H *other, struct Bytes *b, long *raw, int fd) {
   my_free(other); // freed, not written: no byte-write error
   free(h);
 }
+// expected-note@* {{above stopped the ownership check}}

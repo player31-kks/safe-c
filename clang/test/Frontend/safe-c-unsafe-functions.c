@@ -35,3 +35,4 @@ void copy(char *__counted_by(8) b, const char *s) {
 }
 // The file has ordinary errors, so the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}

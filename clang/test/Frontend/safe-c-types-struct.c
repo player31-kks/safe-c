@@ -57,6 +57,7 @@ void outlives(struct stream *s) {
 void only_count(struct stream *s) {
   s->avail_in = 100; // expected-error {{assignment to 's->avail_in' requires corresponding assignment to}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- wrong/stream.h
 #include_next <stream.h>
@@ -68,8 +69,10 @@ struct stream { const unsigned char *__counted_by(avail_in) next_in; long avail_
 
 //--- wrong.c
 #include <stream.h>
+// expected-note@* {{above stopped the ownership check}}
 
 //--- bare.c
 // Without a types file, the library's struct says nothing of its pointers.
 #include <stream.h>
 int f(struct stream *s) { return s->next_in[1]; } // expected-error {{array subscript on single pointer}} expected-note {{if 's->next_in' points to an array}}
+// expected-note@* {{above stopped the ownership check}}

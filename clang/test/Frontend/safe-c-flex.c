@@ -27,3 +27,4 @@ int overridden(struct V v) {
   struct { struct V z; } w = {.z = v, .z.n = 5}; // expected-error {{replaces part of a value given whole}} expected-warning 0+ {{}} expected-note 0+ {{}}
   return w.z.d[4];
 }
+// expected-note@* {{above stopped the ownership check}}

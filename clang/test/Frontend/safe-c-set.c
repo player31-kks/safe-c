@@ -22,3 +22,4 @@ void between(struct v *x, int *_Static __counted_by(n) p, size_t n) {
 void two(struct v *x, struct v *y, int *_Static __counted_by(n) p, size_t n) {
   _Set(x->p, y->n, p, n); // expected-error 2 {{requires corresponding assignment}}
 }
+// expected-note@* {{above stopped the ownership check}}

@@ -3,7 +3,7 @@
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
 // RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
-// RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -DDECL -verify=decl %s
+// RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -DDECL -verify=decl,expected %s
 // A file with an error in a declaration is not checked further, so those are
 // under DECL.
 #define _Owned [[clang::annotate_type("safec_owned")]]
@@ -74,7 +74,7 @@ void eat(struct pool *_Owned p, struct node *_In_pool_of(p) n); // decl-error {{
 // H3: no global holds a block (nor any borrow), so none is stored there.
 static struct node *_Nullable keep; // decl-error {{'keep' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start}} decl-error {{'keep' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns and pass that}}
 void to_global(struct pool *p, struct node *_In_pool_of(p) n) {
-  keep = n;
+  keep = n; // decl-error {{this global holds pointers}}
 }
 
 // H4: a struct with '_In_pool' fields holds no owner, no plain pointer.

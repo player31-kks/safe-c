@@ -38,3 +38,4 @@ int closed_twice(void) {
   fclose(f);
   return fgetc(f);
 }
+// expected-note@* {{above stopped the ownership check}}

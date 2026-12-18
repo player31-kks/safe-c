@@ -11,3 +11,4 @@ size_t f(const wchar_t *s) {
   wcscat(d, s); // expected-error {{'wcscat' can write past the end of its destination, which nothing checks; use the size-bounded form, as in 'wcslcat(dst, src, N)' with N the destination's length in wide characters}}
   return wcslcat(d, s, sizeof d / sizeof *d);
 }
+// expected-note@* {{above stopped the ownership check}}

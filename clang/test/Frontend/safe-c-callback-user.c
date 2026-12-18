@@ -82,6 +82,7 @@ int use(void) {
   struct cfg c = {0, 0};
   return parse("x", on_value, &c); // expected-error {{'struct cfg' holds pointers, and passing it as 'void *' lets 'parse' write any bytes into it}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- escapes.c
 #include "api.h"
@@ -97,6 +98,7 @@ int use(void) {
 handler keep(void) {
   return on_value; // expected-note {{the address of 'on_value' is used here other than as the callback of a call declared 'callback(...)', so it could be called with any pointer}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- other-type.c
 #include "api.h"
@@ -109,6 +111,7 @@ int f(void) {
   struct other o = {0};
   return parse("x", on_value, &o); // expected-note {{here 'on_value' is handed 'struct other *__bidi_indexable', not 'struct cfg *'}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- other-use.c
 #include "api.h"
@@ -123,6 +126,7 @@ int use(void) {
   struct other o = {0};
   return parse("x", on_value, &o);
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- two-types.c
 #include "api.h"
@@ -137,6 +141,7 @@ int use(void) {
   struct other o = {0};
   return parse("x", on_value, &o);
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- used-after.c
 #include "api.h"
@@ -175,9 +180,11 @@ int run(handler h _Noescape, void *user) __attribute__((callback(h, user, __))) 
 int run2(handler h _Noescape, void *user) __attribute__((callback(h, user, __))) {
   return later(h, user); // expected-error {{'run2' is declared to call 'h' with 'user'}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- shape.c
 #include "api.h"
 int none(handler h, void *user) __attribute__((callback(h, __, __))); // expected-error {{name exactly one 'void *' parameter}}
 int text(handler h, const char *s) __attribute__((callback(h, __, s))); // expected-error {{name exactly one 'void *' parameter}}
 int maybe(handler h, void *_Nullable user) __attribute__((callback(h, user, __))); // expected-error {{name exactly one 'void *' parameter}}
+// expected-note@* {{above stopped the ownership check}}

@@ -11,3 +11,4 @@ int prefix_ok(void) {
   char line[32] = "GET /";
   return memcmp(line, "GET ", 4) == 0;
 }
+// expected-note@* {{above stopped the ownership check}}

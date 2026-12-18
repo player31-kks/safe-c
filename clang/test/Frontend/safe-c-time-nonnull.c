@@ -23,3 +23,4 @@ int good(void) {
   struct tm tm;
   return localtime_r(&t, &tm) ? tm.tm_year : 0;
 }
+// expected-note@* {{above stopped the ownership check}}

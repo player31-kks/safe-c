@@ -37,3 +37,4 @@ void sys(char *__counted_by(4) b) { fcntl(0, F_GETPATH, b); } // expected-error 
 int sys_ok(void) { return fcntl(0, F_GETFL, 0); }
 int opened(void) { return open("/dev/null", O_CREAT, 0644); }
 void mach(int *__single out) { vm_size_t z; vm_read_overwrite(mach_task_self(), 0, 4, 0, &z); } // expected-error {{nothing says how much memory 'vm_read_overwrite'}} expected-note@*:* {{no types file declares 'vm_read_overwrite'}}
+// expected-note@* {{above stopped the ownership check}}

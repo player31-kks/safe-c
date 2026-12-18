@@ -34,3 +34,4 @@ __attribute__((always_inline, unused)) static inline int ok(int n) {
   int t = ({ int x = s; x * 2; });
   return _Generic(t, int: t, default: 0) + mk().a[0] + (int)_Alignof(long);
 }
+// expected-note@* {{above stopped the ownership check}}

@@ -131,3 +131,4 @@ void free_view(u_char *__counted_by(n) buf, size_t n) {
   free(h); // expected-error {{freed: this is a borrow, not an owner}}
 }
 #endif
+// sema-note@* {{above stopped the ownership check}}

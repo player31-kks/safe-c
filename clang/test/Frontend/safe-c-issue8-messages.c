@@ -30,3 +30,4 @@ int use(void) {
   struct configuration c = {"x", 1};
   return run(my_cb, &c); // expected-error {{'struct configuration' holds pointers, and passing it as 'void *' lets 'run' write any bytes into it}}
 }
+// expected-note@* {{above stopped the ownership check}}

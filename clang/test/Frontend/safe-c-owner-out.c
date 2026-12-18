@@ -313,4 +313,4 @@ int lib_borrow(void) {
 #include <stdlib.h>
 void drop(int *_Owned _Nullable *p) { free(_Take(*p)); }
 int *_Owned _Nullable g; // expected-error {{can be changed by any thread}} expected-error {{'g' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns and pass that}}
-void global_arg(void) { drop(&g); }
+void global_arg(void) { drop(&g); } // expected-error {{this global holds pointers}}

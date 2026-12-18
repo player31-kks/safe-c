@@ -12,3 +12,4 @@ void f(void *_Owned _Nullable p) {
   if (try_it().ok) {}
   realloc(p, 4);           // expected-error {{ignoring return value of function declared with 'warn_unused_result'}}
 }
+// expected-note@* {{above stopped the ownership check}}

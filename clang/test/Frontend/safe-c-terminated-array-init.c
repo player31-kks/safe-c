@@ -11,3 +11,4 @@ int first(void) {
                  // expected-note 3 {{consider}}
   return p[0];
 }
+// expected-note@* {{above stopped the ownership check}}

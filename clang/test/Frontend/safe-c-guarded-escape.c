@@ -28,3 +28,4 @@ void ok(void) {
   memcpy(c, table, sizeof c);
   mutex_unlock(&lock);
 }
+// expected-note@* {{above stopped the ownership check}}

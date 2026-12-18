@@ -4650,8 +4650,23 @@ SourceLocation sourceOf(ASTContext &Ctx, mlir::Location L, const FunctionDecl *I
 
 void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   DiagnosticsEngine &Diags = CI.getDiagnostics();
-  if (Diags.hasErrorOccurred())
+  if (Diags.hasFatalErrorOccurred())
     return;
+  // ClangIR is not built from an AST with errors: even Safe C's own safety
+  // errors (a bounds error) can leave nodes it asserts on. So an error from
+  // Sema skips the check, and says so (issue 351: it was skipped silently, and
+  // a file looked cleaner than it was).
+  if (unsigned N = Diags.getNumErrors()) {
+    // (A note is dropped with the diagnostic before it, if that was.)
+    Diags.setLastDiagnosticIgnored(false);
+    Diags.Report(Diags.getCustomDiagID(
+        DiagnosticsEngine::Note,
+        "%0 %plural{1:error|:errors}0 above stopped the ownership check "
+        "(double frees, use after free, leaks); fix %plural{1:it|:them}0 to "
+        "see those errors"))
+        << N;
+    return;
+  }
   FileRules R(CI.getSema(), CI.getHeaderSearchOpts().ResourceDir);
   R.BuiltInContract = [](StringRef N) { return libraryContract(N) != Lib::None; };
   // Every struct definition, and later each by the name of its CIR type. Not
@@ -4725,15 +4740,27 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     if (R.mine(RD))
       for (const FieldDecl *F : RD->fields())
         R.field(F);
-  if (Diags.hasErrorOccurred())
-    return;
 
   // Unoptimized, whatever the program is compiled with: lifetime markers merge
   // the paths that leave a block.
   CodeGenOptions Opts = CI.getCodeGenOpts();
   Opts.OptimizationLevel = 0;
   Opts.DisableLifetimeMarkers = true;
-  cir::CIRGenerator Gen(Diags, &CI.getVirtualFileSystem(), Opts);
+  // The declaration rules' errors above (a global two threads could race on)
+  // leave the AST as it was and every table filled in, so they do not stop
+  // the function checks. ClangIR stops at any error already reported, so it
+  // gets an engine of its own that prints to the same place.
+  std::optional<DiagnosticsEngine> Fresh;
+  DiagnosticsEngine *GenDiags = &Diags;
+  if (Diags.hasErrorOccurred()) {
+    Fresh.emplace(Diags.getDiagnosticIDs(), Diags.getDiagnosticOptions(),
+                  Diags.getClient(), /*ShouldOwnClient=*/false);
+    Fresh->setSourceManager(&Diags.getSourceManager());
+    ProcessWarningOptions(*Fresh, Diags.getDiagnosticOptions(),
+                          CI.getVirtualFileSystem(), /*ReportDiags=*/false);
+    GenDiags = &*Fresh;
+  }
+  cir::CIRGenerator Gen(*GenDiags, &CI.getVirtualFileSystem(), Opts);
   Gen.Initialize(Ctx);
   for (DeclGroupRef G : Groups)
     Gen.HandleTopLevelDecl(G);
@@ -4743,7 +4770,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   Gen.emitEvenIfUnused(Functions);
   Gen.emitEvenIfUnused(UnsafeFunctions);
   Gen.HandleTranslationUnit(Ctx);
-  if (Diags.hasErrorOccurred() || !Gen.getModule())
+  if ((Fresh ? *Fresh : Diags).hasErrorOccurred() || !Gen.getModule())
     return;
   for (const RecordDecl *RD : Defs)
     if (StringRef N = Gen.getRecordTypeName(RD); !N.empty())

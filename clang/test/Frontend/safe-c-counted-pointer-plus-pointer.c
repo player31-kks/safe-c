@@ -11,3 +11,4 @@ int h(struct N *k) {
 }
 // The file has ordinary errors: the flow checks skip the bodies that hold them and say so.
 // safec-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// safec-note@* {{above stopped the ownership check}}

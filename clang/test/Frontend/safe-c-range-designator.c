@@ -31,3 +31,4 @@ int plain(int x) {
   int c[4] = {[0 ... 1] = 7, [2 ... 3] = 8};
   return a[0] + c[3];
 }
+// expected-note@* {{above stopped the ownership check}}
