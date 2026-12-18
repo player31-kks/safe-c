@@ -1092,6 +1092,11 @@ private:
     if (Joined.contains(V))
       return fail(Why + ": an owner picked with '?:' is borrowed, not moved; "
                         "pick it in an 'if' and an 'else'");
+    // A pool block: other blocks may still point at it, so only the pool ends it.
+    if (X->K == Val::Pointer && inBlock(X->Of))
+      return fail(Why + ": this is a block of a pool, and other blocks may "
+                        "still point at it; a pool's blocks are freed together, "
+                        "by destroying the pool");
     fail(Why + ": this is a borrow, not an owner; move a field out with "
                "'_Take(...)', or pass on an '_Owned' variable");
   }
@@ -2895,8 +2900,9 @@ void FunctionCheck::store(cir::StoreOp Op) {
                   "'_In_pool' field");
     if (HV != HD)
       return fail(Name + " is in " + homeName(HV) + ", but the struct holding " +
-                  Field + " is in " + homeName(HD) + "; allocate it from the "
-                  "struct's pool");
+                  Field + " is in " + homeName(HD) + "; " + homeName(HV) +
+                  " may be freed first and leave " + Field + " pointing at "
+                  "freed memory; allocate it from the struct's pool");
     return;
   }
   // An '_In_pool_of(p)' field (F4): a block of the pool 's->p' owns, named

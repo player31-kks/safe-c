@@ -33,7 +33,7 @@ void two_pools(void) {
     buf_t *b = ngx_pcalloc(longer, sizeof *b);
     u_char *p = ngx_palloc(shorter, 8);
     if (b && p)
-      b->pos = p; // expected-error {{'p' is in the pool 'shorter', but the struct holding 'pos' is in the pool 'longer'; allocate it from the struct's pool}}
+      b->pos = p; // expected-error {{'p' is in the pool 'shorter', but the struct holding 'pos' is in the pool 'longer'; the pool 'shorter' may be freed first and leave 'pos' pointing at freed memory; allocate it from the struct's pool}}
   }
   if (shorter)
     ngx_destroy_pool(shorter);
@@ -42,7 +42,7 @@ void two_pools(void) {
 }
 
 void wrong_param(file_t *f, ngx_pool_t *other) {
-  f->buffer = ngx_palloc(other, 64); // expected-error {{this pointer is in the pool of parameter 'other', but the struct holding 'buffer' is in the pool of parameter 'f'; allocate it from the struct's pool}}
+  f->buffer = ngx_palloc(other, 64); // expected-error {{this pointer is in the pool of parameter 'other', but the struct holding 'buffer' is in the pool of parameter 'f'; the pool of parameter 'other' may be freed first and leave 'buffer' pointing at freed memory; allocate it from the struct's pool}}
 }
 
 void heap(file_t *f) {
