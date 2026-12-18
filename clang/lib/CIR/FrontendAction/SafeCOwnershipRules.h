@@ -603,20 +603,35 @@ public:
       W.TraverseStmt(const_cast<Expr *>(Init));
   }
 
+  /// Numbers at every depth: numbers, arrays of them, and structs of them.
+  /// A struct like this nested in a pool struct adds only number slots to its
+  /// blocks (safe-c-lean POOLS.md, H4 on C types). Unions stay refused.
+  bool numbersOnly(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType();
+    if (T->isIntegralOrEnumerationType() || T->isRealFloatingType())
+      return true;
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && !RD->isUnion() && Depth < 8 && !RD->field_empty() &&
+           llvm::all_of(RD->fields(), [&](const FieldDecl *F) {
+             return numbersOnly(F->getType(), Depth + 1);
+           });
+  }
   /// H4: a pool struct holds only numbers, arrays of numbers, '_In_pool'
-  /// pointers and pool structs. Nothing reachable from a block can then be
-  /// freed but by ending the pool, which only its owner does: so a borrowed
-  /// pool handle may be passed next to its own blocks. Anything else is
-  /// refused (fail closed). H5: a count of a pointer here is 'const', so a
-  /// block reached two ways never has its bounds changed under the other.
+  /// pointers, '_Static' pointers, structs of numbers and pool structs.
+  /// Nothing reachable from a block can then be freed but by ending the pool,
+  /// which only its owner does: so a borrowed pool handle may be passed next
+  /// to its own blocks. Anything else is refused (fail closed). H5: a count
+  /// of a pointer here is 'const', so a block reached two ways never has its
+  /// bounds changed under the other.
   bool poolField(const FieldDecl *F) {
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
     auto Refuse = [&](StringRef What) {
       error(F->getLocation(),
             "field '" + F->getNameAsString() + "' is " + What + ", but a struct "
-            "with '_In_pool' fields may hold only numbers, '_In_pool' pointers "
-            "and structs like it, so that nothing in its pool can be freed "
-            "except by destroying the pool");
+            "with '_In_pool' fields may hold only numbers, '_In_pool' and "
+            "'_Static' pointers, structs of numbers and structs like it, so "
+            "that nothing in its pool can be freed except by destroying the pool");
       return false;
     };
     if (inPool(F)) {
@@ -632,6 +647,12 @@ public:
           }
       return true;
     }
+    // A '_Static' field is stored to only with literals and the addresses of
+    // globals (the store check, 'inStaticField'), so it never points into a
+    // pool that can end before the struct's does (Pool.lean, sstore).
+    if (T->isPointerType() && pointerKind(T) == "static" &&
+        !hasOwners(T->getPointeeType()))
+      return true;
     if (pointerKind(T) == "in_pool_of")
       return Refuse("an '_In_pool_of' pointer, whose pool is owned elsewhere");
     if (E->isAnyPointerType() || E->isBlockPointerType() ||
@@ -640,6 +661,8 @@ public:
     if (E->isAtomicType())
       return Refuse("'_Atomic'");
     if (const RecordDecl *RD = E->getAsRecordDecl()) {
+      if (numbersOnly(E))
+        return true;
       // (A union with an '_In_pool' member is refused at that member.)
       if (RD->isUnion() && poolStruct(E))
         return true;

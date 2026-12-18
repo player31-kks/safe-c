@@ -48,6 +48,9 @@ structure St where
   nb : Nat
   objs : Nat → Bool
   no : Nat
+  /-- `_Static` fields, by block and field. They hold pointers to memory that is never freed
+  (pool 0), so a C struct field has one kind: a `_Static` field is never also an `_In_pool` one. -/
+  sf : Nat → Nat → Val
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α :=
   fun y => if y = x then v else f y
@@ -68,7 +71,7 @@ def St.alive (st : St) (b : Nat) : Bool :=
 
 /-- Pool 0 is live; nothing else exists. -/
 def St.init : St :=
-  ⟨fun _ => .null, fun _ => .null, fun i => ⟨i == 0, 0⟩, 1, fun _ => default, 0, fun _ => false, 0⟩
+  ⟨fun _ => .null, fun _ => .null, fun i => ⟨i == 0, 0⟩, 1, fun _ => default, 0, fun _ => false, 0, fun _ _ => .null⟩
 
 inductive UB where
   /-- A load or store through a pointer to a block whose pool is dead, or was
@@ -128,6 +131,10 @@ inductive Stmt where
   | gload (y g : Nat)
   /-- `y = f(qs..., xs...)`: pool arguments `qs`, pointer arguments `xs`. -/
   | call (y f : Nat) (qs xs : List Nat)
+  /-- `y = x->s` for a `_Static` field `s`. -/
+  | sload (y x s : Nat)
+  /-- `x->s = y` for a `_Static` field `s`. -/
+  | sstore (x s y : Nat)
   /-- H4 off only: `x->f = malloc(...)`, an owning field. -/
   | newObj (x f : Nat)
   /-- H4 off only: `free(x->f)`. -/
@@ -211,6 +218,8 @@ def exec (P : List Fn) : Nat → St → Stmt → Out
       | _ => .trap
     | .gstore g x => .ok { st with gl := upd st.gl g (st.ρ x) }
     | .gload y g => .ok (st.setV y (st.gl g))
+    | .sload y x s => withBlk st x fun b => .ok (st.setV y (st.sf b s))
+    | .sstore x s y => withBlk st x fun b => .ok { st with sf := upd st.sf b (upd (st.sf b) s (st.ρ y)) }
     | .call y f qs xs =>
       match P[f]? with
       | none => .trap
@@ -248,8 +257,10 @@ structure Rules where
   scalarFields : Bool
   /-- H5: the count field is never stored to after allocation (only the checked `shrink`). -/
   countFixed : Bool
+  /-- H4: a `_Static` field takes only a `_Static` pointer, a number or null, never a pool pointer. -/
+  staticField : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true, true, true⟩
 
 /-! ## Checker
 
@@ -363,6 +374,20 @@ def chk (R : Rules) (P : List Fn) : Ctx → Stmt → Option Ctx
     | .ptr (.pv _) => if R.noGlobal then none else some A
     | _ => none
   | A, .gload y _ => if (A.ty y).isPool then none else some (A.set y (.ptr .stat))
+  | A, .sload y x _ =>
+    if (A.ty y).isPool then none else
+    match A.ty x with
+    | .ptr _ => some (A.set y (.ptr .stat))
+    | _ => none
+  | A, .sstore x _ y =>
+    match A.ty x with
+    | .ptr _ =>
+      match A.ty y with
+      | .int => some A
+      | .ptr .stat => some A
+      | .ptr (.pv _) => if R.staticField then none else some A
+      | _ => none
+    | _ => none
   | A, .call y f qs xs =>
     match P[f]? with
     | none => none
@@ -410,5 +435,82 @@ def checkProg (R : Rules) (P : List Fn) (main : Stmt) : Bool :=
   P.all (chkFn R P) && (chk R P Ctx.init main).isSome
 
 def run (P : List Fn) (main : Stmt) : Out := exec P 1000 St.init main
+
+/-! ## C field types (H4)
+
+The machine's fields are untyped. A C pool struct is laid out into them: a nested
+struct or array inline, slot by slot. A number slot is an `int` field, an
+`_In_pool` slot a `load`/`store` field, a `_Static` slot an `sload`/`sstore`
+field. An owning slot is what `newObj`/`freeObj`/`readObj` model, which H4 must
+keep out: so H4 has to look at every slot of the layout, not only the
+top-level fields. -/
+
+inductive CTy where
+  /-- An integer, enum or floating type. -/
+  | num
+  | arr (e : CTy) (n : Nat)
+  /-- A nested struct or union, laid out inline. -/
+  | strct (fs : List CTy)
+  /-- `T *_In_pool` -/
+  | inPool
+  /-- `T *_Static`: memory that is never freed (pool 0). -/
+  | stat
+  /-- Any other pointer, which something may free. -/
+  | owned
+  deriving Repr
+
+inductive Slot where
+  | num
+  | inPool
+  | stat
+  | owned
+  deriving DecidableEq, Repr
+
+mutual
+def CTy.slots : CTy → List Slot
+  | .num => [.num]
+  | .arr e n => (List.replicate n e.slots).flatten
+  | .strct fs => slotsL fs
+  | .inPool => [.inPool]
+  | .stat => [.stat]
+  | .owned => [.owned]
+def slotsL : List CTy → List Slot
+  | [] => []
+  | f :: fs => f.slots ++ slotsL fs
+end
+
+-- Numbers only, at every depth: numbers, arrays of them, and structs
+-- of them. (The checker also refuses unions here, which the model need not.)
+mutual
+def CTy.numbersOnly : CTy → Bool
+  | .num => true
+  | .arr e _ => e.numbersOnly
+  | .strct fs => numbersOnlyL fs
+  | _ => false
+def numbersOnlyL : List CTy → Bool
+  | [] => true
+  | f :: fs => f.numbersOnly && numbersOnlyL fs
+end
+
+-- H4 on a field's type: numbers, `_In_pool` and `_Static` pointers, and structs
+-- whose members are all such. The checker is stricter: a nested struct must have
+-- an `_In_pool` field or be numbers only.
+mutual
+def CTy.poolOk : CTy → Bool
+  | .num | .inPool | .stat => true
+  | .arr e _ => e.poolOk
+  | .strct fs => poolOkL fs
+  | .owned => false
+def poolOkL : List CTy → Bool
+  | [] => true
+  | f :: fs => f.poolOk && poolOkL fs
+end
+
+/-- Numbers only, looking one level down: the restriction dropped at depth. -/
+def CTy.numbersOneLevel : CTy → Bool
+  | .strct fs => fs.all fun
+    | .num | .arr .num _ | .strct _ => true
+    | _ => false
+  | t => t.numbersOnly
 
 end SafeC.Pool

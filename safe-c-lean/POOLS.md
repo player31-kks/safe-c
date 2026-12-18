@@ -37,7 +37,8 @@ freed object read through a pool block, no index past a buffer, and no use of
 a dead pool. The invariant has three parts:
 
 - Heap: a block's fields hold scalars or pointers to blocks of the same pool
-  and epoch. Destroying or resetting a pool therefore ends only blocks of that
+  and epoch. Its `_Static` fields hold scalars or pointers into pool 0,
+  as globals do. Destroying or resetting a pool therefore ends only blocks of that
   pool, and pointers into it come only from blocks that end with it.
 - Frame: each pointer local tagged `p` points into the pool `p` holds, at its
   current epoch. Owned pools are distinct and are at least `base` (created in
@@ -61,6 +62,8 @@ pointer for every parameter, is accepted and never reaches UB.
 | H3 result tag | `resTag` | callee returns a pointer into its own pool, then destroys it |
 | H3 no globals | `noGlobal` | `g = x`, destroy, `g->next` |
 | H4 no owning fields | `scalarFields` | `free(a->obj); *b->obj` through `h(p, x, x)` (also a double free) |
+| H4 `_Static` fields | `staticField` | `x->conf = y` with `y` in a pool, end that pool, `x->conf->next` (also `y` in `x`'s own pool, after a reset) |
+| H4 numbers at every depth | (types) | `struct { int n; struct { char *p; } in; }` passes a one-level check and lays out an owning slot |
 | H5 count | `countFixed` | `x->n = 100; x->buf[50]` |
 
 ## Changes to the stated rules
@@ -76,6 +79,14 @@ pointer for every parameter, is accepted and never reaches UB.
 - H3 "into other pools' blocks" is the same check as H2. What is left in H3
   is the result tag and globals. If globals were blocks of the static pool,
   H2 would cover them too. The model keeps them as a separate check.
+- H4 has two more field kinds. A `_Static` field (`sload`/`sstore`, kept apart
+  from the pool fields as a C field has one type) holds what a global may: a
+  number, null or a pointer into pool 0. A value loaded from it is `_Static`, so
+  it outlives the pool of the block it was read from. A nested struct counts
+  slot by slot: `CTy.poolOk_slots` says every slot of an accepted field type is a
+  number, `_In_pool` or `_Static` slot, and `CTy.numbersOnly_slots` that a
+  numbers-only struct is numbers only. The checker refuses unions, `_Atomic`,
+  arrays of `_Static` pointers and `_Static` pointers to structs that own memory.
 - H5 weakest sound rule: the count may shrink but never grow. `shrink`
   traps unless `k <= x->n` and is in the theorem. Immutability is stronger
   than needed.

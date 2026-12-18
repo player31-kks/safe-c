@@ -31,6 +31,7 @@ structure HInv (st : St) : Prop where
   fld : ∀ b, b < st.nb → ∀ f, FldOk st b ((st.bk b).fld f)
   cnt : ∀ b, b < st.nb → ∃ c, (st.bk b).fld 0 = .int c ∧ c ≤ (st.bk b).len
   gl : ∀ g, PtrOk st 0 (st.gl g)
+  sf : ∀ b s, PtrOk st 0 (st.sf b s)
 
 def TyOk (A : Ctx) (st : St) : Ty → Val → Prop
   | .none, _ => True
@@ -327,6 +328,9 @@ theorem hinv_pl (h : HInv st) (hi : 1 ≤ i) : HInv { st with pl := upd st.pl i 
   gl g := by
     have e : (0 : Nat) ≠ i := by omega
     exact ptrOk_mono (h.gl g) (by simp [upd, e]) (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩)
+  sf z s := by
+    have e : (0 : Nat) ≠ i := by omega
+    exact ptrOk_mono (h.sf z s) (by simp [upd, e]) (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩)
 
 theorem ext_pl (hi : base ≤ i) : Ext base st { st with pl := upd st.pl i ps } :=
   ⟨fun j hj => by have e : j ≠ i := by omega
@@ -400,6 +404,7 @@ theorem hinv_setF (h : HInv st) (hb : b < st.nb) (hv : FldOk st b v)
         · rfl
       rw [this]; exact h.cnt z hz
   gl g := ptrOk_mono (h.gl g) rfl (Nat.le_refl _) (fun z _ => ⟨(setF_meta st b f z v).1, (setF_meta st b f z v).2.1⟩)
+  sf z s := ptrOk_mono (h.sf z s) rfl (Nat.le_refl _) (fun z _ => ⟨(setF_meta st b f z v).1, (setF_meta st b f z v).2.1⟩)
 
 theorem newBlk_old (st : St) (i n z : Nat) (hz : z < st.nb) : (st.newBlk i n).bk z = st.bk z := by
   have : z ≠ st.nb := by omega
@@ -431,6 +436,7 @@ theorem hinv_newBlk (h : HInv st) : HInv (st.newBlk i n) where
     · have hz' : z < st.nb := by simp [St.newBlk] at hz; omega
       rw [newBlk_old st i n z hz']; exact h.cnt z hz'
   gl g := ptrOk_mono (h.gl g) rfl (Nat.le_succ _) (fun z hz => by rw [newBlk_old st i n z hz]; exact ⟨rfl, rfl⟩)
+  sf z s := ptrOk_mono (h.sf z s) rfl (Nat.le_succ _) (fun z hz => by rw [newBlk_old st i n z hz]; exact ⟨rfl, rfl⟩)
 
 /-! ## Pointer locals reach live blocks -/
 
@@ -559,7 +565,7 @@ theorem post_trans {o : Out} (h1 : Post base A A st (.ok st1)) (h2 : Post base A
 
 theorem post_setV (hf : FInv base A st) (hh : HInv st) (hx : (A.ty x).isPool = false)
     (hT : T.isPool = false) (hv : TyOk A st T v) : Post base A (A.set x T) st (.ok (st.setV x v)) :=
-  ⟨finv_set hf hx hT hv, ⟨hh.stat, hh.np1, hh.fld, hh.cnt, hh.gl⟩, Ext.of_eq rfl rfl rfl rfl, fun z hz => by
+  ⟨finv_set hf hx hT hv, ⟨hh.stat, hh.np1, hh.fld, hh.cnt, hh.gl, hh.sf⟩, Ext.of_eq rfl rfl rfl rfl, fun z hz => by
     have : z ≠ x := by rintro rfl; rw [hz] at hx; cases hx
     simp [St.setV, upd, this]⟩
 
@@ -598,7 +604,8 @@ theorem post_create (hf : FInv base A st) (hh : HInv st) (hp : (A.ty p).isPool =
       np1 := Nat.le_succ_of_le hh.np1
       fld := hh.fld
       cnt := hh.cnt
-      gl := fun g => ptrOk_mono (hh.gl g) (hnp 0 hh.np1) (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩) }
+      gl := fun g => ptrOk_mono (hh.gl g) (hnp 0 hh.np1) (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩)
+      sf := fun z s => ptrOk_mono (hh.sf z s) (hnp 0 hh.np1) (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩) }
   -- The new owner: pool `st.np`, held by no other owner.
   have fresh : ∀ z, (A.kill p).ty z = .own → st1.ρ z ≠ .pool st.np := by
     intro z hz hρ
@@ -630,7 +637,7 @@ theorem post_create (hf : FInv base A st) (hh : HInv st) (hp : (A.ty p).isPool =
         have h1 : ((A.kill p).set p .own).ty z = (A.kill p).ty z := by simp [Ctx.set, upd, e]
         have h2 : (st1.setV p (.pool st.np)).ρ z = st1.ρ z := by simp [St.setV, upd, e]
         rw [h1] at hz; rw [h1, h2]; exact tyOk_set hkp (f1.val z hz) }
-  refine ⟨f2, ⟨hh1.stat, hh1.np1, hh1.fld, hh1.cnt, hh1.gl⟩, ⟨fun j hj => hnp j (Nat.lt_of_lt_of_le hj hf.baseNp), Nat.le_refl _, Nat.le_succ _,
+  refine ⟨f2, ⟨hh1.stat, hh1.np1, hh1.fld, hh1.cnt, hh1.gl, hh1.sf⟩, ⟨fun j hj => hnp j (Nat.lt_of_lt_of_le hj hf.baseNp), Nat.le_refl _, Nat.le_succ _,
     fun _ _ => ⟨rfl, rfl⟩⟩, fun z hz => ?_⟩
   have e : z ≠ p := by rintro rfl; rw [hz] at hp; cases hp
   simp [St.setV, upd, e]
@@ -721,7 +728,7 @@ theorem post_ret (hf : FInv base A st) (hy : (A.ty y).isPool = false)
   obtain ⟨f', h', e', b'⟩ := hpost
   let st1 : St := { st' with ρ := st.ρ }
   have e1 : Ext st.np st st1 := ⟨e'.pl, e'.nb, e'.np, e'.bk⟩
-  have h1 : HInv st1 := ⟨h'.stat, h'.np1, h'.fld, h'.cnt, h'.gl⟩
+  have h1 : HInv st1 := ⟨h'.stat, h'.np1, h'.fld, h'.cnt, h'.gl, h'.sf⟩
   have f1 : FInv base A st1 := finv_heap hf rfl e1
   simp only [Ctx.argsOk, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hargs
   have hv : TyOk A st1 (resTy fn.rty qs) (st'.ρ fn.res) := by
@@ -922,7 +929,7 @@ theorem exec_sound (hP : ∀ fn ∈ P, chkFn Rules.full P fn = true) :
           exact ⟨hv rfl, hc.symm⟩
       obtain ⟨hx, rfl⟩ := hx
       refine post_heap hf (Ext.of_eq rfl rfl rfl rfl) rfl
-        { stat := hh.stat, np1 := hh.np1, fld := hh.fld, cnt := hh.cnt, gl := fun g' => ?_ }
+        { stat := hh.stat, np1 := hh.np1, fld := hh.fld, cnt := hh.cnt, gl := fun g' => ?_, sf := hh.sf }
       by_cases e : g' = g
       · subst e; have : upd st.gl g' (st.ρ x) g' = st.ρ x := by simp [upd]
         show PtrOk _ 0 (upd st.gl g' (st.ρ x) g'); rw [this]
@@ -937,6 +944,41 @@ theorem exec_sound (hP : ∀ fn ∈ P, chkFn Rules.full P fn = true) :
       · rename_i hy
         simp only [Option.some.injEq] at hc; subst hc
         exact post_setV hf hh (by simpa using hy) rfl (hh.gl g)
+    | sload y x s =>
+      simp only [chk] at hc
+      split at hc
+      · cases hc
+      · rename_i hy
+        have hy' : (A.ty y).isPool = false := by simpa using hy
+        generalize hT : A.ty x = T at hc
+        cases T <;> simp at hc
+        subst hc
+        exact post_withBlk hf hh hT (fun b _ _ _ _ => post_setV hf hh hy' rfl (hh.sf b s))
+    | sstore x s y =>
+      -- A `_Static` field holds what a global may: the pointer must be `_Static` (pool 0).
+      simp only [chk] at hc
+      have hv := hf.val y
+      have hx : (∃ t, A.ty x = .ptr t) ∧ PtrOk st 0 (st.ρ y) ∧ A' = A := by
+        generalize hT : A.ty x = T at hc
+        generalize hTy : A.ty y = T' at hc hv
+        cases T <;> simp at hc
+        rename_i t
+        cases T' <;> simp [Rules.full] at hc
+        · obtain ⟨n, hn⟩ := hv rfl; exact ⟨⟨t, rfl⟩, Or.inr (Or.inl ⟨n, hn⟩), hc.symm⟩
+        · rename_i t'; cases t' <;> simp at hc
+          exact ⟨⟨t, rfl⟩, hv rfl, hc.symm⟩
+      obtain ⟨⟨t, hT⟩, hy, rfl⟩ := hx
+      refine post_withBlk hf hh hT (fun b _ _ _ _ => post_heap hf (Ext.of_eq rfl rfl rfl rfl) rfl
+        { stat := hh.stat, np1 := hh.np1, fld := hh.fld, cnt := hh.cnt, gl := hh.gl, sf := fun b' s' => ?_ })
+      show PtrOk _ 0 (upd st.sf b (upd (st.sf b) s (st.ρ y)) b' s')
+      by_cases e : b' = b ∧ s' = s
+      · obtain ⟨rfl, rfl⟩ := e
+        simp only [upd, ↓reduceIte]
+        exact ptrOk_mono hy rfl (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩)
+      · have : upd st.sf b (upd (st.sf b) s (st.ρ y)) b' s' = st.sf b' s' := by
+          by_cases eb : b' = b <;> simp_all [upd]
+        rw [this]
+        exact ptrOk_mono (hh.sf b' s') rfl (Nat.le_refl _) (fun _ _ => ⟨rfl, rfl⟩)
     | call y f qs xs =>
       simp only [chk] at hc
       cases hfn : P[f]? with
@@ -953,7 +995,7 @@ theorem exec_sound (hP : ∀ fn ∈ P, chkFn Rules.full P fn = true) :
           have hargs : A.argsOk Rules.full fn qs xs = true := by simpa using hargs
           obtain ⟨haps, hrty, Af, hcf, hres⟩ := chkFn_spec (hP fn (List.mem_of_getElem? hfn))
           have hpost := ih { st with ρ := entry fn st.ρ qs xs } fn.body fn.ctx Af st.np hcf
-            (finv_entry hf hh hargs haps) ⟨hh.stat, hh.np1, hh.fld, hh.cnt, hh.gl⟩
+            (finv_entry hf hh hargs haps) ⟨hh.stat, hh.np1, hh.fld, hh.cnt, hh.gl, hh.sf⟩
           simp only [exec, hfn]
           revert hpost
           generalize exec P n { st with ρ := entry fn st.ρ qs xs } fn.body = o
@@ -983,6 +1025,7 @@ theorem hinv_init : HInv St.init where
   fld _ h := absurd h (Nat.not_lt_zero _)
   cnt _ h := absurd h (Nat.not_lt_zero _)
   gl _ := Or.inl rfl
+  sf _ _ := Or.inl rfl
 
 /-- **Soundness.** A program the checker accepts under H1-H5 never reaches
 UB for any fuel: no load or store through a pointer into a dead or reset
@@ -1077,5 +1120,63 @@ theorem alias_accepted (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) 
 theorem pool_alias_sound (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) (n : Nat) (k : UB) :
     exec [aliasFn m ops] n St.init (aliasMain m) ≠ .ub k :=
   pool_sound (alias_accepted m ops h) n k
+
+/-! ## H4 on C types
+
+A field H4 accepts lays out into number, `_In_pool` and `_Static` slots only,
+at every depth, so a pool block never gets an owning field (the commands
+`need_scalarFields` in PoolHoles.lean needs). A numbers-only struct lays out into
+number slots only, so it may be nested in a pool struct. -/
+
+mutual
+theorem CTy.poolOk_slots : ∀ (t : CTy), t.poolOk = true → Slot.owned ∉ t.slots
+  | .num, _ => by simp [CTy.slots]
+  | .arr e n, h => by
+    simp only [CTy.poolOk] at h
+    simp only [CTy.slots, List.mem_flatten, List.mem_replicate, not_exists, not_and]
+    intro l hl; rw [hl.2]; exact e.poolOk_slots h
+  | .strct fs, h => by simp only [CTy.poolOk] at h; simp only [CTy.slots]; exact poolOkL_slots fs h
+  | .inPool, _ => by simp [CTy.slots]
+  | .stat, _ => by simp [CTy.slots]
+  | .owned, h => by simp [CTy.poolOk] at h
+theorem poolOkL_slots : ∀ (fs : List CTy), poolOkL fs = true → Slot.owned ∉ slotsL fs
+  | [], _ => by simp [slotsL]
+  | f :: fs, h => by
+    simp only [poolOkL, Bool.and_eq_true] at h
+    simp only [slotsL, List.mem_append, not_or]
+    exact ⟨f.poolOk_slots h.1, poolOkL_slots fs h.2⟩
+end
+
+mutual
+theorem CTy.numbersOnly_slots : ∀ (t : CTy), t.numbersOnly = true → ∀ s ∈ t.slots, s = .num
+  | .num, _ => by simp [CTy.slots]
+  | .arr e n, h => by
+    simp only [CTy.numbersOnly] at h
+    simp only [CTy.slots, List.mem_flatten, List.mem_replicate]
+    rintro s ⟨l, ⟨_, rfl⟩, hs⟩; exact e.numbersOnly_slots h s hs
+  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.slots]; exact numbersOnlyL_slots fs h
+  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
+theorem numbersOnlyL_slots : ∀ (fs : List CTy), numbersOnlyL fs = true → ∀ s ∈ slotsL fs, s = .num
+  | [], _ => by simp [slotsL]
+  | f :: fs, h => by
+    simp only [numbersOnlyL, Bool.and_eq_true] at h
+    simp only [slotsL, List.mem_append]
+    rintro s (hs | hs)
+    · exact f.numbersOnly_slots h.1 s hs
+    · exact numbersOnlyL_slots fs h.2 s hs
+end
+
+mutual
+theorem CTy.numbersOnly_poolOk : ∀ (t : CTy), t.numbersOnly = true → t.poolOk = true
+  | .num, _ => rfl
+  | .arr e _, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact e.numbersOnly_poolOk h
+  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact numbersOnlyL_poolOk fs h
+  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
+theorem numbersOnlyL_poolOk : ∀ (fs : List CTy), numbersOnlyL fs = true → poolOkL fs = true
+  | [], _ => rfl
+  | f :: fs, h => by
+    simp only [numbersOnlyL, Bool.and_eq_true] at h
+    simp only [poolOkL, f.numbersOnly_poolOk h.1, numbersOnlyL_poolOk fs h.2, Bool.and_self]
+end
 
 end SafeC.Pool

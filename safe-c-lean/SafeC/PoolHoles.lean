@@ -125,6 +125,51 @@ theorem need_scalarFields_double :
     ubOf (run [fAlias2] cAlias) = some .objFreed ∧ ok Rules.full [fAlias2] cAlias = false := by
   decide
 
+/-! ## H4: a `_Static` field takes only `_Static` pointers
+
+A `_Static` field is read as a pointer that never dies, so what is stored in it
+must be one: a literal, a global, or config memory that outlives every pool.
+The accepted idiom is `cStatic` below. -/
+
+/-- `x->conf = y` with `y` in another pool `q`; destroy `q`; `c = x->conf; c->next`. -/
+def cStaticOther : Stmt :=
+  seqs [create 0, create 1, alloc 2 (.pv 0) 0, alloc 3 (.pv 1) 0, sstore 2 1 3, destroy 1, sload 4 2 1, load 5 4 1]
+theorem need_staticField :
+    ok { Rules.full with staticField := false } [] cStaticOther = true ∧
+    ubOf (run [] cStaticOther) = some .dangling ∧ ok Rules.full [] cStaticOther = false := by
+  decide
+
+/-- The same pool is no better: `x->conf = x`, `c = x->conf`, reset the pool, `c->next`.
+The load gave `c` the static tag, so the reset does not end it. -/
+def cStaticSame : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, sstore 2 1 2, sload 3 2 1, reset 0, load 4 3 1]
+theorem need_staticField_same :
+    ok { Rules.full with staticField := false } [] cStaticSame = true ∧
+    ubOf (run [] cStaticSame) = some .dangling ∧ ok Rules.full [] cStaticSame = false := by
+  decide
+
+/-! ## H4 on C types: numbers only means at every depth
+
+A nested struct checked one level down can hide a pointer: `struct { int n;
+struct { char *p; } in; }` passes, and its layout has an owning slot, which is
+the owning field `need_scalarFields` turns into a use after free. -/
+
+def tHidden : CTy := .strct [.num, .strct [.owned]]
+theorem need_numbersOnly_deep :
+    tHidden.numbersOneLevel = true ∧ Slot.owned ∈ tHidden.slots ∧ tHidden.numbersOnly = false ∧
+    tHidden.poolOk = false := by
+  decide
+
+/-- An array of numbers next to a pointer is not numbers only. -/
+def tMixed : CTy := .strct [.arr .num 4, .owned]
+theorem need_numbersOnly_mixed : tMixed.numbersOnly = false ∧ Slot.owned ∈ tMixed.slots := by decide
+
+/-- nginx mp4: `ngx_mp4_stsc_entry_t` (three `u_char[4]`) and an `elst` atom of arrays,
+nested in a pool struct next to `_In_pool` and `_Static` pointers. -/
+def tStsc : CTy := .strct [.arr .num 4, .arr .num 4, .arr .num 4]
+def tTrak : CTy := .strct [.num, .inPool, .stat, tStsc, .strct [.arr .num 4, .arr (.arr .num 8) 2]]
+theorem mp4_layout : tStsc.numbersOnly = true ∧ tTrak.poolOk = true ∧ Slot.owned ∉ tTrak.slots :=
+  ⟨by decide, by decide, tTrak.poolOk_slots (by decide)⟩
+
 /-! ## H5: the count does not grow -/
 
 /-- `x = pool_alloc(p, T, 2); x->n = 100; x->buf[50];` -/
@@ -155,5 +200,11 @@ theorem push_ok : ok Rules.full [fPush] cPush = true ∧ noUB (run [fPush] cPush
 /-- The checked shrink: `x->n = 1` on a block of count 2, then `x->buf[0]`. -/
 def cShrink : Stmt := seqs [create 0, alloc 2 (.pv 0) 2, shrink 2 1, idx 2 0, destroy 0]
 theorem shrink_ok : ok Rules.full [] cShrink = true ∧ noUB (run [] cShrink) = true := by decide
+
+/-- Config memory in a request: `c` is static (allocated in pool 0), stored in a
+block of pool `p` and read back after `p` is destroyed. -/
+def cStatic : Stmt :=
+  seqs [create 0, alloc 3 .stat 0, alloc 2 (.pv 0) 0, sstore 2 1 3, sload 4 2 1, destroy 0, load 5 4 1]
+theorem static_ok : ok Rules.full [] cStatic = true ∧ noUB (run [] cStatic) = true := by decide
 
 end SafeC.Pool
