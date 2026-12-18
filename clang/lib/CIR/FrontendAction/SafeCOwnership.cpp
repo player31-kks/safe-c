@@ -3557,6 +3557,10 @@ void FunctionCheck::call(cir::CallOp Op) {
           if (node(K)->K == Node::Static)
             continue;
           QualType Pointee = F->getType()->getPointeeType();
+          // (hasOwners, not changeFrees: the parts of a view share their
+          // root, so a library's struct in one (inih's FILE) changing would
+          // end every other part. A borrow out of such a part is not ended
+          // here yet.)
           Uses.push_back({K, (ByValue || Changes) && !Pointee.isConstQualified() &&
                                  R.hasOwners(Pointee), I});
         }
@@ -3569,7 +3573,7 @@ void FunctionCheck::call(cir::CallOp Op) {
     std::optional<Value> B = base(Args[I], "passed to '" + Name + "'");
     if (!B)
       return;
-    bool Owners = ownersIn(pointee(Args[I].getType()));
+    bool Owners = ownersIn(pointee(Args[I].getType())) || R.changeFrees(PT->getPointeeType());
     bool Const = PT->getPointeeType().isConstQualified();
     if (isStaticBase(B)) {
       // (A struct whose pointers are all '_Static' frees nothing when changed:

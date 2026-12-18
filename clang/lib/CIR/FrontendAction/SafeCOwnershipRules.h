@@ -388,6 +388,32 @@ public:
              return !inPool(F) && canFree(F->getType());
            });
   }
+  /// A call that may change a T may free what was borrowed out of it. Not
+  /// hasOwners alone: that counts a library's struct as holding none of the
+  /// program's owners (it is not the program's to free), but the library may
+  /// free what the struct holds when it is changed, and the program may have
+  /// borrowed from it (a session kept in a connection's pool, ended by closing
+  /// the connection). A struct with no pointer in it (pthread_mutex_t) holds
+  /// nothing to free.
+  bool changeFrees(QualType T) const {
+    return hasOwners(T) || (canFree(T) && holdsPointer(T));
+  }
+  /// Any data pointer in T, through every struct, the library's too. A struct
+  /// with no definition here may hold one.
+  bool holdsPointer(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType();
+    if (const auto *AT = T->getAs<AtomicType>())
+      return holdsPointer(AT->getValueType(), Depth);
+    if (T->isPointerType() || T->isBlockPointerType())
+      return !T->isFunctionPointerType();
+    const RecordDecl *RD = T->getAsRecordDecl();
+    if (!RD)
+      return false;
+    RD = RD->getDefinition();
+    return !RD || Depth >= 8 || llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+             return holdsPointer(F->getType(), Depth + 1);
+           });
+  }
   /// A struct with an '_In_pool' field, or one embedding such a struct: it
   /// lives only in a pool's memory, where its '_In_pool' fields point.
   bool poolStruct(QualType T, unsigned Depth = 0) const {
