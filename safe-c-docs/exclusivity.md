@@ -98,16 +98,25 @@ struct Holder<'a> { s: &'a str }
 **Accepted: an atomic counter and a const global.** Neither global can free memory a caller is borrowing.
 
 ```cpp
-std::atomic<int> hits;                      // ok: a write changes the number, never frees memory
-const std::string greeting = "hello";       // ok: a const global never changes
+#include <atomic>
+#include <string>
+
+// ok: a write changes the number, never frees memory
+std::atomic<int> hits;
+// ok: a const global never changes
+const std::string greeting = "hello";
 
 int visit() {
   hits.fetch_add(1);
-  return static_cast<int>(greeting.size());  // reading a const global frees nothing
+  return static_cast<int>(greeting.size());
+}
+
+int main() {
+  return visit();
 }
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bc_BbsIwDAbgu5_iF1xaaQJxbVlfBYXENNZaR0pc0Dbx7hNt4YCWkxXL_n5vRf0wBcbRWRrFd7R9_RTLon1HVCw0zdI_ilqHKFZa_Pv2e6SvBg63LMbw0WnPBRYZOo1nzh9QvnLGJTMXjDym_E0-aTHMzqKiz8z2KD6xiTwMafMEX8Iy1A_p7IZ16coRiRquUsSqGr-EOfHuwubjyYVQHeqWgMw2ZUUxZ-JP3hWbz6ue9q7ID1d13c5oZhcegd7g5Q5NFkV7ui_06ERXeUXWMC3d6Q8)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
 <!-- cpp-example: 1a -->
 **Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it, which then points at freed memory.
@@ -232,9 +241,13 @@ With `std::span<const int>` parameters, `cmp` compiles.
 **Accepted: one argument, overlapping read-only views.** The same nested views as 2b, read-only: they still overlap, but nothing can write through them, so nothing can free.
 
 ```cpp
+#include <cstdio>
+#include <span>
+#include <vector>
+
 struct Node { std::vector<Node> children; int value = 42; };
 
-// Read-only views may overlap: nothing can write through them, so nothing can free.
+// Read-only views may overlap: nothing writes, so nothing frees.
 int sum(std::span<const std::span<const Node>> views) {
   int total = 0;
   for (std::span<const Node> v : views)
@@ -242,15 +255,18 @@ int sum(std::span<const std::span<const Node>> views) {
   return total;
 }
 
-std::vector<Node> roots(1);
-roots[0].children.resize(1);
-std::vector<std::span<const Node>> views;
-views.push_back(std::span<const Node>(roots));
-views.push_back(std::span<const Node>(roots[0].children));   // overlaps, but read-only
-std::printf("%d\n", sum(views));
+int main() {
+  std::vector<Node> roots(1);
+  roots[0].children.resize(1);
+  std::vector<std::span<const Node>> views;
+  views.push_back(std::span<const Node>(roots));
+  // overlaps the first view, but read-only
+  views.push_back(std::span<const Node>(roots[0].children));
+  std::printf("%d\n", sum(views));
+}
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVox2oE4tVs_gQNXQCi02RrRJlXidBrT_h0lbWEwhMTN9vN7frbnUpWNqwRWpaVK6oLNPyu24-o070VJ2hSMWTKuJNzrSuAAS1WWDdjKlwqUtWwqI1QOqQg9b5zAGne3OY45Y2mKB8Gra62aPXopdhYt30P3wjS8y6A01VJtUXKFnZEkQLXRbluDatEuYPW3lo0RImF-kHVtFMx446tSK0v4mQeDxTA2xoEhWCRNvMEay5wBG21wpjMs1iMbqQwYO79wXCqPx6Pc1RoqCct7VSPIGTVAOTuy4LjlUkWDjfMrGq3JRjdxYPv4cfmcTKdNjLDyXYzwKfmvjX1vCJLO2frllZdvv28ahYFxEP8H4dRhHOcA0nR6rF3g1RHM9PrJdmekok00u6ie1GwRnjicOPZn-gA)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
 
 <!-- cpp-example: 2b -->
 **One argument aliases itself.** `walk` receives one argument, so checking arguments against each other can't catch that `reserve` frees the buffer `views[1]` points into. Safe C++ refuses the overlap where the second view enters the container, which is the recipient of both views.
@@ -342,19 +358,30 @@ unordered `rehash`. A reference, pointer, span or string_view into an element st
 ### In C++
 
 <!-- cpp-ok: 3ok -->
-**Accepted: writing another element, and borrowing again after `push_back`.** A borrow ends only where its memory may be freed or moved.
+**Accepted: a list keeps its elements, and borrowing again after `push_back`.** A borrow ends only where its memory may be freed or moved.
 
 ```cpp
-std::vector<int> v = {1, 2};
-int &r = v[0];
-v[1] = 7;        // ok: writing another element frees nothing
-r = 5;           // ok: r still points into the same buffer
-v.push_back(3);  // may move the buffer, so r ends here
-int &r2 = v[0];  // ok: after push_back, borrow again
-r2 = 6;
+#include <list>
+#include <vector>
+
+int main() {
+  std::list<int> l = {1, 2};
+  int &first = l.front();
+  // ok: a list never moves its elements
+  l.push_back(3);
+  first = 5;
+
+  std::vector<int> v = {1, 2};
+  // may move the buffer
+  v.push_back(3);
+  // ok: borrowed after push_back
+  int &r = v[0];
+  r = 6;
+  return first + r;
+}
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.RVDtasJAEPx_TzFQKAqhVksrJMYXESmXZJMcJnuytzkp4ruXU5vuz9n52NkXx_UwNYRdpFq97I1xrBit48USVwMEbfL8sdw51j0iSlzXGTa3wgCJ_SooEQ_vxwTEw_qIEtsCz1mt4E85LuLUcQfLXnsS0EAjsaIVooAEOu4MkLw-Z_G_XhDUDQPO3rGGlOuhPSHYkVBNbUuS0t_OU-i_K1ufFh_L4q4e7Q9GH-lOfzAzBA8BcRPQk9BcZPPXZM61rZJgds1QeRF_ge2s43Rvknyl5kI6CT8fcTO_)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZY_NasNADITveoqBQHFoiftDe7Bjv0gpZW3LZMl6t2jlLSXk3cs6caD0NkIzo08b63s3D4y9s1Fb2tzmxL0GaYmsV0zG-mKLEwFRh6rK5r312sKhwenpAc_nmoDsvRutREUDtxsleC22eVOWCMcKBjkKz4kFU0gcYTWCHU_sNRLgdl9zPHx2pj8WL0t07Xutab1_gbsQpD8EZYnJ_CzV0AOjm8eRhYD0r_eK1AWR8M0DzKgsuLnWdwQN0vvjR45k_bYI1ln8Fe0eUtOZfgE)
 
 <!-- cpp-example: 3a -->
 **Growing a vector inside a loop over it.** `push_back` may move the buffer the loop is reading: a use after free.
@@ -491,17 +518,24 @@ is not allowed as a parameter.
 **Accepted: a view used while its string lives.** The result of `first_word` borrows from `s` and is used while `s` is alive.
 
 ```cpp
+#include <cstdio>
+#include <string>
+#include <string_view>
+
 // The result borrows from s.
 std::string_view first_word(const std::string &s) {
   return std::string_view(s).substr(0, s.find(' '));
 }
 
-std::string s = std::string("hello world");
-std::string_view w = first_word(s);   // ok: w borrows from s
-std::printf("%zu\n", w.size());       // ok: used while s is alive
+int main() {
+  std::string s = std::string("hello world");
+  std::string_view w = first_word(s);  // borrows s
+  std::printf("%zu\n", w.size());      // s still alive
+  return 0;
+}
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZY_NTsMwEITvfopRKqgtVUnPCe1TcESq2tghK1wb7dq1VMS7o7b8GNjb7s43mllQGH22Dg-jJEtxqxbfF0lM4fn_ZXciV7ZKdR0eZwd2kn3CITLHIpg4HiGtkmT7vgIwEUvalchWjzFIQqXAvRi8KYBdyhzq1xXWYlrJB0ms1ytIO1GweomlMYN6V4pCwnFPQd9MamPBpt51MzvvI0pkbxsz_FbfghZs6rBiBgBdh_jSo_zp-cW_MoU06ebunJ9Cs0Jphc5Omyt7mU8-i7MoM3kHAQn2nk7up_f6UucD)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZU_bagIxEH3PVxxWWhOQjc-u-hV9LIhusnUgJmUmMWDpv5et1KZ03ubcOGdBcQzFeWxHyY7SXi0eiGSm-PYfOVzJ171S1uLl7MFeSsg4JeZUBROnC6RXkt1m0xgwEUs-1MROjylKRqPAsxh8KIB9Lhxb6tusxfRSTpJZr1eQfqLo9BJLYwb1qRTFjMuRor6HtMGCXfvr7uxDSKiJg-vM8Fd9L1qxa8uKGQBrHwPlx_POFPOku6dbeY3dCrUXunltZv181kIgmULAMdDV_85bz62_AA)
 
 <!-- cpp-example: 4a -->
 **Returning a view of a local.** `g` is destroyed when `greeting` returns, so the caller gets a view of freed stack memory.
