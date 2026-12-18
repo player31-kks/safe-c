@@ -65,6 +65,19 @@ pointer for every parameter, is accepted and never reaches UB.
 | H4 `_Static` fields | `staticField` | `x->conf = y` with `y` in a pool, end that pool, `x->conf->next` (also `y` in `x`'s own pool, after a reset) |
 | H4 numbers at every depth | (types) | `struct { int n; struct { char *p; } in; }` passes a one-level check and lays out an owning slot |
 | H5 count | `countFixed` | `x->n = 100; x->buf[50]` |
+| Cast: numbers-only view | `viewNumbers` | `(struct { u32 n; T *_In_pool p; } *)bytes`: bytes read as a pointer into a destroyed pool |
+| Cast: a view borrows | `viewBorrows` | `h = (hdr *)x` taken as an owner, `free(h)`, then `x->next` |
+
+## Casts between bytes and numbers-only structs
+
+`(T *)bytes` and `(u_char *)t` for a struct `T` of numbers at every depth
+(`view`, `vload`). The view points into the same block, borrows from the same
+pool as its source (same tag) and is never an owner; writes through it are
+number stores into that block. `pool_sound` covers it, and
+`pool_alias_sound` lets a helper's parameters view each other. Not modeled,
+and kept by the checker: no `bool` or enum field (a pattern that is not a
+value), alignment 1, and at least `sizeof(T)` bytes (checked by
+-fbounds-safety when the cast is made, shown by a lit test that runs).
 
 ## Changes to the stated rules
 

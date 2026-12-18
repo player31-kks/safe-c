@@ -617,6 +617,43 @@ public:
              return numbersOnly(F->getType(), Depth + 1);
            });
   }
+  /// A struct every pattern of bytes is a value of: numbers at every depth,
+  /// with no 'bool', enum or '_BitInt' (patterns that are not values) and
+  /// alignment 1 (bytes have none). Seeing bytes as one reads no pointer and
+  /// frees nothing (safe-c-lean POOLS.md, casts).
+  bool bytesStruct(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType().getUnqualifiedType();
+    if (T->isBooleanType() || T->isEnumeralType() || T->isBitIntType())
+      return false;
+    if (T->isIntegerType() || T->isRealFloatingType())
+      return true;
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && !RD->isUnion() && Depth < 8 && !RD->field_empty() &&
+           Ctx.getTypeAlignInChars(T).isOne() &&
+           llvm::all_of(RD->fields(), [&](const FieldDecl *F) {
+             return bytesStruct(F->getType(), Depth + 1);
+           });
+  }
+  /// A pointer to bytes ('void', 'char', 'unsigned char') converted to a
+  /// pointer to a 'bytesStruct', or back.
+  bool bytesView(QualType From, QualType To) const {
+    auto Pointee = [&](QualType P) {
+      P = P.getCanonicalType();
+      return P->isArrayType() ? Ctx.getBaseElementType(P)
+             : P->isPointerType() ? P->getPointeeType()
+                                  : QualType();
+    };
+    QualType F = Pointee(From), T = Pointee(To);
+    if (F.isNull() || T.isNull() || !To->isPointerType() || isOwned(To))
+      return false;
+    auto Bytes = [](QualType Q) {
+      Q = Q.getCanonicalType();
+      return Q->isVoidType() || Q->isCharType();
+    };
+    auto View = [&](QualType Q) { return Q->isRecordType() && bytesStruct(Q); };
+    return (Bytes(F) && View(T)) || (View(F) && Bytes(T));
+  }
   /// H4: a pool struct holds only numbers, arrays of numbers, '_In_pool'
   /// pointers, '_Static' pointers, structs of numbers and pool structs.
   /// Nothing reachable from a block can then be freed but by ending the pool,
@@ -1083,6 +1120,11 @@ public:
             C->getType()->isPointerType() &&
             (C->getType()->getPointeeType()->isArithmeticType() ||
              C->getType()->isVoidPointerType()))
+          return true;
+        // Bytes seen as a struct any bytes are a value of, or the reverse.
+        // Ownership of the result is checked on ClangIR, and -fbounds-safety
+        // checks there are 'sizeof' bytes where the cast is made.
+        if (R.bytesView(From->getType(), C->getType()))
           return true;
         // A made-up cast covers exactly its operand, so when the operand is
         // parenthesized it also starts at a '('; a written cast starts before it.

@@ -170,6 +170,39 @@ def tTrak : CTy := .strct [.num, .inPool, .stat, tStsc, .strct [.arr .num 4, .ar
 theorem mp4_layout : tStsc.numbersOnly = true ∧ tTrak.poolOk = true ∧ Slot.owned ∉ tTrak.slots :=
   ⟨by decide, by decide, tTrak.poolOk_slots (by decide)⟩
 
+/-! ## Casts: a block's bytes seen as a numbers-only struct
+
+`(T *)bytes` borrows from the bytes' pool and reads only numbers. Each half of
+that rule has a counterexample. Two C conditions are not modeled: no field of
+`T` has a representation that is not a value (`bool`, an enum), and `T` needs
+no alignment the bytes lack. The model's numbers have no invalid patterns and
+no alignment; the checker keeps both, and lit tests show them. -/
+
+/-- `struct { u32 n; T *_In_pool next; }` read from bytes: the bytes `2` are
+block 1's address, and block 1's pool was destroyed. A pointer forged from
+bytes is a use after free. -/
+def tForge : CTy := .strct [.num, .inPool]
+def cForge : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, create 1, alloc 3 (.pv 1) 0, destroy 1,
+        const 4 2, store 2 1 4, vload 5 2 tForge 1, load 6 5 1, destroy 0]
+theorem need_viewNumbers :
+    ok { Rules.full with viewNumbers := false } [] cForge = true ∧
+    ubOf (run [] cForge) = some .dangling ∧ ok Rules.full [] cForge = false := by
+  decide
+
+/-- The view taken as an owner: `h = (hdr *)x; free(h); x->next`. -/
+def tHdr : CTy := .strct [.arr .num 4, .arr .num 4]
+def cViewOwner : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tHdr, free 3, load 4 2 1]
+theorem need_viewBorrows :
+    ok { Rules.full with viewBorrows := false } [] cViewOwner = true ∧
+    ubOf (run [] cViewOwner) = some .dangling ∧ ok Rules.full [] cViewOwner = false := by
+  decide
+
+/-- A view of a pointer struct is refused even when only its number slot is read. -/
+theorem view_ptr_refused :
+    ok Rules.full [] (seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tForge, destroy 0]) = false := by
+  decide
+
 /-! ## H5: the count does not grow -/
 
 /-- `x = pool_alloc(p, T, 2); x->n = 100; x->buf[50];` -/
@@ -206,5 +239,14 @@ block of pool `p` and read back after `p` is destroyed. -/
 def cStatic : Stmt :=
   seqs [create 0, alloc 3 .stat 0, alloc 2 (.pv 0) 0, sstore 2 1 3, sload 4 2 1, destroy 0, load 5 4 1]
 theorem static_ok : ok Rules.full [] cStatic = true ∧ noUB (run [] cStatic) = true := by decide
+
+/-- nginx mp4: an atom header seen through `(ngx_mp4_atom_header_t *) p`, a number written
+through the view and read back through another, the view passed with its source to a helper
+(same pool), and the pool destroyed. -/
+def fViewHelper : Fn := ⟨1, [0, 0], seqs [view 3 1 tHdr, const 4 9, store 3 1 4, vload 5 2 tHdr 1], 0, .void⟩
+def cView : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tHdr, const 4 7, store 3 1 4, vload 5 2 tHdr 1,
+        call 9 0 [0] [3, 2], destroy 0]
+theorem view_ok : ok Rules.full [fViewHelper] cView = true ∧ noUB (run [fViewHelper] cView) = true := by decide
 
 end SafeC.Pool

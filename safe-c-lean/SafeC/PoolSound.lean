@@ -767,6 +767,71 @@ theorem chk_store (h : chk Rules.full P A (.store x f y) = some A') :
   cases T' <;> simp [Rules.full] at h
   all_goals exact ⟨by simp_all, by simp_all, t, rfl, by simp_all⟩
 
+/-! ## H4 on C types
+
+A field H4 accepts lays out into number, `_In_pool` and `_Static` slots only,
+at every depth, so a pool block never gets an owning field (the commands
+`need_scalarFields` in PoolHoles.lean needs). A numbers-only struct lays out into
+number slots only, so it may be nested in a pool struct. -/
+
+mutual
+theorem CTy.poolOk_slots : ∀ (t : CTy), t.poolOk = true → Slot.owned ∉ t.slots
+  | .num, _ => by simp [CTy.slots]
+  | .arr e n, h => by
+    simp only [CTy.poolOk] at h
+    simp only [CTy.slots, List.mem_flatten, List.mem_replicate, not_exists, not_and]
+    intro l hl; rw [hl.2]; exact e.poolOk_slots h
+  | .strct fs, h => by simp only [CTy.poolOk] at h; simp only [CTy.slots]; exact poolOkL_slots fs h
+  | .inPool, _ => by simp [CTy.slots]
+  | .stat, _ => by simp [CTy.slots]
+  | .owned, h => by simp [CTy.poolOk] at h
+theorem poolOkL_slots : ∀ (fs : List CTy), poolOkL fs = true → Slot.owned ∉ slotsL fs
+  | [], _ => by simp [slotsL]
+  | f :: fs, h => by
+    simp only [poolOkL, Bool.and_eq_true] at h
+    simp only [slotsL, List.mem_append, not_or]
+    exact ⟨f.poolOk_slots h.1, poolOkL_slots fs h.2⟩
+end
+
+mutual
+theorem CTy.numbersOnly_slots : ∀ (t : CTy), t.numbersOnly = true → ∀ s ∈ t.slots, s = .num
+  | .num, _ => by simp [CTy.slots]
+  | .arr e n, h => by
+    simp only [CTy.numbersOnly] at h
+    simp only [CTy.slots, List.mem_flatten, List.mem_replicate]
+    rintro s ⟨l, ⟨_, rfl⟩, hs⟩; exact e.numbersOnly_slots h s hs
+  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.slots]; exact numbersOnlyL_slots fs h
+  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
+theorem numbersOnlyL_slots : ∀ (fs : List CTy), numbersOnlyL fs = true → ∀ s ∈ slotsL fs, s = .num
+  | [], _ => by simp [slotsL]
+  | f :: fs, h => by
+    simp only [numbersOnlyL, Bool.and_eq_true] at h
+    simp only [slotsL, List.mem_append]
+    rintro s (hs | hs)
+    · exact f.numbersOnly_slots h.1 s hs
+    · exact numbersOnlyL_slots fs h.2 s hs
+end
+
+mutual
+theorem CTy.numbersOnly_poolOk : ∀ (t : CTy), t.numbersOnly = true → t.poolOk = true
+  | .num, _ => rfl
+  | .arr e _, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact e.numbersOnly_poolOk h
+  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact numbersOnlyL_poolOk fs h
+  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
+theorem numbersOnlyL_poolOk : ∀ (fs : List CTy), numbersOnlyL fs = true → poolOkL fs = true
+  | [], _ => rfl
+  | f :: fs, h => by
+    simp only [numbersOnlyL, Bool.and_eq_true] at h
+    simp only [poolOkL, f.numbersOnly_poolOk h.1, numbersOnlyL_poolOk fs h.2, Bool.and_self]
+end
+
+/-- Every slot of a numbers-only view is a number, so reading one through a cast yields a number. -/
+theorem numbersOnly_getD (h : CTy.numbersOnly vt = true) (f : Nat) : vt.slots.getD f .num = .num := by
+  rw [List.getD_eq_getElem?_getD]
+  cases hs : vt.slots[f]? with
+  | none => rfl
+  | some s => exact vt.numbersOnly_slots h s (List.mem_of_getElem? hs)
+
 /-! ### The main lemma -/
 
 theorem exec_sound (hP : ∀ fn ∈ P, chkFn Rules.full P fn = true) :
@@ -1008,6 +1073,43 @@ theorem exec_sound (hP : ∀ fn ∈ P, chkFn Rules.full P fn = true) :
     | newObj x f => simp [chk, Rules.full] at hc
     | freeObj x f => simp [chk, Rules.full] at hc
     | readObj x f => simp [chk, Rules.full] at hc
+    | view y x vt =>
+      -- A view is a copy of the pointer with the source's tag: it borrows from the same pool.
+      simp only [chk] at hc
+      split at hc
+      · cases hc
+      · rename_i hy
+        have hy' : (A.ty y).isPool = false := by simp_all
+        generalize hT : A.ty x = T at hc
+        have hv := hf.val x
+        rw [hT] at hv
+        cases T <;> simp [Rules.full] at hc
+        subst hc
+        exact post_setV hf hh hy' rfl (hv rfl)
+    | vload y x vt f =>
+      -- Under the full rules the view is numbers only, so what is read is a number.
+      simp only [chk] at hc
+      split at hc
+      · cases hc
+      · rename_i hcond
+        have hy' : (A.ty y).isPool = false := by simp_all
+        have hn : vt.numbersOnly = true := by simp_all [Rules.full]
+        have hg := numbersOnly_getD hn f
+        generalize hT : A.ty x = T at hc
+        cases T <;> simp only [hg, reduceCtorEq, Option.some.injEq] at hc
+        subst hc
+        refine post_withBlk hf hh hT (fun b _ _ _ _ => ?_)
+        simp only [hg, ofBytes, beq_self_eq_true, ↓reduceIte]
+        exact post_setV hf hh hy' rfl ⟨_, rfl⟩
+    | free x =>
+      -- Only an owner is freed, and an owner is a pool handle, which `free` does not take.
+      simp only [chk] at hc
+      split at hc
+      · rename_i ho
+        obtain ⟨i, hρ, _⟩ := hf.own x (by simpa using ho)
+        simp only [exec, hρ]
+        trivial
+      · cases hc
 
 /-! ## The theorem -/
 
@@ -1046,24 +1148,28 @@ theorem pool_no_dangling (h : checkProg Rules.full P main = true) (n : Nat) :
 /-! ## H4: no exclusivity between pointers of one pool
 
 A helper with `m` pointer parameters, all `_In_pool_of(p)`, whose body is
-any sequence of stores `a->f = b` and loads `a = b->f` among them, is
-accepted, and so is a caller that passes the same pointer for every
-parameter. By `pool_sound` no interleaving of those stores and loads, under
-any aliasing, reaches UB. -/
+any sequence of stores `a->f = b`, loads `a = b->f` and byte views
+`a = (T *)b` of a numbers-only `T` among them, is accepted, and so is a
+caller that passes the same pointer for every parameter. By `pool_sound` no
+interleaving of them, under any aliasing, reaches UB. -/
 
 inductive AOp where
   /-- `a->(f+1) = b` (field 0, the count, is not stored to). -/
   | st (a f b : Nat)
   /-- `a = b->f` -/
   | ld (a b f : Nat)
+  /-- `a = (T *)b` for a numbers-only struct `T` (`vt`). -/
+  | vw (a b : Nat) (vt : CTy)
 
 def AOp.stmt : AOp → Stmt
   | .st a f b => .store (1 + a) (f + 1) (1 + b)
   | .ld a b f => .load (1 + a) (1 + b) f
+  | .vw a b vt => .view (1 + a) (1 + b) vt
 
 def AOp.ok (m : Nat) : AOp → Prop
   | .st a _ b => a < m ∧ b < m
   | .ld a b _ => a < m ∧ b < m
+  | .vw a b vt => a < m ∧ b < m ∧ vt.numbersOnly = true
 
 def aliasFn (m : Nat) (ops : List AOp) : Fn :=
   ⟨1, List.replicate m 0, ops.foldr (fun op s => .seq op.stmt s) .skip, 0, .void⟩
@@ -1093,6 +1199,17 @@ theorem alias_op (m : Nat) (ops' : List AOp) (op : AOp) (h : op.ok m) :
       · rename_i e; subst e; exact (alias_ty m a ops' ha).symm
       · rfl
     simp [AOp.stmt, chk, alias_ty m a ops' ha, alias_ty m b ops' hb, Ty.isPool, hset]
+  | vw a b vt =>
+    obtain ⟨ha, hb, hn⟩ := h
+    have hset : (aliasFn m ops').ctx.set (1 + a) (.ptr (.pv 0)) = (aliasFn m ops').ctx := by
+      simp only [Ctx.set]
+      congr 1
+      funext z
+      simp only [upd]
+      split
+      · rename_i e; subst e; exact (alias_ty m a ops' ha).symm
+      · rfl
+    simp [AOp.stmt, chk, alias_ty m a ops' ha, alias_ty m b ops' hb, Ty.isPool, hset, hn, Rules.full]
 
 theorem alias_body (m : Nat) (ops ops' : List AOp) (h : ∀ op ∈ ops, op.ok m) :
     chk Rules.full P (aliasFn m ops').ctx (ops.foldr (fun op s => .seq op.stmt s) .skip) =
@@ -1120,63 +1237,5 @@ theorem alias_accepted (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) 
 theorem pool_alias_sound (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) (n : Nat) (k : UB) :
     exec [aliasFn m ops] n St.init (aliasMain m) ≠ .ub k :=
   pool_sound (alias_accepted m ops h) n k
-
-/-! ## H4 on C types
-
-A field H4 accepts lays out into number, `_In_pool` and `_Static` slots only,
-at every depth, so a pool block never gets an owning field (the commands
-`need_scalarFields` in PoolHoles.lean needs). A numbers-only struct lays out into
-number slots only, so it may be nested in a pool struct. -/
-
-mutual
-theorem CTy.poolOk_slots : ∀ (t : CTy), t.poolOk = true → Slot.owned ∉ t.slots
-  | .num, _ => by simp [CTy.slots]
-  | .arr e n, h => by
-    simp only [CTy.poolOk] at h
-    simp only [CTy.slots, List.mem_flatten, List.mem_replicate, not_exists, not_and]
-    intro l hl; rw [hl.2]; exact e.poolOk_slots h
-  | .strct fs, h => by simp only [CTy.poolOk] at h; simp only [CTy.slots]; exact poolOkL_slots fs h
-  | .inPool, _ => by simp [CTy.slots]
-  | .stat, _ => by simp [CTy.slots]
-  | .owned, h => by simp [CTy.poolOk] at h
-theorem poolOkL_slots : ∀ (fs : List CTy), poolOkL fs = true → Slot.owned ∉ slotsL fs
-  | [], _ => by simp [slotsL]
-  | f :: fs, h => by
-    simp only [poolOkL, Bool.and_eq_true] at h
-    simp only [slotsL, List.mem_append, not_or]
-    exact ⟨f.poolOk_slots h.1, poolOkL_slots fs h.2⟩
-end
-
-mutual
-theorem CTy.numbersOnly_slots : ∀ (t : CTy), t.numbersOnly = true → ∀ s ∈ t.slots, s = .num
-  | .num, _ => by simp [CTy.slots]
-  | .arr e n, h => by
-    simp only [CTy.numbersOnly] at h
-    simp only [CTy.slots, List.mem_flatten, List.mem_replicate]
-    rintro s ⟨l, ⟨_, rfl⟩, hs⟩; exact e.numbersOnly_slots h s hs
-  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.slots]; exact numbersOnlyL_slots fs h
-  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
-theorem numbersOnlyL_slots : ∀ (fs : List CTy), numbersOnlyL fs = true → ∀ s ∈ slotsL fs, s = .num
-  | [], _ => by simp [slotsL]
-  | f :: fs, h => by
-    simp only [numbersOnlyL, Bool.and_eq_true] at h
-    simp only [slotsL, List.mem_append]
-    rintro s (hs | hs)
-    · exact f.numbersOnly_slots h.1 s hs
-    · exact numbersOnlyL_slots fs h.2 s hs
-end
-
-mutual
-theorem CTy.numbersOnly_poolOk : ∀ (t : CTy), t.numbersOnly = true → t.poolOk = true
-  | .num, _ => rfl
-  | .arr e _, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact e.numbersOnly_poolOk h
-  | .strct fs, h => by simp only [CTy.numbersOnly] at h; simp only [CTy.poolOk]; exact numbersOnlyL_poolOk fs h
-  | .inPool, h | .stat, h | .owned, h => by simp [CTy.numbersOnly] at h
-theorem numbersOnlyL_poolOk : ∀ (fs : List CTy), numbersOnlyL fs = true → poolOkL fs = true
-  | [], _ => rfl
-  | f :: fs, h => by
-    simp only [numbersOnlyL, Bool.and_eq_true] at h
-    simp only [poolOkL, f.numbersOnly_poolOk h.1, numbersOnlyL_poolOk fs h.2, Bool.and_self]
-end
 
 end SafeC.Pool

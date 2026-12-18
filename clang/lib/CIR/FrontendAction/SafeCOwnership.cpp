@@ -2422,10 +2422,24 @@ void FunctionCheck::cast(cir::CastOp Op) {
         return;
       }
     }
-  // Nothing turns a 'void *' back into a struct but an '__unsafe' function.
+  // Nothing turns a 'void *' back into a struct but an '__unsafe' function,
+  // except a struct any bytes are a value of (bytesStruct), seen in the same
+  // bytes: it borrows from where they live, as the bytes pointer does.
+  auto ByteType = [](mlir::Type Ty) {
+    if (mlir::isa<cir::VoidType>(Ty))
+      return true;
+    auto I = mlir::dyn_cast<cir::IntType>(Ty);
+    return I && I.getWidth() == 8;
+  };
+  auto ViewType = [&](mlir::Type Ty) {
+    auto RT = mlir::dyn_cast<cir::RecordType>(Ty);
+    auto It = RT && RT.getName() ? Records.find(RT.getName().getValue()) : Records.end();
+    return It != Records.end() && R.bytesStruct(R.Ctx.getCanonicalTagType(It->second));
+  };
+  bool View = (ByteType(F) && ViewType(T)) || (ViewType(F) && ByteType(T));
   bool Bytes = !mlir::isa<cir::RecordType>(F) || (ToVoid && !libraryRecord(F));
-  if (!ownersIn(F) && !ownersIn(T) && Bytes && !mlir::isa<cir::RecordType>(T) &&
-      V.K != Val::Owner) {
+  if (!ownersIn(F) && !ownersIn(T) &&
+      (View || (Bytes && !mlir::isa<cir::RecordType>(T))) && V.K != Val::Owner) {
     if (V.K == Val::Local) {
       if (Vars.lookup(V.Of).Pointer)
         return fail("the address of a pointer variable has no rule");
