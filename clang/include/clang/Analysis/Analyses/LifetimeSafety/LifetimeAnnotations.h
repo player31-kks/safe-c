@@ -427,10 +427,25 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 // Safe C++: whether a value of type T can hold a borrow: a reference,
 // pointer, view or iterator, or a class that contains one (tuple<int&>,
 // optional<string_view>, vector<string_view>, a proxy like
-// vector<bool>::reference). Standard library internals are trusted to own
-// what they point to, so a std type counts only through its template
-// arguments or by being a known borrower.
+// vector<bool>::reference). A std class holds a borrow unless its API note
+// says it owns its data (SafeCXXOwns: true); then it holds one only through
+// its template arguments.
 bool containsSafeCXXBorrow(QualType T);
+
+// Safe C++: whether T is a std view whose referent nobody changes once built
+// (SafeCXXKind: immutable_view), or a std container of one: a library
+// function may return it tied to no argument.
+bool isSafeCXXImmutableView(QualType T);
+
+// Safe C++: the SafeCXXOwns API note of a std class (or the template it was
+// made from), if it has one in a system header.
+std::optional<bool> getSafeCXXOwnsNote(const CXXRecordDecl *RD);
+
+// Safe C++: whether Safe C++ decides by a stated fact that this std class
+// owns its data or holds a borrow: an owns note, or a borrow rule (a view, an
+// iterator, a reference proxy). A std class with neither is taken to hold a
+// borrow by default, and the effects gate lists it.
+bool hasSafeCXXStdBorrowDecision(QualType T);
 
 // Safe C++: the shape of the borrows a value of type T carries, one answer
 // for every type. Each kind names where the borrows sit, so a caller can

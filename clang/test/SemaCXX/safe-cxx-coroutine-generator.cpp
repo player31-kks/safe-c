@@ -226,7 +226,7 @@ int object_replaced_while_member_coroutine_lives() {
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}}
+  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}} expected-error {{a variable whose type holds a borrow inside a class}} expected-error {{a temporary of a class that holds a borrow}}
   return h.address() ? 1 : 0; // expected-error {{'address' is not allowed in Safe C++}}
 }
 

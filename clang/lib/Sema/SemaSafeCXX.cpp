@@ -2783,14 +2783,6 @@ public:
       }
       return;
     }
-    // The no-race promise holds only while the streams stay synchronized
-    // with stdio.
-    if (const FunctionDecl *FD = CE->getDirectCallee();
-        FD && isInStd(FD) && FD->getIdentifier() &&
-        FD->getName() == "sync_with_stdio")
-      ban(S, CE->getBeginLoc(), "std::ios::sync_with_stdio",
-          "reading std::cin from several threads is race-free only while the "
-          "standard streams stay synchronized with stdio");
     if (const FunctionDecl *FD = CE->getDirectCallee();
         FD && isInStd(FD) && FD->getIdentifier() &&
         FD->getName() == "getline" && CE->getNumArgs() >= 2)
@@ -4737,6 +4729,64 @@ public:
            });
   }
 
+  // A std member whose call needs a note of its own: one called by name.
+  // Constructors, destructors, conversions and operators keep their rules.
+  static bool isNotedStdMember(const CXXMethodDecl *MD) {
+    return MD->getIdentifier() &&
+           !isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(MD) &&
+           isInStd(MD->getParent());
+  }
+  enum class StdMemberNote { None, Allowed, Banned };
+  static StdMemberNote stdMemberNote(const CXXMethodDecl *MD) {
+    if (const auto *A = MD->getAttr<SafeCXXMemberAttr>(); A && A->isImplicit())
+      return A->getKind() == SafeCXXMemberAttr::Banned ? StdMemberNote::Banned
+                                                       : StdMemberNote::Allowed;
+    if (MD->hasAttr<SafeCXXEffectAttr>())
+      return StdMemberNote::Allowed;
+    return StdMemberNote::None;
+  }
+
+  // Why a member noted SafeCXXMember: banned is refused, and what to write
+  // instead. The note decides; this only words the error.
+  void banNotedMember(const CXXMethodDecl *MD, SourceLocation Loc) {
+    StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
+    if (R == "jthread")
+      ban(S, Loc, "detaching a thread",
+          "a detached thread outlives what it uses; let the jthread join");
+    else if (R == "mutex" || R == "unique_lock")
+      ban(S, Loc, "locking or unlocking by hand",
+          "lock with std::scoped_lock at the start of a monitor method");
+    // The operation's result becomes the new size unchecked (libc++ checks
+    // it only in debug hardening), so a larger result reads past the buffer.
+    else if (M == "resize_and_overwrite")
+      ban(S, Loc, "resize_and_overwrite",
+          "the size its operation returns is not checked; use resize() and "
+          "write the characters through s[i]");
+    // iword(-1) and pword(-1) index before the array: libc++ computes the
+    // new size as index + 1, which wraps to 0, and never grows it.
+    // The no-race promise holds only while the streams stay synchronized
+    // with stdio.
+    else if (M == "sync_with_stdio")
+      ban(S, Loc, "std::ios::sync_with_stdio",
+          "reading std::cin from several threads is race-free only while the "
+          "standard streams stay synchronized with stdio");
+    else if (R == "locale")
+      ban(S, Loc, ("'" + M + "'").str(),
+          "it is not on the Safe C++ library list: it sets the default "
+          "locale every thread reads, unlocked");
+    else if (R == "ios_base")
+      ban(S, Loc, "ios_base::iword and pword",
+          "their index is not range checked; keep the state in your own "
+          "object");
+    // emplace and in_place construct a type the arguments do not show, and
+    // target hands out a raw pointer to what is inside.
+    else if (R == "function" || R == "any")
+      ban(S, Loc, ("std::" + R + "::" + M).str(), "assign a value instead");
+    else
+      ban(S, Loc, ("'std::" + R + "::" + M + "'").str(),
+          "it cannot be used safely; use another member");
+  }
+
   bool isAllowedLibraryCall(const FunctionDecl *FD) {
     if (!isVouchedLibraryDecl(FD) && !usingOwnerOfCall())
       return false;
@@ -4787,7 +4837,14 @@ public:
         return isa<CXXConstructorDecl, CXXDestructorDecl>(MD) ||
                (MD->getIdentifier() &&
                 (MD->getName() == "classic" || MD->getName() == "name"));
-      return N.empty() || isAllowedStdType(N);
+      if (N.empty())
+        return true;
+      if (!isAllowedStdType(N))
+        return false;
+      // A named member is callable only with a note that says what it does
+      // (safecxx-std.apinotes): one with none is refused.
+      return !isNotedStdMember(MD) ||
+             stdMemberNote(MD) == StdMemberNote::Allowed;
     }
     if (isOwnerLibraryFunction(FD))
       return true;
@@ -4901,14 +4958,6 @@ public:
     if ((R != "function" && R != "any") ||
         MD->getOverloadedOperator() == OO_Call)
       return;
-    SourceLocation Loc =
-        Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc();
-    StringRef M = MD->getIdentifier() ? MD->getName() : StringRef();
-    // emplace and in_place construct a type the arguments do not show, and
-    // target hands out a raw pointer to what is inside.
-    if (M == "emplace" || M == "target")
-      ban(S, Loc, ("std::" + R + "::" + M).str().c_str(),
-          "assign a value instead");
     for (const Expr *A : Args) {
       QualType T = A->getType().getNonReferenceType().getUnqualifiedType();
       if (stdRecordName(T) == "in_place_type_t")
@@ -4986,34 +5035,6 @@ public:
               "std::shared_ptr<const T>, an atomic or a monitor class");
       }
     checkErasedStore(FD, Args);
-    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-        MD && MD->getIdentifier()) {
-      StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
-      if (R == "jthread" && (M == "detach" || M == "native_handle"))
-        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
-            "detaching a thread",
-            "a detached thread outlives what it uses; let the jthread join");
-      if ((R == "mutex" || R == "unique_lock") &&
-          (M == "lock" || M == "unlock" || M == "try_lock" ||
-           M == "release" || M == "mutex" || M == "native_handle"))
-        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
-            "locking or unlocking by hand",
-            "lock with std::scoped_lock at the start of a monitor method");
-      // The operation's result becomes the new size unchecked (libc++ checks
-      // it only in debug hardening), so a larger result reads past the buffer.
-      if ((R == "basic_string") && M == "resize_and_overwrite")
-        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
-            "resize_and_overwrite",
-            "the size its operation returns is not checked; use resize() "
-            "and write the characters through s[i]");
-      // iword(-1) and pword(-1) index before the array: libc++ computes the
-      // new size as index + 1, which wraps to 0, and never grows it.
-      if (R == "ios_base" && (M == "iword" || M == "pword"))
-        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
-            "ios_base::iword and pword",
-            "their index is not range checked; keep the state in your own "
-            "object");
-    }
     // A held lock is only waited on: std::move or swap would let it unlock
     // in the middle of a monitor method.
     if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
@@ -5149,6 +5170,22 @@ public:
           ban(S, Args[I]->getBeginLoc(),
               "a char array that may lack a terminator handed to std::filesystem::path",
               "pass a string literal or a std::string");
+    // A stream built on a stream buffer checked code chose would point at
+    // it. safecxx-std.apinotes counts the streams as owning only because
+    // nothing can point them at anything (rdbuf, tie and the rest are banned
+    // there); this refuses the constructors the notes cannot name.
+    if (const auto *CD = dyn_cast<CXXConstructorDecl>(FD)) {
+      StringRef N = stdRecordName(CD->getParent());
+      if ((N == "basic_ios" || N == "basic_istream" || N == "basic_ostream" ||
+           N == "basic_iostream") &&
+          llvm::any_of(CD->parameters(), [](const ParmVarDecl *P) {
+            return P->getType()->isPointerType();
+          }))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "a stream built on a stream buffer",
+            "use a std::ifstream, std::ofstream or std::stringstream, which "
+            "owns its buffer");
+    }
     // std::inserter(v, pos) inserts at a position nothing checks, and
     // v.end() as pos overlaps v itself: refused, like insert at an iterator.
     if (calledName(FD) == "inserter" ||
@@ -5176,7 +5213,10 @@ public:
       return lifetimes::paramIsLifetimeBound(*P);
     };
     QualType R = FD->getReturnType();
+    // A view of an object nobody changes (an error_code's category) may be
+    // tied to no argument: the static it then points at is never written.
     if ((R->isReferenceType() || containsBorrow(R)) &&
+        !(!R->isReferenceType() && lifetimes::isSafeCXXImmutableView(R)) &&
         !(MD &&
           (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator())) &&
         !llvm::any_of(FD->parameters(), Bound) &&
@@ -5346,6 +5386,20 @@ public:
     if (hasUnsafeBufferUsage(FD))
       return;
     if (!isAllowedLibraryCall(FD)) {
+      if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+          MD && isNotedStdMember(MD)) {
+        StringRef R = stdRecordName(MD->getParent());
+        if (stdMemberNote(MD) == StdMemberNote::Banned) {
+          banNotedMember(MD, Loc);
+          return;
+        }
+        if (stdMemberNote(MD) == StdMemberNote::None && !R.empty() &&
+            isAllowedStdType(R)) {
+          S.Diag(Loc, diag::err_safe_cxx_unannotated_member)
+              << ("std::" + R + "::" + MD->getName()).str();
+          return;
+        }
+      }
       // A constructor has no identifier: name it by its class.
       const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
       const NamedDecl *Named = Ctor ? cast<NamedDecl>(Ctor->getParent()) : FD;
@@ -9656,21 +9710,71 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
 }
 
 // -fsafe-cxx-check-effect-notes: names each standard library member this file
-// calls that has no SafeCXXEffect API note. Safe C++ takes such a member at
-// its worst (it changes the object and ends every borrow into it), so a
+// calls by name that has no SafeCXXEffect or SafeCXXMember API note, and each
+// std class it uses that has no SafeCXXOwns note and no borrow rule. Safe C++
+// refuses such a member and takes such a class as holding a borrow, so a
 // missing note refuses code rather than accepting it; the effects gate runs
 // this over the Safe C++ programs and ports and fails on any name it prints.
 void clang::SafeCXXCheckEffectNotes(Sema &S) {
   const SourceManager &SM = S.getSourceManager();
   unsigned MissingID = S.Diags.getCustomDiagID(
       DiagnosticsEngine::Remark, "no effect note for 'std::%0::%1'");
+  unsigned NoOwnsID = S.Diags.getCustomDiagID(
+      DiagnosticsEngine::Remark, "no owns note for 'std::%0'");
   unsigned DoneID = S.Diags.getCustomDiagID(
       DiagnosticsEngine::Remark,
       "checked the effect notes of %0 standard library members, %1 missing");
   struct V : RecursiveASTVisitor<V> {
     const SourceManager &SM;
     llvm::SetVector<const CXXMethodDecl *> Called;
+    llvm::SetVector<const CXXRecordDecl *> Undecided;
+    llvm::SmallPtrSet<const Type *, 32> SeenTypes;
     V(const SourceManager &SM) : SM(SM) {}
+    // Every std class a borrow question can reach from this type: the type,
+    // and the template arguments of a class noted as owning (they decide
+    // whether it holds a borrow).
+    void noteType(QualType T) {
+      if (T.isNull() || T->isDependentType())
+        return;
+      T = T.getCanonicalType().getNonReferenceType();
+      while (T->isPointerType() || T->isArrayType())
+        T = T->isPointerType() ? T->getPointeeType().getCanonicalType()
+                               : QualType(T->getArrayElementTypeNoTypeQual(), 0)
+                                     .getCanonicalType();
+      if (!SeenTypes.insert(T.getTypePtr()).second)
+        return;
+      const auto *RD = T->getAsCXXRecordDecl();
+      if (lifetimes::getSafeCXXStdRecordName(RD).empty())
+        return;
+      if (!lifetimes::hasSafeCXXStdBorrowDecision(T)) {
+        Undecided.insert(RD->getCanonicalDecl());
+        return;
+      }
+      // A node handle is judged by its element types (containsSafeCXXBorrow),
+      // not by the library node types it is made from.
+      if (lifetimes::getSafeCXXOwnsNote(RD) != true ||
+          RD->getName().contains("node_handle"))
+        return;
+      if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+        for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+          if (A.getKind() == TemplateArgument::Type)
+            noteType(A.getAsType());
+          if (A.getKind() == TemplateArgument::Pack)
+            for (const TemplateArgument &P : A.pack_elements())
+              if (P.getKind() == TemplateArgument::Type)
+                noteType(P.getAsType());
+        }
+    }
+    bool VisitDeclaratorDecl(DeclaratorDecl *D) {
+      noteType(D->getType());
+      if (const auto *FD = dyn_cast<FunctionDecl>(D))
+        noteType(FD->getReturnType());
+      return true;
+    }
+    bool VisitExpr(Expr *E) {
+      noteType(E->getType());
+      return true;
+    }
     bool shouldVisitTemplateInstantiations() const { return true; }
     bool shouldVisitImplicitCode() const { return true; }
     bool TraverseDecl(Decl *D) {
@@ -9685,43 +9789,34 @@ void clang::SafeCXXCheckEffectNotes(Sema &S) {
       const auto *MD = dyn_cast_or_null<CXXMethodDecl>(CE->getCalleeDecl());
       // API notes cannot name an implicit member or a special member; Safe
       // C++ rules on those without a note.
-      if (MD && MD->isInstance() && !MD->isImplicit() &&
+      // Every member called by name needs a note: Safe C++ refuses one with
+      // none. API notes cannot name an operator or a special member; those
+      // keep their own rules.
+      if (MD && !MD->isImplicit() && MD->getIdentifier() &&
           !isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(
               MD) &&
-          lifetimes::isInStlNamespace(MD->getParent()) && mayNeedNote(MD))
+          lifetimes::isInStlNamespace(MD->getParent()))
         Called.insert(MD);
       return true;
-    }
-    // A non-const member of a class the notes describe must have a note of
-    // its own: without one it ends every borrow into the object, and the
-    // note is where a reviewer says whether it does. A const member never
-    // ends a borrow; without a reads note its result is only taken as
-    // borrowing at any depth, which refuses more and accepts nothing new.
-    static bool mayNeedNote(const CXXMethodDecl *MD) {
-      if (MD->isConst())
-        return false;
-      const CXXRecordDecl *RD = MD->getParent();
-      if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
-        RD = Spec->getSpecializedTemplate()->getTemplatedDecl();
-      for (const Decl *D : RD->decls()) {
-        const auto *FD = D->getAsFunction();
-        if (FD && FD->hasAttr<SafeCXXEffectAttr>())
-          return true;
-      }
-      return false;
     }
   } Visit(SM);
   Visit.TraverseDecl(S.Context.getTranslationUnitDecl());
   llvm::StringSet<> Seen;
   unsigned Missing = 0;
   for (const CXXMethodDecl *MD : Visit.Called) {
-    if (MD->hasAttr<SafeCXXEffectAttr>())
+    if (MD->hasAttr<SafeCXXEffectAttr>() || MD->hasAttr<SafeCXXMemberAttr>())
       continue;
     std::string Name = MD->getDeclName().getAsString();
     if (!Seen.insert(MD->getParent()->getName().str() + "::" + Name).second)
       continue;
     ++Missing;
     S.Diag(MD->getLocation(), MissingID) << MD->getParent()->getName() << Name;
+  }
+  for (const CXXRecordDecl *RD : Visit.Undecided) {
+    if (!Seen.insert(RD->getName().str()).second)
+      continue;
+    ++Missing;
+    S.Diag(RD->getLocation(), NoOwnsID) << RD->getName();
   }
   S.Diag(SourceLocation(), DoneID) << Visit.Called.size() << Missing;
 }

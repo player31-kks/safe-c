@@ -21,21 +21,45 @@
 #   invalidates     ends borrows into the object (Safe C++ ends them at any
 #                   other non-const member too; this is the list Clang's own
 #                   lifetime analysis uses outside -fsafe-cxx)
+#
+# SafeCXXMember on a method with no SafeCXXEffect: allowed (callable; it changes
+# the object unless it is const) or banned. A std member called by name with
+# neither note is refused, so a member is callable only once a reviewer has
+# written down what it does.
+#
+# SafeCXXOwns on a class: true when it holds no reference into anything it was
+# built from (its constructors copy or move in); a class template then holds a
+# borrow exactly when a type argument does (vector<string_view> does). false
+# when it does hold one (error_code points at its category). A std class with
+# no note is taken to hold a borrow, unless it has no data at all (less,
+# allocator, a tag) or a borrow rule names it (a view, an iterator, span).
 Name: SafeCXXStd
 Namespaces:
   - Name: std
     Tags:
       # What they hold is erased: it may share mutable state with this thread.
       - Name: function
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'target', SafeCXXMember: banned}
         ThreadAccess: one_thread
       - Name: move_only_function
         ThreadAccess: one_thread
+      # function and any copy what they hold into themselves; checked code may not
+      # store a borrow in one (checkErasedStore).
       - Name: any
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'has_value', SafeCXXMember: allowed}
+          - {Name: 'reset', SafeCXXMember: allowed}
+          - {Name: 'emplace', SafeCXXMember: banned}
         ThreadAccess: one_thread
       # Shares the thrown object, which a catch (T&) may change.
       - Name: exception_ptr
+        SafeCXXOwns: true
         ThreadAccess: one_thread
       - Name: shared_ptr
+        SafeCXXOwns: true
         ThreadAccess: shared_owner
         Methods:
           - {Name: 'operator*', SafeCXXEffect: reads}
@@ -43,15 +67,29 @@ Namespaces:
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'reset', SafeCXXEffect: invalidates}
+          - {Name: 'get', SafeCXXMember: allowed}
+          - {Name: 'use_count', SafeCXXMember: allowed}
       - Name: weak_ptr
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'expired', SafeCXXMember: allowed}
+          - {Name: 'lock', SafeCXXMember: allowed}
         ThreadAccess: shared_owner
       # Every access is one indivisible step; values go in and out by copy.
       - Name: atomic
+        SafeCXXOwns: true
         ThreadAccess: shareable
       # A lock holds its mutex and unlocks it when destroyed: a view of it.
       - Name: lock_guard
         SafeCXXKind: view
       - Name: unique_lock
+        Methods:
+          - {Name: 'owns_lock', SafeCXXMember: allowed}
+          - {Name: 'lock', SafeCXXMember: banned}
+          - {Name: 'unlock', SafeCXXMember: banned}
+          - {Name: 'try_lock', SafeCXXMember: banned}
+          - {Name: 'release', SafeCXXMember: banned}
+          - {Name: 'mutex', SafeCXXMember: banned}
         SafeCXXKind: view
       - Name: scoped_lock
         SafeCXXKind: view
@@ -63,6 +101,7 @@ Namespaces:
       # extract (node-based) are left out of invalidates: they end only the
       # removed element. Safe C++ ends every borrow at them anyway.
       - Name: vector
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'front', SafeCXXEffect: reads}
@@ -91,7 +130,13 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'pop_back', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'capacity', SafeCXXMember: allowed}
+          - {Name: 'crbegin', SafeCXXMember: allowed}
+          - {Name: 'crend', SafeCXXMember: allowed}
       - Name: basic_string
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'front', SafeCXXEffect: reads}
@@ -117,14 +162,23 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'reserve', SafeCXXEffect: invalidates}
           - {Name: 'resize', SafeCXXEffect: invalidates}
-          - {Name: 'resize_and_overwrite', SafeCXXEffect: invalidates}
+          - {Name: 'resize_and_overwrite', SafeCXXEffect: invalidates, SafeCXXMember: banned}
           - {Name: 'shrink_to_fit', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
           - {Name: 'assign', SafeCXXEffect: invalidates}
           - {Name: 'assign_range', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'operator+=', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'length', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'c_str', SafeCXXMember: allowed}
+          - {Name: 'compare', SafeCXXMember: allowed}
+          - {Name: 'find_first_of', SafeCXXMember: allowed}
+          - {Name: 'rfind', SafeCXXMember: allowed}
+          - {Name: 'substr', SafeCXXMember: allowed}
       - Name: deque
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'front', SafeCXXEffect: reads}
@@ -156,7 +210,10 @@ Namespaces:
           - {Name: 'pop_front', SafeCXXEffect: invalidates}
           - {Name: 'pop_back', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
       - Name: list
+        SafeCXXOwns: true
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
           - {Name: 'back', SafeCXXEffect: reads}
@@ -177,6 +234,12 @@ Namespaces:
           - {Name: 'prepend_range', SafeCXXEffect: keeps-elements}
           - {Name: 'splice', SafeCXXEffect: keeps-elements}
           - {Name: 'reverse', SafeCXXEffect: keeps-elements}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          # Called, they end every borrow into the list (no effect note).
+          - {Name: 'pop_front', SafeCXXMember: allowed}
+          - {Name: 'pop_back', SafeCXXMember: allowed}
+          - {Name: 'swap', SafeCXXMember: allowed}
           # Kept only without a comparison: a user's comparison may be
           # handed non-const elements and change them.
           - Name: sort
@@ -191,6 +254,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'erase', SafeCXXEffect: invalidates}
       - Name: forward_list
+        SafeCXXOwns: true
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -217,6 +281,7 @@ Namespaces:
             Where: {Parameters: ['forward_list<_Tp, _Alloc> &&']}
             SafeCXXEffect: keeps-elements
       - Name: set
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -238,7 +303,10 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'erase', SafeCXXEffect: invalidates}
           - {Name: 'extract', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
       - Name: multiset
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -259,6 +327,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: map
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -283,7 +352,11 @@ Namespaces:
           - {Name: 'extract', SafeCXXEffect: invalidates}
           - {Name: 'erase', SafeCXXEffect: invalidates}
           - {Name: 'insert_or_assign', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
       - Name: multimap
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -304,6 +377,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: unordered_set
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -323,6 +397,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: unordered_multiset
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -342,6 +417,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: unordered_map
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -362,7 +438,10 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'operator[]', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
       - Name: unordered_multimap
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -382,6 +461,7 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: flat_set
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -406,6 +486,7 @@ Namespaces:
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: flat_multiset
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -430,6 +511,7 @@ Namespaces:
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: flat_map
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'begin', SafeCXXEffect: reads}
@@ -456,6 +538,7 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'operator[]', SafeCXXEffect: invalidates}
       - Name: flat_multimap
+        SafeCXXOwns: true
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
@@ -480,13 +563,18 @@ Namespaces:
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
       - Name: priority_queue
+        SafeCXXOwns: true
         Methods:
           - {Name: 'push', SafeCXXEffect: invalidates}
           - {Name: 'emplace', SafeCXXEffect: invalidates}
           - {Name: 'push_range', SafeCXXEffect: invalidates}
           - {Name: 'pop', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'top', SafeCXXMember: allowed}
       - Name: unique_ptr
+        SafeCXXOwns: true
         Methods:
           - {Name: 'operator*', SafeCXXEffect: reads}
           - {Name: 'operator->', SafeCXXEffect: reads}
@@ -495,7 +583,9 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
           - {Name: 'release', SafeCXXEffect: invalidates}
+          - {Name: 'get', SafeCXXMember: allowed}
       - Name: array
+        SafeCXXOwns: true
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
           - {Name: 'front', SafeCXXEffect: reads}
@@ -509,7 +599,10 @@ Namespaces:
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'fill', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
       - Name: optional
+        SafeCXXOwns: true
         Methods:
           - {Name: 'value', SafeCXXEffect: reads}
           - {Name: 'operator*', SafeCXXEffect: reads}
@@ -518,7 +611,9 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
           - {Name: 'value_or', SafeCXXEffect: invalidates}
+          - {Name: 'has_value', SafeCXXMember: allowed}
       - Name: expected
+        SafeCXXOwns: true
         Methods:
           - {Name: 'value', SafeCXXEffect: reads}
           - {Name: 'operator*', SafeCXXEffect: reads}
@@ -526,6 +621,7 @@ Namespaces:
           - {Name: 'error', SafeCXXEffect: invalidates}
           - {Name: 'value_or', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'has_value', SafeCXXMember: allowed}
       - Name: span
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
@@ -537,6 +633,11 @@ Namespaces:
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'first', SafeCXXMember: allowed}
+          - {Name: 'last', SafeCXXMember: allowed}
+          - {Name: 'subspan', SafeCXXMember: allowed}
       - Name: basic_string_view
         Methods:
           - {Name: 'at', SafeCXXEffect: reads}
@@ -551,16 +652,26 @@ Namespaces:
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'substr', SafeCXXMember: allowed}
+          - {Name: 'remove_prefix', SafeCXXMember: allowed}
+          - {Name: 'compare', SafeCXXMember: allowed}
       - Name: queue
+        SafeCXXOwns: true
         Methods:
           - {Name: 'front', SafeCXXEffect: reads}
           - {Name: 'back', SafeCXXEffect: reads}
           - {Name: 'emplace', SafeCXXEffect: invalidates}
           - {Name: 'pop', SafeCXXEffect: invalidates}
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
       - Name: valarray
+        SafeCXXOwns: true
         Methods:
           - {Name: 'operator[]', SafeCXXEffect: reads}
       - Name: bitset
+        SafeCXXOwns: true
         Methods:
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'set', SafeCXXEffect: invalidates}
@@ -616,19 +727,453 @@ Namespaces:
         Methods:
           - {Name: 'begin', SafeCXXEffect: reads}
           - {Name: 'end', SafeCXXEffect: reads}
+          - {Name: 'size', SafeCXXMember: allowed}
       # A node handle's value() hands out the node's element.
       - Name: __set_node_handle_specifics
         Methods:
           - {Name: 'value', SafeCXXEffect: reads}
+      # A node handle owns the node it took out of its container.
+      - Name: __basic_node_handle
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'empty', SafeCXXMember: allowed}
+      - Name: __map_node_handle_specifics
+        Methods:
+          - {Name: 'mapped', SafeCXXMember: allowed}
+      # Container adaptors own their container.
+      - Name: stack
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'size', SafeCXXMember: allowed}
+          - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'top', SafeCXXMember: allowed}
+          - {Name: 'pop', SafeCXXMember: allowed}
+          - {Name: 'emplace', SafeCXXMember: allowed}
+      - Name: pair
+        SafeCXXOwns: true
+      - Name: tuple
+        SafeCXXOwns: true
+      - Name: variant
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'emplace', SafeCXXMember: allowed}
+      - Name: unexpected
+        SafeCXXOwns: true
+      # optional's storage: its value, held in place.
+      - Name: __optional_destruct_base
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'reset', SafeCXXMember: allowed}
+      - Name: __optional_storage_base
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'has_value', SafeCXXMember: allowed}
+      - Name: in_place_t
+        SafeCXXOwns: true
+      - Name: in_place_index_t
+        SafeCXXOwns: true
+      - Name: nullopt_t
+        SafeCXXOwns: true
+      - Name: strong_ordering
+        SafeCXXOwns: true
+      - Name: weak_ordering
+        SafeCXXOwns: true
+      - Name: integral_constant
+        SafeCXXOwns: true
+      # bind decays and copies its arguments (a reference_wrapper among them is a
+      # borrow through the type arguments).
+      - Name: __bind
+        SafeCXXOwns: true
+      # Exceptions: their message is a copied, reference-counted string.
+      - Name: exception
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'what', SafeCXXMember: allowed}
+      - Name: logic_error
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'what', SafeCXXMember: allowed}
+      - Name: runtime_error
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'what', SafeCXXMember: allowed}
+      - Name: invalid_argument
+        SafeCXXOwns: true
+      - Name: out_of_range
+        SafeCXXOwns: true
+      - Name: length_error
+        SafeCXXOwns: true
+      - Name: range_error
+        SafeCXXOwns: true
+      - Name: bad_cast
+        SafeCXXOwns: true
+      - Name: bad_any_cast
+        SafeCXXOwns: true
+      - Name: bad_optional_access
+        SafeCXXOwns: true
+      # A category holds no data of its own.
+      - Name: error_category
+        SafeCXXOwns: true
+      # error_code and error_condition point at their category, which the caller
+      # owns (a user category may be a local): they are views of the category they
+      # were built from. One from generic_category() or make_error_code(errc)
+      # borrows nothing a caller can free. A category is never changed once
+      # built, so a library function may return one tied to no argument
+      # (immutable_view).
+      - Name: error_code
+        SafeCXXKind: immutable_view
+        SafeCXXOwns: false
+        Methods:
+          - {Name: 'message', SafeCXXMember: allowed}
+          - {Name: 'value', SafeCXXMember: allowed}
+      - Name: error_condition
+        SafeCXXKind: immutable_view
+        SafeCXXOwns: false
+      # Holds an error_code, so it is a view of its category too.
+      - Name: system_error
+        SafeCXXKind: immutable_view
+        SafeCXXOwns: false
+      # Threads and locks: they hold OS handles and shared state, nothing they were
+      # built from. Locking by hand is refused: lock with scoped_lock in a monitor.
+      - Name: mutex
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'lock', SafeCXXMember: banned}
+          - {Name: 'unlock', SafeCXXMember: banned}
+          - {Name: 'try_lock', SafeCXXMember: banned}
+          - {Name: 'native_handle', SafeCXXMember: banned}
+      - Name: shared_mutex
+        SafeCXXOwns: true
+      - Name: condition_variable
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'notify_one', SafeCXXMember: allowed}
+          - {Name: 'notify_all', SafeCXXMember: allowed}
+          - {Name: 'wait', SafeCXXMember: allowed}
+          - {Name: 'wait_for', SafeCXXMember: allowed}
+          - {Name: 'wait_until', SafeCXXMember: allowed}
+      - Name: condition_variable_any
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'notify_one', SafeCXXMember: allowed}
+          - {Name: 'notify_all', SafeCXXMember: allowed}
+          - {Name: 'wait', SafeCXXMember: allowed}
+          - {Name: 'wait_for', SafeCXXMember: allowed}
+          - {Name: 'wait_until', SafeCXXMember: allowed}
+      - Name: thread
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'join', SafeCXXMember: allowed}
+          - {Name: 'joinable', SafeCXXMember: allowed}
+      - Name: jthread
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'join', SafeCXXMember: allowed}
+          - {Name: 'joinable', SafeCXXMember: allowed}
+          - {Name: 'swap', SafeCXXMember: allowed}
+          - {Name: 'detach', SafeCXXMember: banned}
+          - {Name: 'native_handle', SafeCXXMember: banned}
+      - Name: __thread_id
+        SafeCXXOwns: true
+      # Shares its stop state by reference count.
+      - Name: stop_token
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'stop_requested', SafeCXXMember: allowed}
+      - Name: future
+        SafeCXXOwns: true
+      - Name: __atomic_base
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'load', SafeCXXMember: allowed}
+          - {Name: 'store', SafeCXXMember: allowed}
+          - {Name: 'fetch_add', SafeCXXMember: allowed}
+          - {Name: 'fetch_sub', SafeCXXMember: allowed}
+          - {Name: 'exchange', SafeCXXMember: allowed}
+      - Name: complex
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'real', SafeCXXMember: allowed}
+          - {Name: 'imag', SafeCXXMember: allowed}
+      - Name: slice
+        SafeCXXOwns: true
+      # valarray's subset proxies point into the valarray.
+      - Name: slice_array
+        SafeCXXOwns: false
+      - Name: mask_array
+        SafeCXXOwns: false
+      - Name: indirect_array
+        SafeCXXOwns: false
+      # A locale shares its facets by reference count.
+      - Name: locale
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'classic', SafeCXXMember: allowed}
+          - {Name: 'name', SafeCXXMember: allowed}
+          - {Name: 'global', SafeCXXMember: banned}
+      # ctype<char> may be built from a mask table it does not own.
+      - Name: ctype
+        SafeCXXOwns: false
+        Methods:
+          - {Name: 'toupper', SafeCXXMember: allowed}
+          - {Name: 'tolower', SafeCXXMember: allowed}
+          - {Name: 'is', SafeCXXMember: allowed}
+      - Name: numpunct
+        SafeCXXOwns: true
+      # Streams: a stream base holds a pointer to the stream buffer it was given
+      # and to the stream tie() names. They count as owning ONLY because checked
+      # code cannot point them at anything: rdbuf, tie, set_rdbuf, init, move
+      # and swap are banned below, register_callback too, and Sema refuses a
+      # stream constructor taking a basic_streambuf * (checkStreamBinding). The
+      # effects gate fails if a stream is owning while one of these bans is
+      # missing. A file or string stream owns its buffer.
+      - Name: ios_base
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'register_callback', SafeCXXMember: banned}
+          - {Name: 'flags', SafeCXXMember: allowed}
+          - {Name: 'precision', SafeCXXMember: allowed}
+          - {Name: 'setf', SafeCXXMember: allowed}
+          - {Name: 'width', SafeCXXMember: allowed}
+          - {Name: 'iword', SafeCXXMember: banned}
+          - {Name: 'pword', SafeCXXMember: banned}
+          - {Name: 'sync_with_stdio', SafeCXXMember: banned}
+        Tags:
+          - Name: failure
+            SafeCXXKind: immutable_view
+            SafeCXXOwns: false
+      - Name: basic_ios
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'rdbuf', SafeCXXMember: banned}
+          - {Name: 'tie', SafeCXXMember: banned}
+          - {Name: 'set_rdbuf', SafeCXXMember: banned}
+          - {Name: 'init', SafeCXXMember: banned}
+          - {Name: 'move', SafeCXXMember: banned}
+          - {Name: 'swap', SafeCXXMember: banned}
+          - {Name: 'eof', SafeCXXMember: allowed}
+          - {Name: 'fail', SafeCXXMember: allowed}
+          - {Name: 'good', SafeCXXMember: allowed}
+          - {Name: 'bad', SafeCXXMember: allowed}
+          - {Name: 'fill', SafeCXXMember: allowed}
+          - {Name: 'imbue', SafeCXXMember: allowed}
+          - {Name: 'clear', SafeCXXMember: allowed}
+          - {Name: 'rdstate', SafeCXXMember: allowed}
+      - Name: basic_istream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
+          - {Name: 'read', SafeCXXMember: allowed}
+      - Name: basic_ostream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
+          - {Name: 'write', SafeCXXMember: allowed}
+          - {Name: 'flush', SafeCXXMember: allowed}
+      - Name: basic_streambuf
+        SafeCXXOwns: false
+      - Name: basic_filebuf
+        SafeCXXOwns: true
+      - Name: basic_ifstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'is_open', SafeCXXMember: allowed}
+          - {Name: 'close', SafeCXXMember: allowed}
+          - {Name: 'rdbuf', SafeCXXMember: allowed}
+      - Name: basic_ofstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'is_open', SafeCXXMember: allowed}
+          - {Name: 'close', SafeCXXMember: allowed}
+      - Name: basic_fstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'is_open', SafeCXXMember: allowed}
+          - {Name: 'close', SafeCXXMember: allowed}
+      - Name: basic_stringstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'str', SafeCXXMember: allowed}
+          - {Name: 'view', SafeCXXMember: allowed}
+      - Name: basic_istringstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'str', SafeCXXMember: allowed}
+      - Name: basic_ostringstream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'str', SafeCXXMember: allowed}
+      # setfill, setprecision results: a value.
+      - Name: __iom_t5
+        SafeCXXOwns: true
+      - Name: __iom_t6
+        SafeCXXOwns: true
+      # Holds a string_view of its format.
+      - Name: basic_format_string
+        SafeCXXOwns: false
+      - Name: char_traits
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'eof', SafeCXXMember: allowed}
+          - {Name: 'length', SafeCXXMember: allowed}
+      - Name: numeric_limits
+        Methods:
+          - {Name: 'min', SafeCXXMember: allowed}
+          - {Name: 'max', SafeCXXMember: allowed}
+          - {Name: 'lowest', SafeCXXMember: allowed}
+          - {Name: 'epsilon', SafeCXXMember: allowed}
+      - Name: reference_wrapper
+        Methods:
+          - {Name: 'get', SafeCXXMember: allowed}
+      # Points only at strings the compiler made, which live for the program.
+      - Name: source_location
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'current', SafeCXXMember: allowed}
+          - {Name: 'file_name', SafeCXXMember: allowed}
+          - {Name: 'function_name', SafeCXXMember: allowed}
+          - {Name: 'line', SafeCXXMember: allowed}
+          - {Name: 'column', SafeCXXMember: allowed}
+        Tags:
+          - Name: __impl
+            SafeCXXOwns: true
+      # A handle points at a coroutine frame. Checked code may not name the type;
+      # the compiler's co_await code calls address and from_address.
+      - Name: coroutine_handle
+        SafeCXXOwns: false
+        Methods:
+          - {Name: 'address', SafeCXXMember: allowed}
+          - {Name: 'from_address', SafeCXXMember: allowed}
+          - {Name: 'destroy', SafeCXXMember: banned}
+          - {Name: 'resume', SafeCXXMember: banned}
+          - {Name: 'from_promise', SafeCXXMember: banned}
+      - Name: suspend_always
+        Methods:
+          - {Name: 'await_ready', SafeCXXMember: allowed}
+          - {Name: 'await_suspend', SafeCXXMember: allowed}
+          - {Name: 'await_resume', SafeCXXMember: allowed}
+      - Name: suspend_never
+        Methods:
+          - {Name: 'await_ready', SafeCXXMember: allowed}
+          - {Name: 'await_suspend', SafeCXXMember: allowed}
+          - {Name: 'await_resume', SafeCXXMember: allowed}
+      # insert(node_type&&)'s result: an iterator and a node handle, through its
+      # type arguments.
+      - Name: __insert_return_type
+        SafeCXXOwns: true
+      # A range adaptor's bound arguments: decayed copies in a tuple.
+      - Name: __bind_back_t
+        SafeCXXOwns: true
+      # Random engines and distributions: their state is numbers.
+      - Name: mersenne_twister_engine
+        SafeCXXOwns: true
+      - Name: linear_congruential_engine
+        SafeCXXOwns: true
+      - Name: subtract_with_carry_engine
+        SafeCXXOwns: true
+      - Name: discard_block_engine
+        SafeCXXOwns: true
+      - Name: shuffle_order_engine
+        SafeCXXOwns: true
+      - Name: independent_bits_engine
+        SafeCXXOwns: true
+      - Name: random_device
+        SafeCXXOwns: true
+      - Name: uniform_int_distribution
+        SafeCXXOwns: true
+      - Name: uniform_real_distribution
+        SafeCXXOwns: true
+      - Name: normal_distribution
+        SafeCXXOwns: true
+      - Name: bernoulli_distribution
+        SafeCXXOwns: true
+      # A regex copies its pattern; match results hold iterators into the searched
+      # text.
+      - Name: basic_regex
+        SafeCXXOwns: true
+      - Name: match_results
+        SafeCXXOwns: false
+      - Name: sub_match
+        SafeCXXOwns: false
+      - Name: bad_function_call
+        SafeCXXOwns: true
+      - Name: bad_expected_access
+        SafeCXXOwns: true
+      - Name: domain_error
+        SafeCXXOwns: true
+      - Name: overflow_error
+        SafeCXXOwns: true
+      - Name: underflow_error
+        SafeCXXOwns: true
+      - Name: bad_alloc
+        SafeCXXOwns: true
+      - Name: bad_weak_ptr
+        SafeCXXOwns: true
+      - Name: bad_variant_access
+        SafeCXXOwns: true
+      - Name: basic_iostream
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
+      - Name: partial_ordering
+        SafeCXXOwns: true
+      # Policy and tag classes hold no data. They are noted because a class
+      # template's specialization may not be instantiated yet when the checker asks.
+      - Name: allocator
+        SafeCXXOwns: true
+      - Name: default_delete
+        SafeCXXOwns: true
+      - Name: less
+        SafeCXXOwns: true
+      - Name: greater
+        SafeCXXOwns: true
+      - Name: less_equal
+        SafeCXXOwns: true
+      - Name: greater_equal
+        SafeCXXOwns: true
+      - Name: equal_to
+        SafeCXXOwns: true
+      - Name: not_equal_to
+        SafeCXXOwns: true
+      - Name: hash
+        SafeCXXOwns: true
+      - Name: plus
+        SafeCXXOwns: true
+      - Name: minus
+        SafeCXXOwns: true
+      - Name: multiplies
+        SafeCXXOwns: true
+      - Name: identity
+        SafeCXXOwns: true
+      - Name: ratio
+        SafeCXXOwns: true
+      - Name: monostate
+        SafeCXXOwns: true
+      - Name: in_place_type_t
+        SafeCXXOwns: true
+      - Name: unexpect_t
+        SafeCXXOwns: true
+      - Name: default_sentinel_t
+        SafeCXXOwns: true
+      - Name: unreachable_sentinel_t
+        SafeCXXOwns: true
     Namespaces:
       - Name: filesystem
         Tags:
           - Name: path
+            SafeCXXOwns: true
             Methods:
               - {Name: 'begin', SafeCXXEffect: reads}
               - {Name: 'operator=', SafeCXXEffect: invalidates}
               - {Name: 'operator/=', SafeCXXEffect: invalidates}
               - {Name: 'end', SafeCXXEffect: reads}
+              - {Name: 'empty', SafeCXXMember: allowed}
+              - {Name: 'extension', SafeCXXMember: allowed}
+              - {Name: 'filename', SafeCXXMember: allowed}
+              - {Name: 'native', SafeCXXMember: allowed}
+              - {Name: 'parent_path', SafeCXXMember: allowed}
+              - {Name: 'string', SafeCXXMember: allowed}
+              - {Name: 'stem', SafeCXXMember: allowed}
             Tags:
               - Name: iterator
                 Methods:
@@ -636,15 +1181,31 @@ Namespaces:
                   - {Name: 'operator->', SafeCXXEffect: reads}
                   - {Name: 'operator++', SafeCXXEffect: invalidates}
           - Name: directory_iterator
+            SafeCXXOwns: true
             Methods:
               - {Name: 'operator*', SafeCXXEffect: reads}
               - {Name: 'operator->', SafeCXXEffect: reads}
               - {Name: 'operator++', SafeCXXEffect: invalidates}
           - Name: recursive_directory_iterator
+            SafeCXXOwns: true
             Methods:
               - {Name: 'operator*', SafeCXXEffect: reads}
               - {Name: 'operator->', SafeCXXEffect: reads}
               - {Name: 'operator++', SafeCXXEffect: invalidates}
+          - Name: directory_entry
+            SafeCXXOwns: true
+            Methods:
+              - {Name: 'path', SafeCXXMember: allowed}
+              - {Name: 'is_regular_file', SafeCXXMember: allowed}
+              - {Name: 'is_directory', SafeCXXMember: allowed}
+          - Name: file_status
+            SafeCXXOwns: true
+          - Name: space_info
+            SafeCXXOwns: true
+          # Holds an error_code (see error_code).
+          - Name: filesystem_error
+            SafeCXXKind: immutable_view
+            SafeCXXOwns: false
       - Name: ranges
         Tags:
           - Name: transform_view
@@ -664,6 +1225,50 @@ Namespaces:
   # access goes through a guard that holds the lock, so threads may share one
   # when what it holds may move between threads (Rust: Mutex<T> is Sync when
   # T is Send); sync checks exactly that of its type argument.
+          # Algorithm results hold what their type arguments are (iterators borrow).
+          - Name: in_fun_result
+            SafeCXXOwns: true
+          - Name: in_in_result
+            SafeCXXOwns: true
+          - Name: in_out_result
+            SafeCXXOwns: true
+          - Name: __pipeable
+            SafeCXXOwns: true
+      - Name: chrono
+        Tags:
+          - Name: duration
+            SafeCXXOwns: true
+            Methods:
+              - {Name: 'count', SafeCXXMember: allowed}
+          - Name: time_point
+            SafeCXXOwns: true
+            Methods:
+              - {Name: 'time_since_epoch', SafeCXXMember: allowed}
+          - Name: steady_clock
+            Methods:
+              - {Name: 'now', SafeCXXMember: allowed}
+          - Name: system_clock
+            Methods:
+              - {Name: 'now', SafeCXXMember: allowed}
+          - Name: year
+            SafeCXXOwns: true
+          - Name: month
+            SafeCXXOwns: true
+          - Name: day
+            SafeCXXOwns: true
+          - Name: year_month
+            SafeCXXOwns: true
+          - Name: year_month_day
+            SafeCXXOwns: true
+            Methods:
+              - {Name: 'ok', SafeCXXMember: allowed}
+          - Name: month_day
+            SafeCXXOwns: true
+      - Name: __function
+        Tags:
+          # std::function's storage.
+          - Name: __value_func
+            SafeCXXOwns: true
   - Name: safe
     Tags:
       - Name: guarded

@@ -217,9 +217,50 @@ static bool elidedFromThisOnly(const FunctionDecl *FD) {
   return MD && MD->isImplicitObjectMemberFunction() &&
          !MD->getParent()->isLambda() && MD->getOverloadedOperator() != OO_Call;
 }
+// An immutable view (error_code) points at an object of a class one of its
+// constructors takes by reference (error_category). A parameter can hand it
+// one only if it is such an object (or derives from or holds one) or is
+// another immutable view; any other parameter (a socket, a path) gives the
+// result nothing to borrow.
+static bool canSupplyImmutableReferent(QualType View, QualType Source) {
+  QualType S = borrowedType(Source);
+  if (isSafeCXXImmutableView(S))
+    return true;
+  const auto *SRD = S->getAsCXXRecordDecl();
+  const auto *VRD = View->getAsCXXRecordDecl();
+  if (!SRD)
+    return false;
+  if (!VRD || !VRD->hasDefinition() || !SRD->hasDefinition())
+    return true;
+  SRD = SRD->getDefinition();
+  auto Is = [](const CXXRecordDecl *C, const CXXRecordDecl *Ref) {
+    return C->getCanonicalDecl() == Ref->getCanonicalDecl() ||
+           (C->hasDefinition() && C->isDerivedFrom(Ref));
+  };
+  for (const CXXConstructorDecl *C : VRD->getDefinition()->ctors())
+    for (const ParmVarDecl *P : C->parameters()) {
+      QualType PT = P->getType();
+      if (!PT->isReferenceType() && !PT->isPointerType())
+        continue;
+      const auto *Ref = PT->getPointeeType()->getAsCXXRecordDecl();
+      if (!Ref || Ref->getCanonicalDecl() == VRD->getCanonicalDecl())
+        continue;
+      if (Is(SRD, Ref))
+        return true;
+      for (const FieldDecl *F : SRD->fields())
+        if (const auto *FR = F->getType()->getAsCXXRecordDecl(); FR && Is(FR, Ref))
+          return true;
+    }
+  return false;
+}
+
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
   QualType R = borrowedType(FD->getReturnType());
   auto Matches = [&](QualType T) { return borrowedType(T) == R; };
+  if (isSafeCXXImmutableView(R)) {
+    QualType V = getSafeCXXContainedView(R);
+    return canSupplyImmutableReferent(V.isNull() ? R : V, Source);
+  }
   // A container of views may be filled from anything (lex(v, s) adds tokens
   // of s to v), so it borrows from every parameter that can carry a borrow.
   if (isSafeCXXViewContainer(R))
@@ -318,9 +359,11 @@ const CXXRecordDecl *getSafeCXXTrustedClassOf(const FunctionDecl *FD) {
 // The std containers that may hold views, and std::span, which views them.
 // A map or set is not one: its lookups hash or compare elements through user
 // code the checker does not follow. A list is not one either: nothing needs
-// it, and its iterators outlive insertion.
+// it, and its iterators outlive insertion. An unexpected holds one error, as
+// an optional holds one value (expected, two arguments, is handled apart).
 static bool isSafeCXXViewContainerName(StringRef N) {
-  return N == "optional" || N == "vector" || N == "array" || N == "deque" ||
+  return N == "optional" || N == "unexpected" || N == "vector" ||
+         N == "array" || N == "deque" ||
          N == "span";
 }
 
@@ -342,6 +385,26 @@ QualType getSafeCXXContainedView(QualType T) {
       CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
     return {};
   QualType E = CTSD->getTemplateArgs()[0].getAsType();
+  // An expected holds one value or one error: it is a container of a view
+  // when exactly one of the two is a view and the other holds no borrow
+  // (std::expected<T, std::error_code> borrows the error's category).
+  if (CTSD->getName() == "expected") {
+    const TemplateArgumentList &Args = CTSD->getTemplateArgs();
+    if (Args.size() != 2 || Args[1].getKind() != TemplateArgument::Type)
+      return {};
+    QualType Err = Args[1].getAsType();
+    bool ValView = !E->isVoidType() && isSafeCXXElementView(E);
+    bool ErrView = isSafeCXXElementView(Err);
+    if (ValView == ErrView)
+      return {};
+    QualType Other = ValView ? Err : E;
+    if (ErrView)
+      E = Err;
+    if (E->isReferenceType() ||
+        (!Other->isVoidType() && containsSafeCXXBorrow(Other)))
+      return {};
+    return E.getCanonicalType().getUnqualifiedType();
+  }
   // A smart pointer to an __unsafe class object holds what the object
   // borrows, like an optional of it.
   bool TrustedOwner =
@@ -2290,6 +2353,84 @@ static StringRef stdRecordName(QualType T) {
   return getSafeCXXStdRecordName(T.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
+bool isSafeCXXImmutableView(QualType T) {
+  T = T.getCanonicalType();
+  if (QualType E = getSafeCXXContainedView(T); !E.isNull())
+    T = E;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD || !isInStd(RD) || !isGslPointerType(T))
+    return false;
+  // Trusted only from the library's notes, as SafeCXXOwns is.
+  llvm::SmallVector<const CXXRecordDecl *, 3> Candidates = {RD};
+  if (const CXXRecordDecl *P = RD->getTemplateInstantiationPattern())
+    Candidates.push_back(P);
+  for (const CXXRecordDecl *C : Candidates)
+    for (const CXXRecordDecl *D = C->getMostRecentDecl(); D;
+         D = D->getPreviousDecl())
+      if (const auto *A = D->getAttr<SafeCXXImmutableViewAttr>();
+          A && A->isImplicit() &&
+          D->getASTContext().getSourceManager().isInSystemHeader(
+              D->getLocation()))
+        return true;
+  return false;
+}
+
+std::optional<bool> getSafeCXXOwnsNote(const CXXRecordDecl *RD) {
+  // Trusted only for a library class, as the effect notes are.
+  auto From = [](const CXXRecordDecl *D) -> std::optional<bool> {
+    const auto *A = D ? D->getAttr<SafeCXXOwnsAttr>() : nullptr;
+    if (A && A->isImplicit() &&
+        D->getASTContext().getSourceManager().isInSystemHeader(
+            D->getLocation()))
+      return A->getOwns();
+    return std::nullopt;
+  };
+  if (!RD || !isInStd(RD))
+    return std::nullopt;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Candidates = {RD};
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    Candidates.push_back(CTSD->getSpecializedTemplate()->getTemplatedDecl());
+  if (const CXXRecordDecl *P = RD->getTemplateInstantiationPattern())
+    Candidates.push_back(P);
+  // The note may sit on any declaration: libc++ declares a class template
+  // first in a forward header, and a specialization not yet instantiated
+  // names that declaration.
+  for (const CXXRecordDecl *C : Candidates)
+    for (const CXXRecordDecl *D = C->getMostRecentDecl(); D;
+         D = D->getPreviousDecl())
+      if (auto O = From(D))
+        return O;
+  return std::nullopt;
+}
+
+// The std classes Safe C++ knows hold a borrow by what they are, before any
+// note: a view, an iterator, a reference proxy, a non-owning callable.
+static bool isKnownStdBorrower(QualType T, StringRef N) {
+  if (isGslPointerType(T))
+    return true;
+  if (N == "subrange" || N == "ref_view" ||
+      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
+       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+    return true;
+  return !N.empty() && (N == "reference_wrapper" || N == "initializer_list" ||
+                        N == "move_only_function" || N == "function_ref" ||
+                        N.contains("reference") || isLibraryIteratorType(T));
+}
+
+// A class with no data (a comparator, an allocator, a tag, a ranges
+// algorithm object) holds nothing, so it holds no borrow.
+static bool holdsNoData(const CXXRecordDecl *RD) {
+  return RD->hasDefinition() && RD->isEmpty();
+}
+
+bool hasSafeCXXStdBorrowDecision(QualType T) {
+  T = T.getCanonicalType().getNonReferenceType();
+  const auto *RD = T->getAsCXXRecordDecl();
+  StringRef N = getSafeCXXStdRecordName(RD);
+  return N.empty() || isKnownStdBorrower(T, N) || holdsNoData(RD) ||
+         getSafeCXXOwnsNote(RD).has_value();
+}
+
 static bool
 containsSafeCXXBorrow(QualType T, unsigned Depth,
                       llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
@@ -2312,21 +2453,28 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
   // looked at once.
   if (!Seen.insert(RD->getCanonicalDecl()).second)
     return false;
-  if (isGslPointerType(T))
-    return true;
   StringRef N = stdRecordName(T);
-  // A node handle owns the node it holds.
-  if (N.contains("node_handle"))
-    return false;
   // Range views (take_view, ref_view, subrange, ...) refer to their range.
-  if (N == "subrange" || N == "ref_view" ||
-      (N.ends_with("_view") && N != "owning_view" && N != "iota_view" &&
-       N != "empty_view" && N != "single_view" && N != "repeat_view"))
+  if (isKnownStdBorrower(T, N))
     return true;
-  if (!N.empty() && (N == "reference_wrapper" || N == "initializer_list" ||
-                     N == "move_only_function" || N == "function_ref" ||
-                     N.contains("reference") || isLibraryIteratorType(T)))
-    return true;
+  // Fails closed: a std class holds a borrow unless its note says it owns
+  // its data (std::error_code points at its category; its name says
+  // nothing).
+  if (!N.empty() && getSafeCXXOwnsNote(RD) != true)
+    return !holdsNoData(RD);
+  // A node handle owns its node, whose element is the container's: its
+  // template arguments are the library's node types, which hold raw
+  // pointers to their neighbours.
+  if (N.contains("node_handle")) {
+    for (StringRef Member : {"value_type", "key_type", "mapped_type"})
+      for (const NamedDecl *ND :
+           RD->lookup(&RD->getASTContext().Idents.get(Member)))
+        if (const auto *TD = dyn_cast<TypedefNameDecl>(ND);
+            TD && containsSafeCXXBorrow(TD->getUnderlyingType(), Depth + 1,
+                                        Seen))
+          return true;
+    return false;
+  }
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
     for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
       if (A.getKind() == TemplateArgument::Type &&
@@ -2421,7 +2569,8 @@ isReadOnlyView(QualType T, unsigned Depth,
     return false;
   if (isInStd(RD)) {
     StringRef N = stdRecordName(T);
-    if (N == "basic_string_view")
+    // Nobody writes what an immutable view (error_code) points at.
+    if (N == "basic_string_view" || isSafeCXXImmutableView(T))
       return true;
     const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
     QualType Arg0 =

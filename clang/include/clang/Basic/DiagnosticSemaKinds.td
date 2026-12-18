@@ -11214,6 +11214,10 @@ def warn_dangling_reference_captured_by_unknown : Warning<
 // Safe C++ (-fsafe-cxx)
 def err_safe_cxx_banned : Error<
   "%0 is not allowed in Safe C++; %1">;
+def err_safe_cxx_unannotated_member : Error<
+  "'%0' is not allowed in Safe C++: it has no Safe C++ annotations, so the "
+  "checker cannot tell what it borrows, changes or frees; use an annotated "
+  "alternative, or ask for it to be annotated">;
 def err_safe_cxx_unchecked_kind : Error<
   "this kind of %select{statement|expression}0 is not checked by Safe C++ "
   "('%1'); %2">;

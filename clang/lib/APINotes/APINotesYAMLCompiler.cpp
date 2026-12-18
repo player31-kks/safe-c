@@ -483,6 +483,7 @@ struct Function {
   SwiftSafetyKind SafetyKind = SwiftSafetyKind::None;
   bool UnsafeBufferUsage = false;
   std::optional<SafeCXXEffectKind> SafeCXXEffect;
+  std::optional<SafeCXXMemberKind> SafeCXXMember;
   bool TrustedInterface = false;
   /* TO_UPSTREAM(BoundsSafety) ON */
   std::optional<BoundsSafetyNotes> ReturnBoundsSafety;
@@ -501,6 +502,13 @@ template <> struct ScalarEnumerationTraits<SafeCXXEffectKind> {
     IO.enumCase(K, "reads", SafeCXXEffectKind::Reads);
     IO.enumCase(K, "keeps-elements", SafeCXXEffectKind::KeepsElements);
     IO.enumCase(K, "invalidates", SafeCXXEffectKind::Invalidates);
+  }
+};
+
+template <> struct ScalarEnumerationTraits<SafeCXXMemberKind> {
+  static void enumeration(IO &IO, SafeCXXMemberKind &K) {
+    IO.enumCase(K, "allowed", SafeCXXMemberKind::Allowed);
+    IO.enumCase(K, "banned", SafeCXXMemberKind::Banned);
   }
 };
 
@@ -529,6 +537,7 @@ template <> struct MappingTraits<Function> {
     IO.mapOptional("SwiftSafety", F.SafetyKind, SwiftSafetyKind::None);
     IO.mapOptional("UnsafeBufferUsage", F.UnsafeBufferUsage, false);
     IO.mapOptional("SafeCXXEffect", F.SafeCXXEffect);
+    IO.mapOptional("SafeCXXMember", F.SafeCXXMember);
     IO.mapOptional("TrustedInterface", F.TrustedInterface, false);
     /* TO_UPSTREAM(BoundsSafety) ON */
     IO.mapOptional("BoundsSafety", F.ReturnBoundsSafety);
@@ -684,6 +693,7 @@ struct Tag {
   std::optional<SafeCXXThreadKind> SafeCXXThread;
   std::optional<SafeCXXKind> SafeCXXKindInfo;
   bool TrustedInterface = false;
+  std::optional<bool> SafeCXXOwns;
   std::optional<std::string> SwiftDefaultOwnership;
   std::optional<std::string> SwiftConformance;
   std::optional<EnumExtensibilityKind> EnumExtensibility;
@@ -709,6 +719,7 @@ template <> struct ScalarEnumerationTraits<SafeCXXKind> {
   static void enumeration(IO &IO, SafeCXXKind &K) {
     IO.enumCase(K, "owner", SafeCXXKind::Owner);
     IO.enumCase(K, "view", SafeCXXKind::View);
+    IO.enumCase(K, "immutable_view", SafeCXXKind::ImmutableView);
   }
 };
 
@@ -746,6 +757,7 @@ template <> struct MappingTraits<Tag> {
     IO.mapOptional("ThreadAccess", T.SafeCXXThread);
     IO.mapOptional("SafeCXXKind", T.SafeCXXKindInfo);
     IO.mapOptional("TrustedInterface", T.TrustedInterface, false);
+    IO.mapOptional("SafeCXXOwns", T.SafeCXXOwns);
     IO.mapOptional("SwiftDefaultOwnership", T.SwiftDefaultOwnership);
     IO.mapOptional("SwiftConformsTo", T.SwiftConformance);
     IO.mapOptional("EnumExtensibility", T.EnumExtensibility);
@@ -1256,12 +1268,15 @@ public:
     if constexpr (std::is_same_v<FuncOrMethodInfo, CXXMethodInfo>) {
       FI.This = This;
       FI.SafeCXXEffect = Function.SafeCXXEffect;
+      FI.SafeCXXMember = Function.SafeCXXMember;
     } else {
       if (This)
         emitError("implicit instance parameter is only permitted on C++ and "
                   "Objective-C methods");
       if (Function.SafeCXXEffect)
         emitError("SafeCXXEffect is only permitted on C++ methods");
+      if (Function.SafeCXXMember)
+        emitError("SafeCXXMember is only permitted on C++ methods");
     }
     convertNullability(Function.Nullability, Function.NullabilityOfRet, FI,
                        Function.Name);
@@ -1305,6 +1320,7 @@ public:
     if (T.SafeCXXKindInfo)
       TI.SafeCXXKindInfo = T.SafeCXXKindInfo;
     TI.TrustedInterface = T.TrustedInterface;
+    TI.SafeCXXOwns = T.SafeCXXOwns;
     if (T.SwiftDefaultOwnership)
       TI.SwiftDefaultOwnership = T.SwiftDefaultOwnership;
 

@@ -122,6 +122,11 @@ Namespaces:
         TrustedInterface: true
       - Name: event
         TrustedInterface: true
+  # What safecxx-std.apinotes says of the real class the mock stands for.
+  - Name: std
+    Tags:
+      - Name: unique_ptr
+        SafeCXXOwns: true
 
 //--- use.cpp
 #include <lib.h>
