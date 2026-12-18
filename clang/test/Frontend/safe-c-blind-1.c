@@ -47,3 +47,4 @@ int main(int argc, char **argv) {
   if (argc == 3) return local(900);
   return vla(2, 900);
 }
+// expected-note@* {{above stopped the ownership check}}

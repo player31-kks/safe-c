@@ -21,3 +21,4 @@ int align(char *__counted_by(n) b, int n) {
   unsigned char *u = (unsigned char *)b;
   return n ? *p + u[0] + (q != 0) : 0;
 }
+// expected-note@* {{above stopped the ownership check}}

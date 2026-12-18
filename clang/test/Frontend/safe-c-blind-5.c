@@ -48,3 +48,4 @@ __attribute__((format(printf, 1, 2))) int logf_(const char *f, ...) {
 void nop(int c) {}
 typedef void nr(int) __attribute__((noreturn));
 nr *cast(void) { return (nr *)nop; } // expected-error 1+ {{noreturn}} 
+// expected-note@* {{above stopped the ownership check}}

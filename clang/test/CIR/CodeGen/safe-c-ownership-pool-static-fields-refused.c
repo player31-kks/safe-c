@@ -83,3 +83,4 @@ struct with_array { struct trak *_Nullable _In_pool up; const char *_Static _Nul
 struct named { int n; const char *_Static _Nullable name; };
 struct with_named { struct trak *_Nullable _In_pool up; struct named nm; }; // decl-error {{field 'nm' is a struct with no '_In_pool' field, but a struct with '_In_pool' fields may hold only numbers, '_In_pool' and '_Static' pointers, structs of numbers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
 #endif
+// local-note@* {{above stopped the ownership check}}

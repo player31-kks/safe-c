@@ -30,3 +30,4 @@ static int answer() { return 42; }
 int main(void) {
   return answer(1); // expected-error {{passing arguments to 'answer' without a prototype}} expected-warning {{too many arguments in call to 'answer'}}
 }
+// expected-note@* {{above stopped the ownership check}}

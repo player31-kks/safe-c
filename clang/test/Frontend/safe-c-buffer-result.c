@@ -24,3 +24,4 @@ int tested(void) {
   for (; fgets(b, 9, stdin);) {}
   return fgets(b, 9, stdin) && b[0];
 }
+// expected-note@* {{above stopped the ownership check}}

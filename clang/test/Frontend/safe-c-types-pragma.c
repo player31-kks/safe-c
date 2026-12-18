@@ -47,6 +47,7 @@ int main(void) {
 
 // The file has ordinary errors: the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}
 //--- redeclare.c
 #include <stdlib.h>
 #include <clock.h>
@@ -55,6 +56,7 @@ int main(void) {
   free(clock_name());
   return 0;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- plain.c
 // A plain redeclaration outside a types file gives no contract.
@@ -67,3 +69,4 @@ int main(void) {
 //--- main.c
 #pragma clang safe_c types // expected-error {{'#pragma clang safe_c types' marks a header}}
 int main(void) { return 0; }
+// expected-note@* {{above stopped the ownership check}}

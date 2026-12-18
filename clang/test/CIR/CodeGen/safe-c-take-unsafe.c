@@ -17,3 +17,4 @@ __unsafe void take_nonnull(struct node *n) {
 }
 // The file has ordinary errors, so the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{2 function bodies with errors were not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}

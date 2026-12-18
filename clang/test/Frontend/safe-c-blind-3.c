@@ -113,3 +113,4 @@ void locals(int n) {
 }
 static int *_Static const table[2] = {&(int){1}, (int[]){2, 3}}; // expected-error 0+ {{}}
 #endif
+// expected-note@* {{above stopped the ownership check}}

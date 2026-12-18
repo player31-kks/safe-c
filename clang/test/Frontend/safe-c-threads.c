@@ -76,6 +76,7 @@ int locked(void) {
   mutex_unlock(&lock);
   return h;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- globals.c
 // A global any thread can change, as Rust's 'static mut': one per thread,
@@ -112,6 +113,7 @@ __unsafe int calls_unsafe(void) {
   static int n;
   return ++n;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- tls.c
 // A '_Thread_local' address ends with its thread: not '_Static', not kept.
@@ -135,6 +137,7 @@ int a _Guarded_by(mine);            // expected-error {{'a' is guarded by a lock
 struct _Capability("mutex") fake { long v; };
 struct fake f;
 void poke(void) { f.v++; }          // expected-error {{a lock's fields are used only by its lock and unlock functions}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- literal.c
 // A compound literal outside a function is an unnamed global.

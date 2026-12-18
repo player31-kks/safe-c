@@ -29,3 +29,4 @@ char *strcpy(char *, const char *__null_terminated); // expected-error {{'strcpy
 //--- spoof.c
 #include "own/safec.h"
 int f(void) { return 0; }
+// expected-note@* {{above stopped the ownership check}}

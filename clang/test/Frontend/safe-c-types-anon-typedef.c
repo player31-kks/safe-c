@@ -51,6 +51,7 @@ size_t use(void) {
 void only_len(str_t *s) {
   s->len = 100; // expected-error {{assignment to 's->len' requires corresponding assignment to}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- wrong/str.h
 #include_next <str.h>
@@ -67,13 +68,16 @@ typedef struct { size_t len; u_char *__counted_by(len) data; } named_t; // expec
 
 //--- wrong.c
 #include <str.h>
+// expected-note@* {{above stopped the ownership check}}
 
 //--- outside.c
 // Only a types file is believed.
 #include <str.h>
 typedef struct { size_t len; u_char *__counted_by(len) data; } str_t; // expected-error {{this restatement of 'str_t'}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- bare.c
 // Without a types file, the library's struct says nothing of 'data'.
 #include <str.h>
 u_char get(str_t *s, size_t i) { return s->data[i]; } // expected-error {{array subscript on single pointer}} expected-note {{if 's->data' points to an array}}
+// expected-note@* {{above stopped the ownership check}}

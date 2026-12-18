@@ -12,3 +12,4 @@ int g(void) {
   union U u = {.a = {100}};
   return u.a[0];
 }
+// expected-note@* {{above stopped the ownership check}}

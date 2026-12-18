@@ -124,3 +124,4 @@ void mixed(int k) {
   char *p = k ? malloc(4) : buf; // expected-error {{can treat memory as the wrong type}} expected-note {{}}
   (void)p;
 }
+// expected-note@* {{above stopped the ownership check}}

@@ -27,3 +27,4 @@ int main(void) {
   return (int)skip_index(line, sizeof line) + (skip(line, sizeof line) ? 0 : 1) +
          (whole(line, sizeof line) ? 0 : 1);
 }
+// expected-note@* {{above stopped the ownership check}}

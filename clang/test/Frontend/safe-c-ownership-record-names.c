@@ -3,7 +3,7 @@
 // be defined in a parameter list, and C23 lets one struct be defined twice.
 // REQUIRES: system-darwin
 // RUN: %clang -fsafe-c -std=c23 -fsyntax-only -Xclang -verify %s
-// RUN: %clang -fsafe-c -std=c23 -fsyntax-only -DPARAM -Xclang -verify=param %s
+// RUN: %clang -fsafe-c -std=c23 -fsyntax-only -DPARAM -Xclang -verify=param,expected %s
 #include <stdlib.h>
 
 // The owner in this 'struct A' is checked as one, though a later 'struct A'
@@ -21,8 +21,8 @@ void plain(void) {
   (void)y;
 }
 
-// A struct defined in a parameter list has the same field rules (alone: a
-// field error stops the check before ownership).
+// A struct defined in a parameter list has the same field rules. A field error does not
+// stop the ownership check of the functions.
 #ifdef PARAM
 void param(struct P { int *p; } *x) { (void)x; } // param-error {{'p' stores a borrow}}
 #endif

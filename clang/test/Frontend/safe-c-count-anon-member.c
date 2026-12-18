@@ -1,7 +1,7 @@
 // A count naming a member of an anonymous struct or union is an error; the
 // zero-init check that followed it crashed on the anonymous member.
 // REQUIRES: system-darwin
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify=expected,safec %s
 // RUN: %clang -fbounds-safety -include safec.h -fsyntax-only -Xclang -verify %s
 struct s {
   struct { int n; };
@@ -24,3 +24,4 @@ int g(int *a) {
   t.n = 4;
   return 0;
 }
+// safec-note@* {{above stopped the ownership check}}

@@ -23,6 +23,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 
 namespace clang {
 class DiagnosticsEngine;
@@ -115,6 +116,16 @@ public:
   /// Whether D's body gets the flow checks (nullable pointers, locks,
   /// lifetimes) although the file has an error elsewhere.
   bool flowChecked(const Sema &S, const Decl *D);
+
+  /// Parameters the Safe C++ lifetime checker marked lifetimebound from their
+  /// function's body (its inferred return contract). -Wdangling does not
+  /// follow these: plain C++ sees no attribute there, and whether it saw one
+  /// depended on whether the body was checked before the call.
+  llvm::SmallPtrSet<const Decl *, 8> SafeCXXInferredLifetimeBound;
+  /// Safe C++ refusals already reported, by location, rule and text: one
+  /// written parameter pack is many parameters, and one template body many
+  /// instantiations.
+  llvm::StringSet<> SafeCXXRefused;
 
   /// Calls already reported as having no safe use.
   llvm::SmallVector<SourceLocation, 4> UnsafeCalls;

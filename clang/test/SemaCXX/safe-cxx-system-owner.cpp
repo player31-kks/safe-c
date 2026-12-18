@@ -56,7 +56,7 @@ int ok(vec<int> &v) {
 
 int across_push(vec<int> &v) { // expected-error {{'r' points into 'v', which a later call may move or free before 'r' is used}}
   int &r = first(v);
-  v.push_back(1);    // expected-note {{this call may move or free what 'v' holds}}
+  v.push_back(1);    // expected-note {{no notes for 'vec::push_back', so the checker assumes it may move or free what 'v' holds}}
   return r;          // expected-note {{'r' is used here}}
 }
 

@@ -18,3 +18,4 @@ void f(const char *s, char *__null_terminated w, int c, char *_Owned __null_term
   strtol(s, 0, 10);
   free(o);
 }
+// expected-note@* {{above stopped the ownership check}}

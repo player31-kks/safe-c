@@ -125,7 +125,7 @@ int raw_using(const OwnedRaw &o) {
 }
 int clear_using(OwnedRaw &o) { // expected-error {{'r' points into 'o', which a later call may move or free before 'r' is used}}
   int &r = o[0];
-  o.clear();     // expected-note {{this call may move or free what 'o' holds}}
+  o.clear();     // expected-note {{no notes for 'RawBase::clear', so the checker assumes it may move or free what 'o' holds}}
   return r;      // expected-note {{'r' is used here}}
 }
 

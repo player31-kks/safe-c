@@ -27,3 +27,4 @@ int write_mine(struct mine *m) {
   // struct has none to check it against, so Sema refuses the call first.
   return fwrite(m, 1, 8, stdout) == 8; // expected-error {{with pointee of size 0}}
 }
+// expected-note@* {{above stopped the ownership check}}

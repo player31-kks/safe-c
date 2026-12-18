@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SafeCState.h"
 #include "SemaSafeCXX.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
@@ -164,8 +165,15 @@ void clang::SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
   const RuleText &T = RuleTexts[unsigned(R)];
   std::string Code = std::to_string(T.Num);
   Code.insert(0, Code.size() < 4 ? 4 - Code.size() : 0, '0');
-  S.Diag(Loc, diag::err_safe_cxx_rule) << fillRule(T.Error, Args)
-                                       << "SCX" + Code;
+  std::string Text = fillRule(T.Error, Args);
+  // The same refusal at the same place says nothing new ('T&&... values' is
+  // one parameter per argument, all written at one place).
+  if (!S.safeC()
+           .SafeCXXRefused
+           .insert(std::to_string(Loc.getRawEncoding()) + Code + Text)
+           .second)
+    return;
+  S.Diag(Loc, diag::err_safe_cxx_rule) << Text << "SCX" + Code;
   SmallVector<StringRef, 4> Notes;
   StringRef(T.Notes).split(Notes, '\n', -1, /*KeepEmpty=*/false);
   bool First = true;

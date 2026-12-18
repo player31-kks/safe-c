@@ -79,3 +79,4 @@ void twice(int *_Owned p) {
 _Trusted void old(int *p) { (void)p; } // expected-error {{unknown type name '_Trusted'}}
 // The file has ordinary errors, so the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}

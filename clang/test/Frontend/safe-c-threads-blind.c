@@ -58,6 +58,7 @@ void clear(void) { memset(&count, 0, sizeof count); } // expected-error {{a poin
 int opt(void) { return optind; } // expected-error {{'optind' is a variable of the C library that any thread may change}}
 char *when(const time_t *t) { return ctime(t); } // expected-error {{'ctime' writes into one buffer the whole program shares}}
 int peek(struct workers *w) { return w->result; } // expected-error {{'result' is a field of 'workers', which is '_Private'}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- main.c
 #include "common.h"
@@ -86,12 +87,14 @@ void bump(long *p) _Requires(&lock) {
 struct mutex lock = MUTEX_INIT;
 // Rewriting a lock while another thread holds it (g51).
 void wipe(void) { memset(&lock, 0, sizeof lock); } // expected-error {{'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- lockstore.c
 #include "common.h"
 struct mutex lock = MUTEX_INIT;
 struct mutex fresh = MUTEX_INIT;
 void reset(void) { lock = fresh; } // expected-error 2 {{'struct mutex' holds an '_Atomic' or a lock}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- lockptr.c
 #include "common.h"
@@ -124,6 +127,7 @@ void caller(void) {
   mutex_lock(&lock);
   bump(&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round3.c
 // Round 3 of the blind attack.
@@ -142,6 +146,7 @@ void cast(void) {
   mutex_lock(&lock);
   bump((long *)&hits); // expected-error {{hits is guarded by a lock that 'bump' gives back}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round4.c
 // Round 4 of the blind attack.
@@ -159,6 +164,7 @@ struct counter g;
 // Brace elision and a designator path (u61, u62).
 long elided(void) { struct pair2 c[1] = { 1, g }; return atomic_load(&c[0].s.a); } // expected-error {{holds an '_Atomic' or a lock}}
 long designated(void) { struct pair2 c = { .s = g }; return atomic_load(&c.s.a); } // expected-error {{holds an '_Atomic' or a lock}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round5.c
 // Round 5 of the blind attack.
@@ -172,6 +178,7 @@ void clear(void) { clearerr_unlocked(stdout); } // expected-error {{the fields o
 mach_port_t self(void) { return mach_task_self_; }
 void keep(mach_port_t p) { mach_task_self_ = p; } // expected-error {{'mach_task_self_' is a variable of the C library that any thread may change}}
 int table(void) { return hcreate(8); } // expected-error {{'hcreate' makes the one hash table the whole program shares}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- ctor.c
 #include "common.h"
@@ -181,6 +188,7 @@ long hits _Guarded_by(lock);
 // constructor in checked code is now rejected before that rule runs: it could
 // run before the startup checks (safe-c-xtu-opaque.c).
 [[gnu::constructor]] static void init(void) _Requires(&lock) { hits = 1; } // expected-error {{a 'constructor' function runs before or after 'main'}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round6.c
 // Round 6 of the blind attack: a count on the parameter or the result wraps
@@ -202,6 +210,7 @@ void logger(void) {
   flush(table, 8); // expected-error {{table is guarded by a lock that 'flush' gives back}}
 }
 int roll(void) { return rand(); } // expected-error {{'rand' uses one generator the whole program shares}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round7.c
 // Round 7 of the blind attack.
@@ -219,6 +228,7 @@ static long *_Static mine(void) { return id(&tl[0]); } // expected-error {{a '_S
 // Setting the locale while threads run; reading it is fine (x97).
 void set(void) { setlocale(LC_NUMERIC, "C"); } // expected-error {{'setlocale' changes the locale every thread is using}}
 const char *_Nullable __null_terminated get(void) { return setlocale(LC_NUMERIC, 0); }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- crash.c
 // A '?:' on a counted owner field initializing a counted local crashed the
@@ -226,6 +236,7 @@ const char *_Nullable __null_terminated get(void) { return setlocale(LC_NUMERIC,
 #include <stdlib.h>
 struct job2 { size_t n; char *_Owned _Nullable __counted_by(n) buf; };
 void f(struct job2 *j) { char *__counted_by(64) b = j->buf ? j->buf : 0; b[0] = 1; } // expected-error {{dereference of nullable pointer}} expected-note {{}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round8.c
 // Round 8 of the blind attack.
@@ -249,12 +260,14 @@ int main(int argc, char **argv) {
 
 // The file has ordinary errors: the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}
 //--- mainconst.c
 // main's argument strings are read only in every spelling (round 9: z14 wrote
 // them through a helper, z16 with memcpy).
 int main(int argc, char *__null_terminated _Static const *__counted_by(argc) argv) { // expected-error {{the strings in 'argv' are read only}}
   return argc;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- mainhelper.c
 static void lower(char *s) { s[0] = 'a'; } // expected-note {{passing argument to parameter 's' here}}
@@ -263,6 +276,7 @@ int main(int argc, char **argv) {
     lower(argv[1]); // expected-error {{passing 'const char *}}
   return 0;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- unavailable.c
 // An unavailable library call gets the header's one error and is built as
@@ -273,6 +287,7 @@ void f(char *__counted_by(n) d, size_t n) { strcpy(d, "a"); } // expected-error 
 
 // The file has ordinary errors: the flow checks skip the bodies that hold them and say so.
 // expected-note@* {{1 function body with errors was not checked for nullable pointers, locks or lifetimes}}
+// expected-note@* {{above stopped the ownership check}}
 //--- search.c
 // What a library search returns points into what it searched: const when that
 // is const, however the result is passed on (round 10: q11, q43).
@@ -281,12 +296,14 @@ void f(char *__counted_by(n) d, size_t n) { strcpy(d, "a"); } // expected-error 
 static void lower(char *s) { s[0] = 'a'; } // expected-note 2 {{passing argument to parameter 's' here}}
 void path(const char *p) { lower(strrchr(p, '/')); } // expected-error {{passing 'const char}}
 void env(void) { lower(getenv("PATH")); } // expected-error {{passing 'const char}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- apple.c
 // Every later parameter of main, Apple's fourth too (round 10, q52).
 int main(int argc, const char **argv, const char **envp, char *__null_terminated _Static const *apple) { // expected-error {{the strings in 'apple' are read only}}
   return argc;
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- round11.c
 // Round 11 of the blind attack.
@@ -306,6 +323,7 @@ void find(const char *__counted_by(4) t) {
   char key = 'b';
   put(bsearch(&key, t, 4, 1, cmp)); // expected-error {{passing 'const void *}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- staticwrite.c
 // Static data written through a pointer, which any thread may hold (round 8);

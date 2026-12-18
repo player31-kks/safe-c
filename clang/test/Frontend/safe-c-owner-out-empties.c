@@ -72,6 +72,7 @@ void f(void) {
   // expected-note@contract.h:3 {{passing argument to parameter 'f' here}}
   frame_free(&f); // expected-error {{the address of 'f' is passed where a pointer to one element is stored, so 'f' must be one too; declare it '__single'}}
 }
+// expected-note@* {{above stopped the ownership check}}
 
 //--- bare.c
 #include <frame.h>
@@ -81,3 +82,4 @@ void f(void) {
   // expected-note@frame.h:3 {{passing argument to parameter 'f' here}}
   frame_free(&f); // expected-error {{incompatible nested pointer type}}
 }
+// expected-note@* {{above stopped the ownership check}}
