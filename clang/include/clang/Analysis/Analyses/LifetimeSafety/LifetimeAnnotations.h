@@ -288,6 +288,23 @@ const CXXRecordDecl *getSafeCXXTrustedClassOf(const FunctionDecl *FD);
 // element's.
 QualType getSafeCXXContainedView(QualType T);
 
+// Safe C++: a std allocator the library's notes call a view
+// (std::pmr::polymorphic_allocator: it points at its memory resource). A std
+// container of one carries it as its contained view.
+bool isSafeCXXAllocatorView(QualType T);
+
+// Safe C++: the same element view for the borrow checker: equal types, or two
+// allocator views of one template (their value types differ by rebind).
+bool isSameSafeCXXView(QualType A, QualType B);
+
+// Safe C++: T is a std::pmr container whose only borrow is of its resource.
+bool isSafeCXXPmrOnlyBorrow(QualType T);
+
+// Safe C++: a field of such a type not marked [[clang::lifetime]]. It is on
+// the default resource (Sema checks every initializer), so it borrows
+// nothing and its class may own it.
+bool isSafeCXXPmrDefaultField(const FieldDecl *F);
+
 // Safe C++: std::unique_ptr<T> or std::vector<T> of an __unsafe class T, with
 // the library's own deleter or allocator. As a field of an __unsafe class,
 // its checked members use it as they would a local of that type.

@@ -2545,6 +2545,8 @@ bool FactsGenerator::destructorMayUseBorrows(QualType Ty) const {
          Ty.isDestructedType() == QualType::DK_cxx_destructor &&
          (!isGslOwnerType(Base) || (BaseRD && getLifetimeParams(BaseRD)) ||
           (!Elem.isNull() && Elem.isDestructedType() != QualType::DK_none) ||
+          // A std::pmr container frees its memory through its resource.
+          isSafeCXXAllocatorView(Elem) ||
           UserOwnerOfTrusted());
 }
 
@@ -2855,6 +2857,18 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
             KeepsElementReferences, Targets));
       }
     };
+    // A std::pmr arena's release() frees all it handed out: every borrow of
+    // the arena ends (a container built on it holds &arena), not only borrows
+    // into it (safe-c-lean SafeCxx/Pmr.lean, Op.release).
+    if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && MD->getIdentifier() &&
+        MD->getName() == "release" && isInStlNamespace(MD->getParent()) &&
+        MD->getParent()->getIdentifier() &&
+        (MD->getParent()->getName() == "monotonic_buffer_resource" ||
+         MD->getParent()->getName() == "unsynchronized_pool_resource" ||
+         MD->getParent()->getName() == "synchronized_pool_resource"))
+      if (OriginList *L = getOriginsList(*Args[0]))
+        CurrentBlockFacts.push_back(FactMgr.createFact<InvalidateOriginFact>(
+            L->getOuterOriginID(), Call, /*InteriorOnly=*/false));
     if (MD && hasImplicitObjectArg(*MD) && !Args.empty() && !MD->isConst() &&
         !isSafeCXXElementAccessor(*MD) && !RangeForAccessorCalls.contains(Call))
       Invalidate(Args[0], keepsSafeCXXElementReferences(*MD),
@@ -3576,7 +3590,7 @@ bool FactsGenerator::flowFromElementView(const Expr *Call, OriginList *CallList,
   OriginID Result = CallList->getOuterOriginID();
   // A span, iterator, pointer or reference to the elements: it points into
   // the storage, and its elements still borrow what they did.
-  if (RV == E && CallList->getLength() > ELen) {
+  if (isSameSafeCXXView(RV, E) && CallList->getLength() > ELen) {
     CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
         Result, Target->getOuterOriginID(), Kill, Interior, nullptr, AnyDepth));
     if (OriginList *Dst = viewLevels(CallList, ELen))
@@ -3633,11 +3647,36 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
   unsigned ELen = 1 + (N >= 2 ? N : 0);
   const auto *MD = dyn_cast<CXXMethodDecl>(FD);
   bool ObjectArg = hasImplicitObjectArg(*FD);
+  // A std::pmr container keeps the memory resource it was built with
+  // (safe-c-lean SafeCxx/Pmr.lean, St.post): assignment and clear() leave it
+  // in place, so its borrow never starts over, and the source's resource
+  // does not enter it (the elements are rebuilt on the target's). A copy is
+  // on the default resource (select_on_container_copy_construction), so it
+  // borrows nothing. Only a move takes the source's resource.
+  if (MD && isSafeCXXAllocatorView(E)) {
+    if (Step == ViewContainerStep::Replace)
+      return;
+    bool Assign = MD->isCopyAssignmentOperator() ||
+                  MD->isMoveAssignmentOperator() ||
+                  MD->getOverloadedOperator() == OO_Equal;
+    if (Assign && Step != ViewContainerStep::Result)
+      return;
+    // What enters a std::pmr container through a member is rebuilt on its
+    // resource (uses-allocator construction); a swap, splice or merge is
+    // accepted only between containers on one resource (Sema).
+    if (!isa<CXXConstructorDecl>(MD) && Step != ViewContainerStep::Result &&
+        isSafeCXXAllocatorView(
+            getSafeCXXContainedView(MD->getThisType()->getPointeeType())))
+      return;
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(MD);
+        Ctor && Ctor->isCopyConstructor() && Step == ViewContainerStep::Result)
+      return;
+  }
   // A span or an iterator only views the elements: the call cannot add to
   // a container through it (Sema allows it only where the call permutes).
   auto IsContainer = [&](const Expr *A) {
     return isSafeCXXViewContainer(A->getType()) &&
-           getSafeCXXContainedView(A->getType()) == E;
+           isSameSafeCXXView(getSafeCXXContainedView(A->getType()), E);
   };
   // A container the call may change: a non-const method's object, or a
   // non-const reference parameter (std::swap, std::ranges::fill).
@@ -3655,7 +3694,7 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
   // element, so the element borrows what the derived object borrows.
   auto CarriesE = [&](QualType T) {
     QualType C = getSafeCXXCarriedView(T);
-    if (C == E)
+    if (isSameSafeCXXView(C, E))
       return true;
     const auto *Owner = T.getNonReferenceType()->getAsCXXRecordDecl();
     const auto *CD = C.isNull() ? nullptr : C->getAsCXXRecordDecl();
@@ -4012,7 +4051,7 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
   // The result: a container the call builds or returns, or an element, a
   // reference, pointer or iterator to one, takes the borrows of every
   // container argument and of what may become an element.
-  if (getSafeCXXCarriedView(Call->getType()) != E)
+  if (!isSameSafeCXXView(getSafeCXXCarriedView(Call->getType()), E))
     return;
   OriginList *CallList = getOriginsList(*Call);
   OriginList *Dst = CallList ? viewLevels(CallList, ELen) : nullptr;

@@ -3350,20 +3350,22 @@ note: or an atomic, a monitor or a std::shared_ptr<const T>
 - pass an owned value (by value)
 - an atomic, a monitor or a std::shared_ptr<const T>
 
-## SCX0211: a std::pmr container may only use the default memory resource
+## SCX0211: a std::pmr container or arena may only use the default memory resource, a local arena (&a) or a [[clang::lifetimebound]] memory_resource* parameter
 
 ```
-error: a std::pmr container may only use the default memory resource; this resource may be an arena the container would outlive [SCX0211]
-note: leave the resource out (std::pmr::vector<int> v;)
-note: or pass std::pmr::get_default_resource() or std::pmr::new_delete_resource() directly
+error: a std::pmr container or arena may only use the default memory resource, a local arena (&a) or a [[clang::lifetimebound]] memory_resource* parameter; the checker cannot see where this resource comes from, so the container could outlive it [SCX0211]
+note: pass &arena for a local std::pmr::monotonic_buffer_resource arena
+note: or mark the memory_resource* parameter [[clang::lifetimebound]]
+note: or leave the resource out (the default resource)
 ```
 
-**Why:** this resource may be an arena the container would outlive. Every std::pmr container in checked code uses the default resource, which lives as long as the program, so it owns its memory like the std:: container of the same name. An arena (monotonic_buffer_resource, a pool resource) would be a resource the container borrows; those are refused for now.
+**Why:** the checker cannot see where this resource comes from, so the container could outlive it. A std::pmr container borrows its memory resource, and the lifetime checker keeps it from outliving it. It can follow a resource only from a source it sees: the default resource (which lives as long as the program), the address of a local arena, or a memory_resource* parameter marked [[clang::lifetimebound]], whose callers are held to the same rule.
 
 **Fixes:**
 
-- leave the resource out (std::pmr::vector<int> v;)
-- pass std::pmr::get_default_resource() or std::pmr::new_delete_resource() directly
+- pass &arena for a local std::pmr::monotonic_buffer_resource arena
+- mark the memory_resource* parameter [[clang::lifetimebound]]
+- leave the resource out (the default resource)
 
 Refused:
 
@@ -3381,9 +3383,139 @@ Accepted:
 #include <memory_resource>
 #include <string>
 #include <vector>
-std::pmr::vector<std::pmr::string> make() {
-  std::pmr::vector<std::pmr::string> v;
-  v.emplace_back("on the default resource");
-  return v;
+int count() {
+  std::pmr::monotonic_buffer_resource arena;
+  std::pmr::vector<std::pmr::string> v(&arena);
+  v.emplace_back("on the arena, gone with it");
+  return (int)v.size();
+}
+```
+
+## SCX0212: these std::pmr containers may be on different memory resources
+
+```
+error: these std::pmr containers may be on different memory resources; swapping, splicing or merging them would then be undefined behavior [SCX0212]
+note: build both on the same local arena, or both on the default resource
+note: or move the elements instead (a = std::move(b) is fine on any resources)
+```
+
+**Why:** swapping, splicing or merging them would then be undefined behavior. Swapping, splicing or merging two std::pmr containers on different resources is undefined behavior. The checker accepts it only when it sees both built on the same local arena, or both on the default resource; through iterators (iter_swap, swap_ranges) it cannot tell, so that is refused.
+
+**Fixes:**
+
+- build both on the same local arena, or both on the default resource
+- move the elements instead (a = std::move(b) is fine on any resources)
+
+Refused:
+
+```cpp
+#include <memory_resource>
+#include <vector>
+// The caller's vector may be on another arena.
+void fill(std::pmr::vector<int> &out) {
+  std::pmr::vector<int> v;
+  v.push_back(1);
+  out.swap(v);
+}
+```
+
+Accepted:
+
+```cpp
+#include <memory_resource>
+#include <vector>
+void fill(std::pmr::vector<int> &out) {
+  std::pmr::vector<int> v;
+  v.push_back(1);
+  out = std::move(v);
+}
+```
+
+## SCX0213: a std::pmr container whose elements hold borrows (views, references) is not followed
+
+```
+error: a std::pmr container whose elements hold borrows (views, references) is not followed; the container already carries its resource's borrow [SCX0213]
+note: use the std:: container of the same name for views
+note: or keep indices into the viewed data
+```
+
+**Why:** the container already carries its resource's borrow. A std::pmr container is followed as a borrow of its resource; elements that hold borrows of their own (a string_view, a span) would need a second borrow it cannot carry.
+
+**Fixes:**
+
+- use the std:: container of the same name for views
+- keep indices into the viewed data
+
+Refused:
+
+```cpp
+#include <memory_resource>
+#include <string_view>
+#include <vector>
+int count(std::string_view text) {
+  std::pmr::vector<std::string_view> words;
+  words.push_back(text);
+  return (int)words.size();
+}
+```
+
+Accepted:
+
+```cpp
+#include <string_view>
+#include <vector>
+int count(std::string_view text) {
+  std::vector<std::string_view> words;
+  words.push_back(text);
+  return (int)words.size();
+}
+```
+
+## SCX0214: this std::pmr container may be on an arena
+
+```
+error: this std::pmr container may be on an arena; a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource [SCX0214]
+note: copy it (the copy takes the default resource)
+note: or mark the field [[clang::lifetime(src)]] and the class [[clang::lifetime_params(src)]]
+note: or mark the parameter [[clang::lifetimebound]]
+```
+
+**Why:** a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource. A std::pmr field not marked [[clang::lifetime]] borrows nothing, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+
+**Fixes:**
+
+- copy it (the copy takes the default resource)
+- mark the field [[clang::lifetime(src)]] and the class [[clang::lifetime_params(src)]]
+- mark the parameter [[clang::lifetimebound]]
+
+Refused:
+
+```cpp
+#include <memory_resource>
+#include <vector>
+struct Lines {
+  std::pmr::vector<int> offsets;
+};
+Lines scan() {
+  std::pmr::monotonic_buffer_resource arena;
+  Lines l{std::pmr::vector<int>(&arena)};
+  return l;
+}
+```
+
+Accepted:
+
+```cpp
+#include <memory_resource>
+#include <vector>
+struct Lines {
+  std::pmr::vector<int> offsets;
+};
+Lines scan() {
+  std::pmr::monotonic_buffer_resource arena;
+  std::pmr::vector<int> scratch(&arena);
+  scratch.push_back(1);
+  Lines l{std::pmr::vector<int>(scratch)};
+  return l;
 }
 ```

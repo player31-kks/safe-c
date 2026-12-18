@@ -261,22 +261,78 @@ its bounds.
 
 ## Memory resources (std::pmr)
 
-`std::pmr::vector`, `string`, `deque`, `list`, `map`, `set`, `unordered_map` and `unordered_set` are allowed on the
-default memory resource, with the same member rules as their `std::` versions. The default resource lives as long as
-the program, so such a container owns its memory like a `std::vector`: it may be returned, kept in a field, copied,
-moved, swapped and nested (`std::pmr::vector<std::pmr::string>`).
+`std::pmr::vector`, `string`, `deque`, `list`, `map`, `set`, `unordered_map` and `unordered_set` are allowed, with the same
+member rules as their `std::` versions. A container borrows the memory resource it was built with, and the lifetime checker
+keeps it from outliving that resource. The rules are the ones `safe-c-lean/SafeCxx/Pmr.lean` proves sound (`pmr_sound`): no
+allocation, free or read through a container ever touches a released or destroyed arena, and no swap mixes two resources.
+
+The resource argument must be one the checker can follow:
+
+- none, `std::pmr::get_default_resource()` or `std::pmr::new_delete_resource()`: the default resource lives as long as the
+  program, so the container borrows nothing and may be returned or kept anywhere;
+- `&a` for a local `std::pmr::monotonic_buffer_resource`, `unsynchronized_pool_resource` or `synchronized_pool_resource`
+  (an arena's own upstream resource follows the same rule);
+- a `std::pmr::memory_resource *` parameter marked `[[clang::lifetimebound]]`. Callers are held to the same rule, and the
+  result may borrow what they pass.
 
 ```cpp
-std::pmr::vector<std::pmr::string> names;                       // default resource
-std::pmr::vector<int> ids(std::pmr::get_default_resource());     // the same, spelled out
+std::pmr::vector<int> squares(int n, std::pmr::memory_resource *r [[clang::lifetimebound]]) {
+  std::pmr::vector<int> v(r);
+  for (int i = 0; i < n; i++)
+    v.push_back(i * i);
+  return v;
+}
+
+int sum(int n) {
+  std::pmr::monotonic_buffer_resource arena;
+  std::pmr::vector<int> v = squares(n, &arena); // on the arena, gone with it
+  int s = 0;
+  for (int x : v)
+    s += x;
+  return s;
+}
 ```
 
-A resource argument must be a direct call of `std::pmr::get_default_resource()` or `std::pmr::new_delete_resource()`.
-Arenas are refused: `monotonic_buffer_resource`, `unsynchronized_pool_resource` and `synchronized_pool_resource`, and
-any other `memory_resource *`, since a container on an arena borrows it and could outlive it. So are a
-`polymorphic_allocator` on its own, `get_allocator()`, `allocate` and `deallocate`, a class deriving from
-`memory_resource`, and `set_default_resource`. Unchecked code that calls `set_default_resource` is outside the
-guarantee, like any unchecked code: the default resource is trusted to live as long as the program.
+What each operation does to the resource:
+
+| Operation | Resource of the result |
+|---|---|
+| copy (`auto c = v;`) | the default one: the copy may be returned |
+| move (`auto w = std::move(v);`) | `v`'s: `w` borrows the arena too |
+| assignment, `clear()`, `push_back`, `insert`, `emplace` | the target keeps its own; elements are rebuilt on it |
+| `swap`, `splice`, `merge` | accepted only when the checker sees both built on the same local arena, or both on the default resource (SCX0212) |
+| `iter_swap`, `swap_ranges` on std::pmr elements | refused (SCX0212) |
+| `a.release()` | ends every borrow of `a`: a container still on it may not be used or destroyed after |
+| the arena's end of scope | the same: a container on it must end first |
+
+A field of a class is on the default resource unless it is marked `[[clang::lifetime]]`, so whatever builds it must be too
+(SCX0214): a fresh container with no resource, a copy, a move of one on the default resource, or the result of a function
+lent no arena. The same holds for a `std::pmr` container passed by value to a parameter not marked lifetimebound, which may
+keep it in such a field. A std::pmr container may hold std::pmr containers but no other borrow (SCX0213): use the `std::`
+container for `std::string_view` elements.
+
+```cpp
+struct Lines {
+  std::pmr::vector<int> offsets; // on the default resource
+};
+
+Lines scan(int n) {
+  std::pmr::monotonic_buffer_resource arena;
+  std::pmr::vector<int> scratch(&arena); // transient work on the arena
+  for (int i = 0; i < n; i++)
+    scratch.push_back(i);
+  Lines l{std::pmr::vector<int>(scratch)}; // a copy is on the default resource
+  return l;
+}
+```
+
+Refused: a `memory_resource *` from anywhere else (a library function, a variable, an unannotated parameter, a field), a
+`polymorphic_allocator` on its own, `get_allocator()`, `allocate` and `deallocate`, a class deriving from `memory_resource` or
+an arena, `set_default_resource`, an arena at namespace scope, and an arena or a container on one shared with another thread
+(the thread rules refuse it: an arena is not thread-safe, and `synchronized_pool_resource` is used as an unshared one). A
+`std::vector`, `std::optional` or other wrapper of std::pmr containers is not followed as a local or field. Unchecked code
+that calls `set_default_resource` is outside the guarantee, like any unchecked code: the default resource is trusted to live
+as long as the program.
 
 ## Threads
 

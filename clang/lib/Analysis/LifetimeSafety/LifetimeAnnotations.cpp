@@ -430,6 +430,100 @@ bool isSafeCXXElementView(QualType T) {
          getSafeCXXContainedView(T).isNull();
 }
 
+bool isSafeCXXAllocatorView(QualType T) {
+  if (T.isNull())
+    return false;
+  T = T.getNonReferenceType().getCanonicalType();
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T->getAsCXXRecordDecl());
+  if (!CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+      !isInStd(CTSD) || !isGslPointerType(T))
+    return false;
+  // An allocator (it has allocate) that the library's notes call a view.
+  const CXXRecordDecl *Pattern =
+      CTSD->getSpecializedTemplate()->getTemplatedDecl();
+  return !Pattern->lookup(&Pattern->getASTContext().Idents.get("allocate"))
+              .empty();
+}
+
+bool isSafeCXXPmrOnlyBorrow(QualType T) {
+  if (T.isNull() || T->isReferenceType() || T->isPointerType())
+    return false;
+  // Only a std::pmr container itself: it rebuilds what enters it on its own
+  // resource (assignment, insertion), so a default-resource one stays so.
+  // A std::vector or std::optional of them would keep a moved-in arena one.
+  return isSafeCXXAllocatorView(getSafeCXXContainedView(T.getCanonicalType()));
+}
+
+bool isSafeCXXPmrDefaultField(const FieldDecl *F) {
+  return F && !F->hasAttr<LifetimeFieldAttr>() &&
+         isSafeCXXPmrOnlyBorrow(F->getType());
+}
+
+bool isSameSafeCXXView(QualType A, QualType B) {
+  if (A.isNull() || B.isNull())
+    return A == B;
+  A = A.getCanonicalType().getUnqualifiedType();
+  B = B.getCanonicalType().getUnqualifiedType();
+  if (A == B)
+    return true;
+  // Every allocator view of one template points at a memory resource and
+  // nothing else, whatever its value type (rebind), so containers nested in
+  // one another carry the same view.
+  const auto *CA = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      A->getAsCXXRecordDecl());
+  const auto *CB = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      B->getAsCXXRecordDecl());
+  return CA && CB && isSafeCXXAllocatorView(A) && isSafeCXXAllocatorView(B) &&
+         CA->getSpecializedTemplate()->getCanonicalDecl() ==
+             CB->getSpecializedTemplate()->getCanonicalDecl();
+}
+
+// A std container whose allocator is a view (std::pmr's
+// polymorphic_allocator) borrows the memory resource it was built with. The
+// resource is fixed at construction: assignment does not propagate this
+// allocator, and the elements it builds take the container's resource
+// (uses-allocator construction). It is followed as a container of that one
+// view, so the container may not outlive its arena. A pmr container of
+// pmr containers carries the same view; any other borrowing element (a
+// view, a reference) is not followed: the container is refused.
+static QualType
+getSafeCXXAllocatorContainedView(const ClassTemplateSpecializationDecl *CTSD) {
+  QualType Alloc;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+    if (A.getKind() == TemplateArgument::Type &&
+        isSafeCXXAllocatorView(A.getAsType()))
+      Alloc = A.getAsType().getCanonicalType().getUnqualifiedType();
+  if (Alloc.isNull() || !isGslOwnerType(CTSD))
+    return {};
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() != TemplateArgument::Type)
+      return {};
+    QualType T = A.getAsType().getCanonicalType();
+    if (isSameSafeCXXView(T, Alloc) || !containsSafeCXXBorrow(T))
+      continue;
+    // A comparator or hash (std::less<std::pmr::string>) holds no data.
+    if (const auto *RD = T->getAsCXXRecordDecl();
+        RD && isInStd(RD) && !isGslPointerType(T)) {
+      const CXXRecordDecl *P = RD->getTemplateInstantiationPattern();
+      if (const auto *CS = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+          !P && CS)
+        P = CS->getSpecializedTemplate()->getTemplatedDecl();
+      if ((RD->hasDefinition() && RD->isEmpty()) ||
+          (P && P->hasDefinition() && P->isEmpty()))
+        continue;
+    }
+    // A key or element that is itself such a container, or a comparator or
+    // hash of one (std::less<std::pmr::string> holds no data).
+    if (T->isReferenceType() || isGslPointerType(T))
+      return {};
+    QualType Inner = getSafeCXXContainedView(T);
+    if (!isSameSafeCXXView(Inner, Alloc))
+      return {};
+  }
+  return Alloc;
+}
+
 QualType getSafeCXXContainedView(QualType T) {
   T = T.getCanonicalType();
   const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
@@ -439,6 +533,14 @@ QualType getSafeCXXContainedView(QualType T) {
       CTSD->getTemplateArgs().size() == 0 ||
       CTSD->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
     return {};
+  // A container whose allocator is a view never carries its elements' views
+  // as well: one origin cannot hold both shapes.
+  if (llvm::any_of(CTSD->getTemplateArgs().asArray(),
+                   [](const TemplateArgument &A) {
+                     return A.getKind() == TemplateArgument::Type &&
+                            isSafeCXXAllocatorView(A.getAsType());
+                   }))
+    return getSafeCXXAllocatorContainedView(CTSD);
   QualType E = CTSD->getTemplateArgs()[0].getAsType();
   // An expected holds one value or one error: it is a container of a view
   // when exactly one of the two is a view and the other holds no borrow
@@ -2488,6 +2590,50 @@ bool hasSafeCXXStdBorrowDecision(QualType T) {
 
 static bool
 containsSafeCXXBorrow(QualType T, unsigned Depth,
+                      llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen);
+
+// For a field: a std::pmr container borrows its resource, which for a field
+// is the default one, so only its elements count (a std::pmr container of
+// std::pmr containers, element by element). Seen is shared, so a type that
+// holds itself through a container is looked at once.
+static bool pmrElementsBorrow(QualType T, unsigned Depth,
+                              llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen,
+                              bool InPmr = false) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T.getCanonicalType()->getAsCXXRecordDecl());
+  auto IsAlloc = [](const TemplateArgument &A) {
+    return A.getKind() == TemplateArgument::Type &&
+           isSafeCXXAllocatorView(A.getAsType());
+  };
+  // A pair or tuple element of a std::pmr container is built with the
+  // container's allocator too (uses-allocator construction, piecewise).
+  bool PairOrTuple = InPmr && CTSD && isInStd(CTSD) && CTSD->getIdentifier() &&
+                     (CTSD->getName() == "pair" || CTSD->getName() == "tuple");
+  if (PairOrTuple) {
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type &&
+          pmrElementsBorrow(A.getAsType(), Depth + 1, Seen, true))
+        return true;
+      if (A.getKind() == TemplateArgument::Pack)
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() == TemplateArgument::Type &&
+              pmrElementsBorrow(P.getAsType(), Depth + 1, Seen, true))
+            return true;
+    }
+    return false;
+  }
+  if (Depth > 64 || !CTSD || !isInStd(CTSD) ||
+      !llvm::any_of(CTSD->getTemplateArgs().asArray(), IsAlloc))
+    return containsSafeCXXBorrow(T, Depth, Seen);
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
+    if (A.getKind() == TemplateArgument::Type && !IsAlloc(A) &&
+        pmrElementsBorrow(A.getAsType(), Depth + 1, Seen, true))
+      return true;
+  return false;
+}
+
+static bool
+containsSafeCXXBorrow(QualType T, unsigned Depth,
                       llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
   // Seen visits each class once, so this only bounds the recursion. A limit
   // as low as a real nesting (a class template instance holding a vector of
@@ -2557,7 +2703,11 @@ containsSafeCXXBorrow(QualType T, unsigned Depth,
   if (N.empty() && !isSafeCXXOwnerClass(RD) && !isSafeCXXLibraryClass(RD) &&
       RD->hasDefinition()) {
     for (const FieldDecl *F : RD->fields())
-      if (containsSafeCXXBorrow(F->getType(), Depth + 1, Seen))
+      // A std::pmr field not marked [[clang::lifetime]] is on the default
+      // resource (Sema checks what builds it): only its elements may borrow.
+      if (F->hasAttr<LifetimeFieldAttr>()
+              ? containsSafeCXXBorrow(F->getType(), Depth + 1, Seen)
+              : pmrElementsBorrow(F->getType(), Depth + 1, Seen))
         return true;
     for (const CXXBaseSpecifier &B : RD->bases())
       if (containsSafeCXXBorrow(B.getType(), Depth + 1, Seen))
@@ -2614,6 +2764,10 @@ isReadOnlyView(QualType T, unsigned Depth,
                llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Visiting) {
   if (Depth > 8)
     return false;
+  // std::pmr's allocator: a container on an arena hands out nothing of the
+  // arena; several containers may share one, as they share the heap.
+  if (isSafeCXXAllocatorView(T))
+    return true;
   if (T->isReferenceType() || T->isPointerType())
     return readsOnlyThrough(T->getPointeeType(), Depth, Visiting);
   T = T.getCanonicalType();

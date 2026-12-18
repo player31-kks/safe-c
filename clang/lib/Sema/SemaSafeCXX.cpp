@@ -1253,6 +1253,11 @@ static bool isMutableBorrowRef(QualType T) {
   // it, at worst, every borrow the call could lend (FactsGenerator).
   if (lifetimes::isSafeCXXTrustedClass(R->getAsCXXRecordDecl()))
     return false;
+  // A std::pmr container keeps its resource whatever is assigned or added
+  // (FactsGenerator), and a swap needs one resource (checkPmrSameResource):
+  // through the reference nothing re-points the caller's borrow.
+  if (lifetimes::isSafeCXXPmrOnlyBorrow(R))
+    return false;
   return !R.isConstQualified() && containsBorrow(R);
 }
 
@@ -1266,6 +1271,9 @@ struct DisallowedStd {
 };
 
 static DisallowedStd disallowedStdType(QualType T);
+
+// The fix disallowedStdType gives a std::pmr container of views.
+static constexpr StringRef PmrOfBorrowsFix = "pmr-of-borrows";
 
 static bool isTrustedClass(const CXXRecordDecl *RD) {
   return lifetimes::isSafeCXXTrustedClass(RD);
@@ -2359,9 +2367,16 @@ static bool isAllowedStdType(StringRef N) {
                                           "basic_format_string",
                                           "char_traits",
                                           "allocator",
-                                          // std::pmr's, on the default resource
-                                          // only (checkPmrResourceArg)
+                                          // std::pmr's: a view of its resource
+                                          // (checkPmrResourceArg)
                                           "polymorphic_allocator",
+                                          // std::pmr's resources: the arenas
+                                          // borrow, and are borrowed by, what
+                                          // checkPmrResourceArg allows
+                                          "memory_resource",
+                                          "monotonic_buffer_resource",
+                                          "unsynchronized_pool_resource",
+                                          "synchronized_pool_resource",
                                           "vector",
                                           "array",
                                           "span",
@@ -2504,13 +2519,27 @@ static bool isAllowedStdType(StringRef N) {
   return Names.contains(N) || isReservedName(N);
 }
 
+// The std::pmr arenas checked code may build and hand to a container.
+static bool isPmrArenaName(StringRef N) {
+  return N == "monotonic_buffer_resource" ||
+         N == "unsynchronized_pool_resource" ||
+         N == "synchronized_pool_resource";
+}
+
 // A std::pmr container takes its memory resource from a memory_resource*
-// or polymorphic_allocator argument. Checked code follows only the default
-// resource, which lives as long as the program (polymorphic_allocator's
-// SafeCXXOwns note rests on this): the argument must be a direct call of
-// get_default_resource() or new_delete_resource(), or the allocator's
-// default. Anything else may be an arena the container would outlive.
-static void checkPmrResourceArg(Sema &S, const Expr *A) {
+// or polymorphic_allocator argument, and borrows it (polymorphic_allocator
+// is a view): the lifetime checker keeps the container from outliving the
+// resource (safe-c-lean SafeCxx/Pmr.lean). It can follow only a resource
+// whose source it sees, so the argument must be one of
+//  - a direct call of get_default_resource() or new_delete_resource(),
+//    which live as long as the program, or the allocator's default;
+//  - &a for a local arena a (not static: an arena is not thread-safe);
+//  - a memory_resource* parameter marked [[clang::lifetimebound]], whose
+//    callers are held to this same rule.
+// The same holds for an arena's upstream resource. Anything else may be an
+// arena the container would outlive. ArenaAddrs collects the accepted &a.
+static void checkPmrResourceArg(Sema &S, const Expr *A,
+                                llvm::SmallPtrSetImpl<const Expr *> &ArenaAddrs) {
   QualType T = A->getType().getNonReferenceType();
   auto IsStd = [](QualType Q, StringRef Name) {
     return stdRecordName(Q) == Name;
@@ -2531,7 +2560,10 @@ static void checkPmrResourceArg(Sema &S, const Expr *A) {
     else if (const auto *C = dyn_cast<CastExpr>(E);
              C && (C->getCastKind() == CK_NoOp ||
                    C->getCastKind() == CK_ConstructorConversion ||
-                   C->getCastKind() == CK_LValueToRValue))
+                   C->getCastKind() == CK_LValueToRValue ||
+                   // &arena to memory_resource*
+                   C->getCastKind() == CK_DerivedToBase ||
+                   C->getCastKind() == CK_UncheckedDerivedToBase))
       E = C->getSubExpr();
     else if (const auto *CE = dyn_cast<CXXConstructExpr>(E);
              CE && IsStd(CE->getType(), "polymorphic_allocator") &&
@@ -2551,10 +2583,230 @@ static void checkPmrResourceArg(Sema &S, const Expr *A) {
         (Callee->getName() == "get_default_resource" ||
          Callee->getName() == "new_delete_resource"))
       return;
+  if (const auto *U = dyn_cast<UnaryOperator>(E); U && U->getOpcode() == UO_AddrOf)
+    if (const auto *D = dyn_cast<DeclRefExpr>(U->getSubExpr()->IgnoreParens()))
+      if (const auto *V = dyn_cast<VarDecl>(D->getDecl());
+          V && V->hasLocalStorage() && !V->getType()->isReferenceType() &&
+          isPmrArenaName(stdRecordName(V->getType()))) {
+        ArenaAddrs.insert(U);
+        return;
+      }
+  if (const auto *D = dyn_cast<DeclRefExpr>(E))
+    if (const auto *P = dyn_cast<ParmVarDecl>(D->getDecl());
+        P && P->hasAttr<LifetimeBoundAttr>() && P->getType()->isPointerType() &&
+        IsStd(P->getType()->getPointeeType(), "memory_resource"))
+      return;
   refuse(S, A->getBeginLoc(), Rule::PmrResourceNotDefault);
 }
 
+// Where a std::pmr container's resource is fixed for its whole life: a
+// local container (not a reference) is on the resource it was built with,
+// as assignment, clear() and a swap of equal resources keep it. Null when
+// the checker cannot tell; the default resource is a distinct marker.
+static const void *const PmrDefault = &PmrDefault;
+
+// The resource a memory_resource* or polymorphic_allocator argument names:
+// the default one, a local arena (its declaration), or null.
+static const void *pmrResourceOfArg(const Expr *A) {
+  while (true) {
+    A = A->IgnoreParens();
+    if (isa<CXXDefaultArgExpr>(A))
+      return PmrDefault;
+    if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(A))
+      A = M->getSubExpr();
+    else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(A))
+      A = B->getSubExpr();
+    else if (const auto *C = dyn_cast<CastExpr>(A))
+      A = C->getSubExpr();
+    else if (const auto *AC = dyn_cast<CXXConstructExpr>(A);
+             AC && stdRecordName(AC->getType()) == "polymorphic_allocator" &&
+             AC->getNumArgs() <= 1 &&
+             !AC->getConstructor()->isCopyOrMoveConstructor()) {
+      if (AC->getNumArgs() == 0)
+        return PmrDefault;
+      A = AC->getArg(0);
+    } else
+      break;
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(A))
+    if (const FunctionDecl *Callee = Call->getDirectCallee();
+        Callee && Callee->getIdentifier() && lifetimes::isInStd(Callee) &&
+        (Callee->getName() == "get_default_resource" ||
+         Callee->getName() == "new_delete_resource"))
+      return PmrDefault;
+  if (const auto *U = dyn_cast<UnaryOperator>(A);
+      U && U->getOpcode() == UO_AddrOf)
+    if (const auto *D = dyn_cast<DeclRefExpr>(U->getSubExpr()->IgnoreParens()))
+      return D->getDecl()->getCanonicalDecl();
+  return nullptr;
+}
+static const void *pmrResourceOf(const Expr *E, unsigned Depth = 0) {
+  if (!E || Depth > 8)
+    return nullptr;
+  E = E->IgnoreParenImpCasts();
+  while (true) {
+    if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = M->getSubExpr()->IgnoreParenImpCasts();
+    else if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = B->getSubExpr()->IgnoreParenImpCasts();
+    else if (const auto *EW = dyn_cast<ExprWithCleanups>(E))
+      E = EW->getSubExpr()->IgnoreParenImpCasts();
+    else
+      break;
+  }
+  if (const auto *D = dyn_cast<DeclRefExpr>(E)) {
+    const auto *V = dyn_cast<VarDecl>(D->getDecl());
+    if (!V || isa<ParmVarDecl>(V) || !V->hasLocalStorage() ||
+        V->getType()->isReferenceType())
+      return nullptr;
+    return pmrResourceOf(V->getInit(), Depth + 1);
+  }
+  const auto *CE = dyn_cast<CXXConstructExpr>(E);
+  if (!CE)
+    return nullptr;
+  const CXXConstructorDecl *Ctor = CE->getConstructor();
+  if (Ctor->isCopyConstructor())
+    return PmrDefault;
+  if (Ctor->isMoveConstructor())
+    return pmrResourceOf(CE->getArg(0), Depth + 1);
+  // The resource is the last memory_resource* or allocator argument.
+  for (unsigned I = CE->getNumArgs(); I-- > 0;) {
+    const Expr *A = CE->getArg(I);
+    QualType T = A->getType().getNonReferenceType();
+    if ((T->isPointerType() &&
+         stdRecordName(T->getPointeeType()) == "memory_resource") ||
+        stdRecordName(T) == "polymorphic_allocator")
+      return pmrResourceOfArg(A);
+  }
+  // No resource argument: the default one.
+  return PmrDefault;
+}
+
+// A std container whose allocator is std::pmr's.
+static bool isPmrContainer(QualType T) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      T.getNonReferenceType()->getAsCXXRecordDecl());
+  return CTSD && lifetimes::isInStd(CTSD) &&
+         llvm::any_of(CTSD->getTemplateArgs().asArray(),
+                      [](const TemplateArgument &A) {
+                        return A.getKind() == TemplateArgument::Type &&
+                               stdRecordName(A.getAsType()) ==
+                                   "polymorphic_allocator";
+                      });
+}
+
+// Whether E, a value that builds or enters a std::pmr field not marked
+// [[clang::lifetime]] (or a by-value parameter of one), is on the default
+// resource. Such a field borrows nothing (isSafeCXXPmrDefaultField), so
+// whatever builds it must not be on an arena: a fresh container with no
+// resource or the default one, a copy (it takes the default resource), a
+// move of something on it, or a function's result when nothing it was lent
+// was an arena (the lifetime checker refuses to return a borrow of a local
+// or of a parameter not marked lifetimebound).
+static bool isPmrDefaultExpr(const Expr *E, unsigned Depth = 0) {
+  if (!E || Depth > 16)
+    return false;
+  E = E->IgnoreParenImpCasts();
+  if (const auto *D = dyn_cast<CXXDefaultInitExpr>(E))
+    return isPmrDefaultExpr(D->getExpr(), Depth + 1);
+  if (const auto *D = dyn_cast<CXXDefaultArgExpr>(E))
+    return isPmrDefaultExpr(D->getExpr(), Depth + 1);
+  if (const auto *M = dyn_cast<MaterializeTemporaryExpr>(E))
+    return isPmrDefaultExpr(M->getSubExpr(), Depth + 1);
+  if (const auto *B = dyn_cast<CXXBindTemporaryExpr>(E))
+    return isPmrDefaultExpr(B->getSubExpr(), Depth + 1);
+  if (const auto *W = dyn_cast<ExprWithCleanups>(E))
+    return isPmrDefaultExpr(W->getSubExpr(), Depth + 1);
+  if (const auto *C = dyn_cast<ExplicitCastExpr>(E))
+    return isPmrDefaultExpr(C->getSubExpr(), Depth + 1);
+  if (const auto *C = dyn_cast<ConditionalOperator>(E))
+    return isPmrDefaultExpr(C->getTrueExpr(), Depth + 1) &&
+           isPmrDefaultExpr(C->getFalseExpr(), Depth + 1);
+  // A value that holds no std::pmr container at all.
+  if (!lifetimes::containsSafeCXXBorrow(E->getType()) &&
+      !isPmrContainer(E->getType()))
+    return true;
+  if (const auto *D = dyn_cast<DeclRefExpr>(E)) {
+    const auto *V = dyn_cast<VarDecl>(D->getDecl());
+    if (!V || V->getType()->isReferenceType())
+      return false;
+    // A by-value parameter: its callers are held to this rule.
+    if (const auto *P = dyn_cast<ParmVarDecl>(V))
+      return !P->hasAttr<LifetimeBoundAttr>();
+    // A local pmr container stays on the resource it was built with.
+    return V->hasLocalStorage() && isPmrContainer(V->getType()) &&
+           isPmrDefaultExpr(V->getInit(), Depth + 1);
+  }
+  // A field of an object: on the default resource unless marked
+  // [[clang::lifetime]]; an element of a std::pmr container is on its
+  // container's resource.
+  if (const auto *M = dyn_cast<MemberExpr>(E))
+    if (const auto *F = dyn_cast<FieldDecl>(M->getMemberDecl()))
+      return lifetimes::isSafeCXXPmrDefaultField(F);
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(E)) {
+    const CXXConstructorDecl *Ctor = CE->getConstructor();
+    if (isPmrContainer(CE->getType())) {
+      if (Ctor->isCopyConstructor())
+        return true;
+      if (Ctor->isMoveConstructor())
+        return isPmrDefaultExpr(CE->getArg(0), Depth + 1);
+      // Elements are rebuilt on the container's resource; only the
+      // resource argument matters.
+      return pmrResourceOf(CE) == PmrDefault;
+    }
+    for (const Expr *A : CE->arguments())
+      if (!isPmrDefaultExpr(A, Depth + 1))
+        return false;
+    return true;
+  }
+  if (const auto *IL = dyn_cast<InitListExpr>(E)) {
+    for (const Expr *A : IL->inits())
+      if (!isPmrDefaultExpr(A, Depth + 1))
+        return false;
+    return true;
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(E)) {
+    const FunctionDecl *FD = Call->getDirectCallee();
+    if (!FD)
+      return false;
+    // std::move(x), std::forward<T>(x), and an element of a std::pmr
+    // container (v[i], v.front(), *it is not followed): x's resource.
+    if (FD->getIdentifier() && lifetimes::isInStd(FD) &&
+        (FD->getName() == "move" || FD->getName() == "forward") &&
+        Call->getNumArgs() == 1)
+      return isPmrDefaultExpr(Call->getArg(0), Depth + 1);
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && E->isGLValue() && isPmrContainer(MD->getThisType()->getPointeeType())) {
+      const Expr *Obj = isa<CXXMemberCallExpr>(Call)
+                            ? cast<CXXMemberCallExpr>(Call)->getImplicitObjectArgument()
+                            : Call->getArg(0);
+      return isPmrDefaultExpr(Obj, Depth + 1);
+    }
+    if (E->isGLValue())
+      return false;
+    // A result by value: on an arena only if an argument lent one. The
+    // checker refuses returning a borrow of anything else.
+    for (const Expr *A : Call->arguments()) {
+      QualType T = A->getType().getNonReferenceType();
+      if (T->isPointerType() &&
+          stdRecordName(T->getPointeeType()) == "memory_resource") {
+        if (pmrResourceOfArg(A) != PmrDefault)
+          return false;
+        continue;
+      }
+      if (!isPmrDefaultExpr(A, Depth + 1))
+        return false;
+    }
+    if (const auto *MC = dyn_cast<CXXMemberCallExpr>(Call))
+      return isPmrDefaultExpr(MC->getImplicitObjectArgument(), Depth + 1);
+    return true;
+  }
+  return false;
+}
+
 static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
+  if (D.IsName && D.Fix == PmrOfBorrowsFix)
+    return refuse(S, Loc, Rule::PmrContainerOfBorrows);
   // A reader lock does not stop a method from writing what other readers
   // read; safe::synchronized hands readers only a const reference.
   if (D.IsName && (D.Text == "shared_mutex" || D.Text == "shared_lock" ||
@@ -2599,6 +2851,12 @@ static DisallowedStd disallowedStdType(QualType T, unsigned Depth,
     return {N, true,
             "use it only as a std::pmr container's allocator, through the "
             "container"};
+  // A std::pmr container carries one borrow, of its resource; elements
+  // that borrow too are not followed (getSafeCXXContainedView gives none).
+  if (N != "polymorphic_allocator" &&
+      isPmrContainer(T) &&
+      lifetimes::getSafeCXXContainedView(T).isNull())
+    return {N, true, PmrOfBorrowsFix};
   // A call through a std::function ties its result to the function object
   // alone, not to the arguments it was given.
   if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
@@ -3150,7 +3408,8 @@ public:
       refuse(S, E->getOperatorLoc(), Rule::PointerArithmetic);
     // A raw pointer to an object has no length and no lifetime the library
     // can see; Safe C++ code borrows with references instead.
-    if (E->getOpcode() == UO_AddrOf && E->getType()->isPointerType())
+    if (E->getOpcode() == UO_AddrOf && E->getType()->isPointerType() &&
+        !PmrArenaAddrs.contains(E))
       refuse(S, E->getOperatorLoc(), Rule::TakingAddressObject);
     return true;
   }
@@ -3510,6 +3769,8 @@ public:
 
   // C library calls Safe C++ takes in one fixed form only.
   llvm::SmallPtrSet<const Expr *, 2> SigIgnCasts;
+  // &arena handed to a std::pmr container or arena (checkPmrResourceArg).
+  llvm::SmallPtrSet<const Expr *, 4> PmrArenaAddrs;
   static bool isMacroArg(const Expr *E, StringRef Macro, const Sema &S) {
     SourceLocation L = E->getBeginLoc();
     return L.isMacroID() &&
@@ -3633,6 +3894,8 @@ public:
     if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm();
         Sem && !Sem->isSyntacticForm())
       checkListConstructors(Sem);
+    if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm())
+      checkPmrFieldInits(Sem->getType(), Sem->inits());
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
       if (!StaticTableInit) {
@@ -3648,6 +3911,7 @@ public:
   }
   // V v(t): aggregate initialization with parentheses, same as with braces.
   bool VisitCXXParenListInitExpr(CXXParenListInitExpr *E) {
+    checkPmrFieldInits(E->getType(), E->getInitExprs());
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
       if (!StaticTableInit) {
@@ -4651,7 +4915,12 @@ public:
         Changes = P->isLValueReferenceType() &&
                   !P.getNonReferenceType().isConstQualified();
       }
-      if (Changes && !namesContainerVariable(Named))
+      // A std::pmr container rebuilds what enters it on its own resource and
+      // keeps that resource (FactsGenerator adds no borrow), so a change
+      // through a field, an element or a reference loses nothing.
+      if (Changes && !namesContainerVariable(Named) &&
+          !lifetimes::isSafeCXXPmrOnlyBorrow(
+              Args[I]->getType().getNonReferenceType()))
         refuse(S, Args[I]->getBeginLoc(), Rule::ChangingContainerViewsThroughVariable);
     }
   }
@@ -5385,6 +5654,84 @@ public:
     }
   }
 
+  // Two std::pmr containers that trade elements or storage must be on one
+  // resource: a swap, splice or merge of unequal allocators is undefined
+  // (Pmr.lean's swap rule). The checker must see both built on the same
+  // local arena, or both on the default resource (pmrResourceOf). A swap
+  // through iterators (iter_swap, swap_ranges) names no container, so it is
+  // refused on std::pmr elements.
+  // An aggregate built from a list: each std::pmr field not marked
+  // [[clang::lifetime]] must be built on the default resource.
+  void checkPmrFieldInits(QualType T, ArrayRef<Expr *> Inits) {
+    const auto *RD = T->getAsCXXRecordDecl();
+    if (!RD || RD->isUnion() || !RD->hasDefinition())
+      return;
+    unsigned I = RD->getNumBases();
+    for (const FieldDecl *F : RD->fields()) {
+      if (F->isUnnamedBitField())
+        continue;
+      if (I >= Inits.size())
+        break;
+      if (lifetimes::isSafeCXXPmrDefaultField(F) && !isPmrDefaultExpr(Inits[I]))
+        refuse(S, Inits[I]->getBeginLoc(), Rule::PmrFieldNotDefault);
+      ++I;
+    }
+  }
+
+  void checkPmrSameResource(const FunctionDecl *FD,
+                            ArrayRef<const Expr *> Args, SourceLocation Loc) {
+    if (!lifetimes::isInStd(FD))
+      return;
+    StringRef N = FD->getIdentifier() ? FD->getName() : StringRef();
+    // std::ranges::swap is a function object in namespace __swap.
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+        MD && MD->getOverloadedOperator() == OO_Call)
+      for (const DeclContext *DC = MD->getParent(); DC; DC = DC->getParent())
+        if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
+            NS && NS->getIdentifier() && NS->getName().contains("swap")) {
+          N = NS->getName().contains("iter_swap") ? "iter_swap" : "swap";
+          break;
+        }
+    auto ElemOf = [](QualType T) -> QualType {
+      T = T.getNonReferenceType();
+      if (T->isPointerType())
+        return T->getPointeeType();
+      if (const auto *RD = T->getAsCXXRecordDecl())
+        for (const CXXMethodDecl *M : RD->methods())
+          if (M->getOverloadedOperator() == OO_Star && M->getNumParams() == 0)
+            return M->getReturnType().getNonReferenceType();
+      return {};
+    };
+    if (N == "iter_swap" || N == "swap_ranges") {
+      for (const Expr *A : Args)
+        if (QualType E = ElemOf(A->getType()); !E.isNull() && isPmrContainer(E)) {
+          refuse(S, Loc, Rule::PmrResourcesMayDiffer);
+          return;
+        }
+      return;
+    }
+    if (N != "swap" && N != "splice" && N != "merge")
+      return;
+    llvm::SmallVector<const Expr *, 2> Cs;
+    // A member call's object: Args may leave it out.
+    if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall);
+        MC && MC->getMethodDecl() == FD && MC->getImplicitObjectArgument() &&
+        !llvm::is_contained(Args, MC->getImplicitObjectArgument()) &&
+        isPmrContainer(MC->getImplicitObjectArgument()->getType()))
+      Cs.push_back(MC->getImplicitObjectArgument());
+    for (const Expr *A : Args)
+      if (isPmrContainer(A->getType()))
+        Cs.push_back(A);
+    if (Cs.size() < 2)
+      return;
+    const void *R = pmrResourceOf(Cs[0]);
+    for (const Expr *C : Cs)
+      if (!R || pmrResourceOf(C) != R) {
+        refuse(S, Loc, Rule::PmrResourcesMayDiffer);
+        return;
+      }
+  }
+
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
     checkViewContainerTargets(FD, Args, Shift);
@@ -5431,15 +5778,28 @@ public:
                 "use std::countl_zero, std::popcount or a container instead"});
       return;
     }
-    if (!isTrusted(S, FD->getLocation()))
-      return;
     // The allocator's own constructor is checked where the container takes
-    // the allocator, once.
+    // the allocator, once. Every call: a user function's memory_resource*
+    // parameter is lent only what a library one is.
     if (!(isa<CXXConstructorDecl>(FD) &&
           stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
               "polymorphic_allocator"))
       for (const Expr *A : Args)
-        checkPmrResourceArg(S, A);
+        checkPmrResourceArg(S, A, PmrArenaAddrs);
+    checkPmrSameResource(FD, Args, Loc);
+    // A by-value std::pmr parameter may be kept in a field, which is on the
+    // default resource; one marked lifetimebound is followed instead.
+    if (!isTrusted(S, FD->getLocation()))
+      for (unsigned I = Shift; I < Args.size() && I - Shift < FD->getNumParams();
+           ++I) {
+        const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+        if (!P->getType()->isReferenceType() && !P->hasAttr<LifetimeBoundAttr>() &&
+            lifetimes::isSafeCXXPmrOnlyBorrow(P->getType()) &&
+            !isPmrDefaultExpr(Args[I]))
+          refuse(S, Args[I]->getBeginLoc(), Rule::PmrFieldNotDefault);
+      }
+    if (!isTrusted(S, FD->getLocation()))
+      return;
     // A parallel algorithm (std::for_each(std::execution::par, ...)) runs its
     // callable on several threads at once, so a lambda that writes what it
     // captured races. The thread rules never see these threads.
@@ -9078,6 +9438,13 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
         "a delegating constructor in a class with lifetime parameters",
         "set the fields in its own initializer list, so its "
         "[[clang::lifetimes]] contract is checked against them");
+  // A std::pmr field not marked [[clang::lifetime]] is on the default
+  // resource: whatever builds it must be (isPmrDefaultExpr).
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D))
+    for (const CXXCtorInitializer *I : Ctor->inits())
+      if (I->isWritten() && lifetimes::isSafeCXXPmrDefaultField(I->getMember()) &&
+          !isPmrDefaultExpr(I->getInit()))
+        refuse(S, I->getInit()->getBeginLoc(), Rule::PmrFieldNotDefault);
   // Every scalar field is set by every constructor (a default member
   // initializer, or a member initializer): a heap object is not zeroed.
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
@@ -9386,6 +9753,14 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   for (const CXXBaseSpecifier &B : RD->bases())
     if (DisallowedStd Bad = disallowedStdType(B.getType()))
       banStdType(S, B.getBeginLoc(), Bad);
+  // A resource of one's own would be one whose do_allocate the checker
+  // never sees; the library's arenas are used as they are.
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (StringRef BN = stdRecordName(B.getType());
+        BN == "memory_resource" || isPmrArenaName(BN))
+      ban(S, B.getBeginLoc(), ("std::" + BN).str(),
+          "a class may not derive from a std::pmr memory resource; use "
+          "std::pmr::monotonic_buffer_resource or a pool resource as it is");
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
     if (hasAliasUnsafeCallableArg(T))
@@ -9398,6 +9773,10 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
              {nameOf(F), fieldWithDefault(S, F)});
     if (F->isMutable())
       refuse(S, F->getLocation(), Rule::MutableField);
+    if (lifetimes::isSafeCXXPmrDefaultField(F) && F->hasInClassInitializer() &&
+        !isPmrDefaultExpr(F->getInClassInitializer()))
+      refuse(S, F->getInClassInitializer()->getBeginLoc(),
+             Rule::PmrFieldNotDefault);
     if (DisallowedStd Bad = disallowedStdType(T))
       banStdType(S, F->getLocation(), Bad);
     // A view class holds a view by value: a reference to a view can be a
@@ -9420,7 +9799,8 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       refuse(S, F->getLocation(), Rule::FieldHoldingReferencePointerViewIterator);
     llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
     if ((containsBorrow(T) || holdsLifetimeParamsClass(T, Seen)) &&
-        !lifetimes::isSafeCXXViewClass(RD) && !isOwnerStorageField(F))
+        !lifetimes::isSafeCXXViewClass(RD) && !isOwnerStorageField(F) &&
+        !lifetimes::isSafeCXXPmrDefaultField(F))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.
       refuse(S, F->getLocation(), Rule::FieldBorrow,

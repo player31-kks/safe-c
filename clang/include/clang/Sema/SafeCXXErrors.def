@@ -1055,12 +1055,37 @@ SCX(210, MonitorParamSharedAcrossThreads,
     "another thread; the method would share it across threads",
     "pass an owned value (by value)\n"
     "or an atomic, a monitor or a std::shared_ptr<const T>")
-// doc: Every std::pmr container in checked code uses the default resource, which lives as long as the program, so it owns its memory like the std:: container of the same name. An arena (monotonic_buffer_resource, a pool resource) would be a resource the container borrows; those are refused for now.
+// doc: A std::pmr container borrows its memory resource, and the lifetime checker keeps it from outliving it. It can follow a resource only from a source it sees: the default resource (which lives as long as the program), the address of a local arena, or a memory_resource* parameter marked [[clang::lifetimebound]], whose callers are held to the same rule.
 SCX(211, PmrResourceNotDefault,
-    "a std::pmr container may only use the default memory resource; this "
-    "resource may be an arena the container would outlive",
-    "leave the resource out (std::pmr::vector<int> v;)\n"
-    "or pass std::pmr::get_default_resource() or "
-    "std::pmr::new_delete_resource() directly")
+    "a std::pmr container or arena may only use the default memory "
+    "resource, a local arena (&a) or a [[clang::lifetimebound]] "
+    "memory_resource* parameter; the checker cannot see where this resource "
+    "comes from, so the container could outlive it",
+    "pass &arena for a local std::pmr::monotonic_buffer_resource arena\n"
+    "or mark the memory_resource* parameter [[clang::lifetimebound]]\n"
+    "or leave the resource out (the default resource)")
+// doc: Swapping, splicing or merging two std::pmr containers on different resources is undefined behavior. The checker accepts it only when it sees both built on the same local arena, or both on the default resource; through iterators (iter_swap, swap_ranges) it cannot tell, so that is refused.
+SCX(212, PmrResourcesMayDiffer,
+    "these std::pmr containers may be on different memory resources; "
+    "swapping, splicing or merging them would then be undefined behavior",
+    "build both on the same local arena, or both on the default resource\n"
+    "or move the elements instead (a = std::move(b) is fine on any "
+    "resources)")
+// doc: A std::pmr container is followed as a borrow of its resource; elements that hold borrows of their own (a string_view, a span) would need a second borrow it cannot carry.
+SCX(213, PmrContainerOfBorrows,
+    "a std::pmr container whose elements hold borrows (views, references) "
+    "is not followed; the container already carries its resource's borrow",
+    "use the std:: container of the same name for views\n"
+    "or keep indices into the viewed data")
+
+// doc: A std::pmr field not marked [[clang::lifetime]] borrows nothing, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+SCX(214, PmrFieldNotDefault,
+    "this std::pmr container may be on an arena; a std::pmr field not "
+    "marked [[clang::lifetime]], or a by-value std::pmr parameter, must be "
+    "on the default resource",
+    "copy it (the copy takes the default resource)\n"
+    "or mark the field [[clang::lifetime(src)]] and the class "
+    "[[clang::lifetime_params(src)]]\n"
+    "or mark the parameter [[clang::lifetimebound]]")
 
 #undef SCX
