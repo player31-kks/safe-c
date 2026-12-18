@@ -15,6 +15,9 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECXX_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECXX_H
 
+#include "llvm/ADT/ArrayRef.h"
+#include <string>
+
 namespace clang {
 class AnalysisDeclContext;
 class CXXConstructorDecl;
@@ -26,6 +29,17 @@ class FunctionDecl;
 class Sema;
 class SourceLocation;
 class VarDecl;
+
+/// A Safe C++ refusal rule: one error code each (SafeCXXErrors.def).
+enum class SafeCXXRule : unsigned {
+#define SCX(Num, Name, Error, Notes) Name,
+#include "clang/Sema/SafeCXXErrors.def"
+};
+/// Refuses under rule R at Loc: its error, then one note per fix, each at its
+/// entry in NoteLocs (the declaration to change) or at Loc. Args fill %0 to %9.
+void SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
+                   llvm::ArrayRef<std::string> Args = {},
+                   llvm::ArrayRef<SourceLocation> NoteLocs = {});
 
 /// A Safe C++ error. These leave the AST valid, so the analyses keep running
 /// after one and the first build shows every error.

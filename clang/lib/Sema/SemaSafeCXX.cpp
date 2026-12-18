@@ -81,10 +81,8 @@ static const unsigned SafeCXXFindings[] = {
 };
 
 bool clang::isSafeCXXDiag(unsigned ID) {
-  return ID == diag::err_safe_cxx_banned ||
+  return ID == diag::err_safe_cxx_banned || ID == diag::err_safe_cxx_rule ||
          ID == diag::err_safe_cxx_unchecked_kind ||
-         ID == diag::err_safe_cxx_unchecked_pointer_arg ||
-         ID == diag::err_safe_cxx_posix_pointer_arg ||
          ID == diag::err_safe_cxx_use_after_move ||
          llvm::is_contained(SafeCXXFindings, ID);
 }
@@ -129,6 +127,93 @@ static bool isTrusted(Sema &S, SourceLocation Loc) {
 
 static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
   S.Diag(Loc, diag::err_safe_cxx_banned) << What << Fix;
+}
+
+namespace {
+struct RuleText {
+  unsigned Num;
+  const char *Error;
+  const char *Notes;
+};
+const RuleText RuleTexts[] = {
+#define SCX(Num, Name, Error, Notes) {Num, Error, Notes},
+#include "clang/Sema/SafeCXXErrors.def"
+};
+} // namespace
+using Rule = SafeCXXRule;
+
+// %0 to %9 in a rule's text are the call site's arguments.
+static std::string fillRule(StringRef T, ArrayRef<std::string> Args) {
+  std::string Out;
+  for (size_t I = 0; I < T.size(); ++I) {
+    if (T[I] == '%' && I + 1 < T.size() && isDigit(T[I + 1])) {
+      unsigned N = T[++I] - '0';
+      assert(N < Args.size() && "rule text names a missing argument");
+      if (N < Args.size())
+        Out += Args[N];
+      continue;
+    }
+    Out += T[I];
+  }
+  return Out;
+}
+
+void clang::SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
+                          ArrayRef<std::string> Args,
+                          ArrayRef<SourceLocation> NoteLocs) {
+  const RuleText &T = RuleTexts[unsigned(R)];
+  std::string Code = std::to_string(T.Num);
+  Code.insert(0, Code.size() < 4 ? 4 - Code.size() : 0, '0');
+  S.Diag(Loc, diag::err_safe_cxx_rule) << fillRule(T.Error, Args)
+                                       << "SCX" + Code;
+  SmallVector<StringRef, 4> Notes;
+  StringRef(T.Notes).split(Notes, '\n', -1, /*KeepEmpty=*/false);
+  bool First = true;
+  for (unsigned I = 0; I < Notes.size(); ++I) {
+    StringRef N = Notes[I];
+    // "?2 text" is shown only when argument 2 is given, "!2 text" only when
+    // it is empty: a fix built from the code, or its generic form.
+    if (N.size() > 3 && (N[0] == '?' || N[0] == '!') && isDigit(N[1]) &&
+        N[2] == ' ') {
+      unsigned A = N[1] - '0';
+      bool Given = A < Args.size() && !Args[A].empty();
+      if (Given != (N[0] == '?'))
+        continue;
+      N = N.drop_front(3);
+    }
+    // The first fix shown does not start with "or".
+    if (First)
+      N.consume_front("or ");
+    First = false;
+    SourceLocation L = I < NoteLocs.size() && NoteLocs[I].isValid()
+                           ? NoteLocs[I]
+                           : Loc;
+    S.Diag(L, diag::note_safe_cxx_fix) << fillRule(N, Args);
+  }
+}
+
+static void refuse(Sema &S, SourceLocation Loc, Rule R,
+                   ArrayRef<std::string> Args = {},
+                   ArrayRef<SourceLocation> NoteLocs = {}) {
+  SafeCXXRefuse(S, Loc, R, Args, NoteLocs);
+}
+
+// The source text of E, quoted, when it is short and not from a macro;
+// otherwise Else.
+static std::string quoted(Sema &S, const Expr *E, StringRef Else) {
+  if (!E || E->getBeginLoc().isMacroID() || E->getEndLoc().isMacroID())
+    return Else.str();
+  StringRef T = Lexer::getSourceText(
+      CharSourceRange::getTokenRange(E->getSourceRange()),
+      S.getSourceManager(), S.getLangOpts());
+  if (T.empty() || T.size() > 40 || T.contains('\n'))
+    return Else.str();
+  return ("'" + T + "'").str();
+}
+
+// The name a diagnostic shows for D.
+static std::string nameOf(const NamedDecl *D) {
+  return D ? D->getNameAsString() : std::string();
 }
 
 using lifetimes::isInStd;
@@ -679,17 +764,13 @@ static void banPosingAsLibrary(Sema &S, const Decl *D) {
       // ranges::enable_borrowed_range<My>. The checker would take each as
       // the library's; the class specializations are judged below.
       if (!isa<ClassTemplateSpecializationDecl>(D))
-        ban(S, D->getLocation(), "a declaration in namespace std",
-            "the checker would trust it as the library's own; declare it in "
-            "a namespace of our own");
+        refuse(S, D->getLocation(), Rule::DeclarationNamespaceStd);
       break;
     }
     if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
         NS && NS->getIdentifier() && isReservedName(NS->getName()) &&
         !isInStd(NS)) {
-      ban(S, D->getLocation(), "a declaration in a reserved-name namespace",
-          "names starting with __ or _ and a capital are the library's; "
-          "use a namespace of our own");
+      refuse(S, D->getLocation(), Rule::DeclarationReservedNameNamespace);
       return;
     }
   }
@@ -701,17 +782,11 @@ static void banPosingAsLibrary(Sema &S, const Decl *D) {
        CTSD->getSpecializationKind() != TSK_ExplicitSpecialization))
     return;
   if (!isCustomizableStdTemplate(CTSD->getSpecializedTemplate()))
-    ban(S, D->getLocation(), "a specialization of a library class template",
-        "it would be trusted as the library's own; write a class of our "
-        "own (only hash, formatter, tuple_size and other customization "
-        "templates may be specialized)");
+    refuse(S, D->getLocation(), Rule::SpecializationLibraryClassTemplate);
 }
 
 static void banSplitRange(Sema &S, SourceLocation Loc) {
-  ban(S, Loc,
-      "a range whose begin() and end() may come from different containers",
-      "forward begin() and end() (and size() or data(), if any) to one "
-      "member, or use that member as the range");
+  refuse(S, Loc, Rule::RangeMembersSplit);
 }
 
 // std::string_view(arr, len) where arr is an array of known bound and len a
@@ -822,11 +897,7 @@ static bool hasRawPointerStorage(const CXXRecordDecl *RD) {
 using lifetimes::holdsSeveralWritableOwningViews;
 
 static void banOverlappingWritableViews(Sema &S, SourceLocation L) {
-  ban(S, L,
-      "a container of several views that can write elements owning memory",
-      "two of its views may overlap, and a write through one can free what "
-      "the other reads; keep each view in a variable of its own, or store "
-      "indices");
+  refuse(S, L, Rule::ContainerSeveralViewsCanWriteElements);
 }
 
 // A std container of views (std::optional<Token>) is tracked as one value
@@ -1530,6 +1601,47 @@ static bool isWritableParamType(QualType T, QualType Elem = QualType()) {
     return false;
   return lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T);
 }
+// FD's declaration with every writable parameter made read-only, as a fix
+// note prints it: bool cmp(std::span<const int> a, std::span<const int> b).
+// Empty when a parameter has no read-only spelling we can build (an iterator,
+// a view class of our own).
+static std::string readOnlySignature(Sema &S, const FunctionDecl *FD) {
+  PrintingPolicy P = S.getPrintingPolicy();
+  auto Print = [&](QualType T) { return T.getAsString(P); };
+  std::string Out =
+      Print(FD->getReturnType()) + " " + FD->getNameAsString() + "(";
+  for (const ParmVarDecl *Param : FD->parameters()) {
+    QualType T = Param->getType();
+    std::string Spelled;
+    if (!isWritableParamType(T)) {
+      Spelled = Print(T);
+    } else if (T->isReferenceType()) {
+      Spelled = Print(T.getNonReferenceType().withConst()) + " &";
+      if (T.getNonReferenceType()->isPointerType() ||
+          lifetimes::isPointerLikeType(T.getNonReferenceType()))
+        return ""; // a writable view held by reference: no one-word fix
+    } else if (T->isPointerType()) {
+      Spelled = Print(S.Context.getPointerType(
+          T->getPointeeType().withConst()));
+    } else if (const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                   T->getAsCXXRecordDecl());
+               CT && stdRecordName(CT) == "span" &&
+               CT->getTemplateArgs().size() >= 1 &&
+               CT->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+      Spelled = "std::span<" +
+                Print(CT->getTemplateArgs()[0].getAsType().withConst()) + ">";
+    } else {
+      return "";
+    }
+    if (Param != FD->parameters().front())
+      Out += ", ";
+    Out += Spelled;
+    if (!Param->getName().empty())
+      Out += (Spelled.back() == '&' ? "" : " ") + Param->getNameAsString();
+  }
+  return Out + ")";
+}
+
 // The function an argument names: f or &f.
 static const FunctionDecl *calledFunction(const Expr *E) {
   E = E->IgnoreParenImpCasts();
@@ -1538,6 +1650,65 @@ static const FunctionDecl *calledFunction(const Expr *E) {
     E = UO->getSubExpr()->IgnoreParenImpCasts();
   const auto *DRE = dyn_cast<DeclRefExpr>(E);
   return DRE ? dyn_cast<FunctionDecl>(DRE->getDecl()) : nullptr;
+}
+
+// A raw pointer field kept as a borrow is a reference field of a class with a
+// lifetime parameter: its type, when that fits (every other field is a borrow
+// or a plain value, or the class would be a view class holding an owner).
+static std::string borrowAsReference(Sema &S, const CXXRecordDecl *RD,
+                                     const FieldDecl *F) {
+  QualType T = F->getType();
+  if (!T->isPointerType() || T->isFunctionPointerType() ||
+      T->getPointeeType()->isVoidType())
+    return "";
+  for (const FieldDecl *G : RD->fields())
+    if (G != F && !G->getType()->isScalarType() &&
+        !G->getType()->isReferenceType() &&
+        !lifetimes::isPointerLikeType(G->getType()))
+      return "";
+  return T->getPointeeType().getAsString(S.getPrintingPolicy()) + " &";
+}
+
+// A field's declaration with a default value, as a fix note prints it.
+static std::string fieldWithDefault(Sema &S, const FieldDecl *F) {
+  if (F->getType()->isArrayType())
+    return "add {} after '" + F->getNameAsString() + "' in its declaration";
+  return F->getType().getAsString(S.getPrintingPolicy()) + " " +
+         F->getNameAsString() + "{};";
+}
+
+// Callee, handed to library function Lib, takes two or more writable
+// references or views: the library may pass one element as both. The fix
+// note goes at Callee's declaration, with its read-only signature when we
+// can spell it.
+static void refuseWritableCallback(Sema &S, const Expr *Arg,
+                                   const FunctionDecl *Lib,
+                                   const FunctionDecl *Callee) {
+  std::string LibName = calledName(Lib).str();
+  if (isInStd(Lib))
+    LibName = "std::" + LibName;
+  bool Lambda = Callee && isa<CXXMethodDecl>(Callee) &&
+                cast<CXXMethodDecl>(Callee)->getParent()->isLambda();
+  std::string Bare = !Callee || Lambda ? "the lambda" : nameOf(Callee);
+  if (Callee && !Lambda && isa<CXXMethodDecl>(Callee))
+    Bare = nameOf(cast<CXXMethodDecl>(Callee)->getParent());
+  std::string Quoted = !Callee || Lambda ? quoted(S, Arg, "the callable")
+                                         : "'" + Bare + "'";
+  if (!Callee)
+    Bare = "the callable";
+  bool Refs = Callee && llvm::any_of(Callee->parameters(),
+                                     [](const ParmVarDecl *P) {
+                                       return P->getType()->isReferenceType() &&
+                                              isWritableParamType(P->getType());
+                                     });
+  std::string Sig =
+      Callee && !Lambda && !isa<CXXMethodDecl>(Callee)
+          ? readOnlySignature(S, Callee)
+          : "";
+  SourceLocation At = Callee ? Callee->getLocation() : SourceLocation();
+  refuse(S, Arg->getBeginLoc(), Rule::WritableCallback,
+         {LibName, Quoted, Refs ? "references" : "views", Sig, Bare},
+         {At, At});
 }
 static bool isWritableRefParam(const ParmVarDecl *P) {
   return isWritableParamType(P->getType());
@@ -2341,6 +2512,9 @@ static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
         "safe::guarded<T>)");
     return;
   }
+  if (D.IsName && D.Fix == DisallowedStd().Fix)
+    return refuse(S, Loc, Rule::NotOnLibraryList,
+                  {("'std::" + D.Text + "'").str(), ""});
   ban(S, Loc, D.IsName ? ("std::" + D.Text).str() : D.Text.str(), D.Fix);
 }
 
@@ -2799,23 +2973,16 @@ public:
         VD && ArgvSpanVars.contains(VD))
       checkArgvSpanUse(E);
     if (isMainArgv(E) && !ArgvBases.count(E))
-      ban(S, E->getBeginLoc(), "using main's argv other than as argv[i]",
-          "read each argument as argv[i], with i below argc (checked when "
-          "it runs), into a std::string or std::string_view");
+      refuse(S, E->getBeginLoc(), Rule::UsingMainSArgvArgvI);
     if (const auto *VD = dyn_cast<VarDecl>(E->getDecl());
         VD && VD->hasGlobalStorage() && isInStd(VD) && VD->getIdentifier()) {
       StringRef N = VD->getName();
       if (N == "cin" || N == "wcin") {
         if (!StdinReads.count(E) || StdinOther.count(E))
-          ban(S, E->getBeginLoc(),
-              "std::cin other than std::getline or >> into a number",
-              "every thread shares its settings (width, flags, locale) "
-              "unlocked; read a line with std::getline(std::cin, line)");
+          refuse(S, E->getBeginLoc(), Rule::StdCinStdGetlineIntoNumber);
       } else if (N == "cout" || N == "cerr" || N == "clog" || N == "wcout" ||
                  N == "wcerr" || N == "wclog")
-        ban(S, E->getBeginLoc(), "a global standard stream",
-            "every thread shares its formatting state unlocked; use "
-            "std::println, std::printf or std::puts");
+        refuse(S, E->getBeginLoc(), Rule::GlobalStandardStream);
     }
     // A variable with static storage in a library outside std is shared by
     // every thread with no lock, and a reference into it is tracked by
@@ -2834,9 +3001,7 @@ public:
         isStdStream(S, E))
       return;
     if (!isImmutableStatic(VD, /*AllowReference=*/false)) {
-      ban(S, Loc, "a library variable that is not a constant",
-          "every thread shares it unlocked, and nothing tracks a reference "
-          "into it; keep the state in a local and pass it by reference");
+      refuse(S, Loc, Rule::LibraryVariableNotConstant);
       return;
     }
     // A constant may still lead to mutable state checked code cannot track.
@@ -2852,36 +3017,29 @@ public:
   }
 
   bool VisitCXXNewExpr(CXXNewExpr *E) {
-    ban(S, E->getBeginLoc(), "'new'",
-        "use std::make_unique, std::make_shared or a container");
+    refuse(S, E->getBeginLoc(), Rule::New);
     return true;
   }
   bool VisitCXXDeleteExpr(CXXDeleteExpr *E) {
-    ban(S, E->getBeginLoc(), "'delete'",
-        "let a std::unique_ptr or a container free the object");
+    refuse(S, E->getBeginLoc(), Rule::Delete);
     return true;
   }
   bool VisitCXXReinterpretCastExpr(CXXReinterpretCastExpr *E) {
-    ban(S, E->getBeginLoc(), "reinterpret_cast",
-        "use std::bit_cast between integers (not bool), std::byte, float, "
-        "double and arrays of those");
+    refuse(S, E->getBeginLoc(), Rule::ReinterpretCast);
     return true;
   }
   bool VisitCXXConstCastExpr(CXXConstCastExpr *E) {
-    ban(S, E->getBeginLoc(), "const_cast",
-        "take a non-const reference in the first place");
+    refuse(S, E->getBeginLoc(), Rule::ConstCast);
     return true;
   }
   bool VisitCXXStaticCastExpr(CXXStaticCastExpr *E) {
     switch (E->getCastKind()) {
     case CK_BaseToDerived:
     case CK_BaseToDerivedMemberPointer:
-      ban(S, E->getBeginLoc(), "a static_cast down a class hierarchy",
-          "use dynamic_cast");
+      refuse(S, E->getBeginLoc(), Rule::StaticCastDownClassHierarchy);
       break;
     case CK_BitCast:
-      ban(S, E->getBeginLoc(), "a static_cast from 'void *'",
-          "keep the pointer's real type");
+      refuse(S, E->getBeginLoc(), Rule::StaticCastVoid);
       break;
     default:
       break;
@@ -2895,8 +3053,7 @@ public:
     if ((T->isPointerType() || T->isReferenceType() ||
          T->isMemberPointerType()) &&
         E->getCastKind() != CK_NullToPointer)
-      ban(S, E->getBeginLoc(), "a C-style cast to a pointer or reference type",
-          "use a named cast (static_cast, dynamic_cast)");
+      refuse(S, E->getBeginLoc(), Rule::CStyleCastPointerReferenceType);
     return true;
   }
   bool VisitCStyleCastExpr(CStyleCastExpr *E) { return checkCStyleCast(E); }
@@ -2917,8 +3074,7 @@ public:
       if ((E->getLHS()->getType()->isPointerType() ||
            E->getRHS()->getType()->isPointerType()) &&
           !ArgvRanges.contains(E))
-        ban(S, E->getOperatorLoc(), "pointer arithmetic",
-            "use std::span, a container or an index");
+        refuse(S, E->getOperatorLoc(), Rule::PointerArithmetic);
       break;
     default:
       break;
@@ -2928,13 +3084,11 @@ public:
   bool VisitUnaryOperator(UnaryOperator *E) {
     if (E->isIncrementDecrementOp() &&
         E->getSubExpr()->getType()->isPointerType())
-      ban(S, E->getOperatorLoc(), "pointer arithmetic",
-          "use std::span, a container or an index");
+      refuse(S, E->getOperatorLoc(), Rule::PointerArithmetic);
     // A raw pointer to an object has no length and no lifetime the library
     // can see; Safe C++ code borrows with references instead.
     if (E->getOpcode() == UO_AddrOf && E->getType()->isPointerType())
-      ban(S, E->getOperatorLoc(), "taking the address of an object",
-          "use a reference");
+      refuse(S, E->getOperatorLoc(), Rule::TakingAddressObject);
     return true;
   }
   // argv[i] in main: checked against argc when it runs. argv itself is used
@@ -2946,8 +3100,7 @@ public:
     if (isMainArgv(E->getBase())) {
       ArgvBases.insert(E->getBase()->IgnoreParenImpCasts());
       if (!ReadSubscripts.contains(E))
-        ban(S, E->getBeginLoc(), "changing or binding a reference to argv[i]",
-            "read it into a std::string or std::string_view");
+        refuse(S, E->getBeginLoc(), Rule::ChangingBindingReferenceArgvI);
       return true;
     }
     if (const ConstantArrayType *AT = constTable(E, S.Context)) {
@@ -2957,9 +3110,8 @@ public:
                 .c_str());
       return true;
     }
-    ban(S, E->getBeginLoc(), "indexing a C array or raw pointer",
-        "use std::array, std::vector or std::span, whose operator[] is "
-        "checked");
+    refuse(S, E->getBeginLoc(), Rule::IndexRawArray,
+           {quoted(S, E, "this subscript")});
     return true;
   }
   // ---- main's arguments, the environment, files and sockets ----
@@ -3113,10 +3265,7 @@ public:
     if (argvSpanCtor(CE) != CE && !isArgvVectorCtor(CE))
       return false;
     if (!mainArgsOnlyRead())
-      ban(S, CE->getBeginLoc(),
-          "a range over main's argv in a main that changes argc or argv, or "
-          "takes a reference to either",
-          "only read argc and argv; count with a copy of argc");
+      refuse(S, CE->getBeginLoc(), Rule::RangeOverMainSArgvMain);
     ArgvRanges.insert(CE);
     for (const Expr *A : CE->arguments()) {
       const Expr *E = A->IgnoreParenImpCasts();
@@ -3155,10 +3304,7 @@ public:
           llvm::is_contained({StringRef("size"), StringRef("empty")},
                              MC->getMethodDecl()->getName()))
         return;
-    ban(S, E->getBeginLoc(),
-        "using a span of main's argv other than reading a[i], size(), empty() "
-        "or a range-for loop",
-        "copy the arguments into a std::vector<std::string> to pass them on");
+    refuse(S, E->getBeginLoc(), Rule::UsingSpanMainSArgvReading);
   }
   // for (std::string_view s : std::span(argv, argc)): each *it is argv[i],
   // and a pointer loop variable holds it for the whole body.
@@ -3175,9 +3321,7 @@ public:
     const VarDecl *LV = St->getLoopVariable();
     QualType T = LV->getType();
     if (T->isReferenceType() && !T.getNonReferenceType().isConstQualified()) {
-      ban(S, LV->getLocation(),
-          "a non-const reference to an element of main's argv",
-          "take each argument by value or const reference");
+      refuse(S, LV->getLocation(), Rule::NonConstReferenceElementMainS);
       return;
     }
     if (const auto *BS = dyn_cast_or_null<DeclStmt>(St->getBeginStmt()))
@@ -3330,10 +3474,7 @@ public:
                   (*Cmd == 4 && Args.size() == 3 &&
                    Args[2]->IgnoreParenImpCasts()->getType()->isIntegerType()));
       if (!Ok)
-        ban(S, Loc,
-            "fcntl other than fcntl(fd, F_GETFL) and fcntl(fd, F_SETFL, flags)",
-            "set O_NONBLOCK with fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | "
-            "O_NONBLOCK)");
+        refuse(S, Loc, Rule::FcntlFcntlFdFGETFLFcntlFd);
     }
     // signal(SIGPIPE, SIG_IGN) installs no handler; a handler would run in
     // the middle of any code of this thread. SIGPIPE is 13 on Linux, Darwin
@@ -3349,9 +3490,7 @@ public:
         Up = parents().getParentIgnoreParenImpCasts(const_cast<Stmt *>(Up));
       if (!Sig || *Sig != 13 || !isMacroArg(Args[1], "SIG_IGN", S) ||
           !isa_and_nonnull<CompoundStmt>(Up)) {
-        ban(S, Loc, "signal other than the statement signal(SIGPIPE, SIG_IGN)",
-            "a handler interrupts any code at any point; ignore SIGPIPE and "
-            "check send's result for EPIPE");
+        refuse(S, Loc, Rule::SignalStatementSignalSIGPIPESIGIGN);
       } else {
         // The casts inside SIG_IGN's expansion: (void (*)(int))1.
         for (const Expr *E = Args[1]; E;) {
@@ -3370,12 +3509,9 @@ public:
     // others naming whatever open() or accept() reuses the number for next.
     // safe::unique_fd owns it and closes it once.
     if (N == "close")
-      ban(S, Loc, "close() on a raw descriptor",
-          "hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once "
-          "when destroyed; call reset() to close it early");
+      refuse(S, Loc, Rule::CloseRawDescriptor);
     if (N == "fflush" && !(Args.size() == 1 && isStdStream(S, Args[0])))
-      ban(S, Loc, "fflush other than fflush(stdout) and fflush(stderr)",
-          "flush a stream through its own object");
+      refuse(S, Loc, Rule::FflushFflushStdoutFflushStderr);
     // errno is (*__error()) on Darwin and (*__errno_location()) on glibc: the
     // pointer is only ever dereferenced, never kept.
     if (N == "__error" || N == "__errno_location") {
@@ -3397,8 +3533,7 @@ public:
     if (const VarDecl *VD = C->getExceptionDecl();
         VD && VD->getType()->isReferenceType() &&
         !VD->getType().getNonReferenceType().isConstQualified())
-      ban(S, VD->getLocation(), "catching by non-const reference",
-          "catch by const reference, or by value to change a copy");
+      refuse(S, VD->getLocation(), Rule::CatchingNonConstReference);
     return true;
   }
 
@@ -3438,9 +3573,7 @@ public:
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
       if (!StaticTableInit) {
-        ban(S, E->getBeginLoc(),
-            "building a view class without its constructor",
-            "give the class a constructor taking what it borrows");
+        refuse(S, E->getBeginLoc(), Rule::BuildingViewClassWithoutConstructor);
         noteInferredViewClass(S, RD);
       }
     }
@@ -3455,9 +3588,7 @@ public:
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
       if (!StaticTableInit) {
-        ban(S, E->getBeginLoc(),
-            "building a view class without its constructor",
-            "give the class a constructor taking what it borrows");
+        refuse(S, E->getBeginLoc(), Rule::BuildingViewClassWithoutConstructor);
         noteInferredViewClass(S, RD);
       }
     } else if (!StaticTableInit)
@@ -3484,19 +3615,16 @@ public:
         CTSD && CTSD->getTemplateArgs().size() == 1 &&
         CTSD->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
         containsBorrow(CTSD->getTemplateArgs()[0].getAsType()))
-      ban(S, E->getBeginLoc(),
-          "an initializer list of references, views or iterators",
-          "pass them one by one, or put owned values in the list");
+      refuse(S, E->getBeginLoc(), Rule::InitializerListReferencesViewsIterators);
     return true;
   }
 
   bool VisitVAArgExpr(VAArgExpr *E) {
-    ban(S, E->getBeginLoc(), "va_arg", "use a variadic template");
+    refuse(S, E->getBeginLoc(), Rule::VaArg);
     return true;
   }
   bool VisitAsmStmt(AsmStmt *A) {
-    ban(S, A->getBeginLoc(), "inline assembly",
-        "move it into an unchecked function");
+    refuse(S, A->getBeginLoc(), Rule::InlineAssembly);
     return true;
   }
   // A coroutine body is checked as an ordinary function: its locals live in
@@ -3523,9 +3651,7 @@ public:
       const CXXRecordDecl *RD = P->getType()->getAsCXXRecordDecl();
       if (!P->getType()->isDependentType() &&
           (!RD || !isTrusted(S, RD->getLocation())))
-        ban(S, C->getBeginLoc(), "a coroutine whose promise type is not "
-                                 "from a trusted header",
-            "return safe::generator<T> from <safe/generator.hpp>");
+        refuse(S, C->getBeginLoc(), Rule::CoroutineWhosePromiseTypeNotTrusted);
     }
     if (!Fn)
       return true;
@@ -3640,9 +3766,7 @@ public:
             ? E->getCommonExpr()->getType()->getAsCXXRecordDecl()
             : nullptr;
     if (!Ok || !RD || !isTrusted(S, RD->getLocation()))
-      ban(S, E->getKeywordLoc(),
-          "co_await of an awaitable that is not from a trusted header",
-          "await a safe::task<T> from <safe/task.hpp>");
+      refuse(S, E->getKeywordLoc(), Rule::CoAwaitAwaitableNotTrustedHeader);
     else if (!awaitResultFollowsView(E))
       checkCoroutineValue(E, "co_await of a reference, pointer, view or "
                              "iterator");
@@ -3681,8 +3805,7 @@ public:
     // resume. Parameters are copied into the frame, so they are the way in.
     if (LE->capture_size() > 0 &&
         isa_and_nonnull<CoroutineBodyStmt>(LE->getCallOperator()->getBody())) {
-      ban(S, LE->getBeginLoc(), "a coroutine lambda with captures",
-          "pass what it needs as parameters");
+      refuse(S, LE->getBeginLoc(), Rule::CoroutineLambdaCaptures);
       return true;
     }
     if (NamedLambdas.contains(LE))
@@ -3714,8 +3837,7 @@ public:
       // A scalar has no inside to invalidate.
       if (C.getCaptureKind() == LCK_This) {
         if (!isInConstMethod(LE) && !CVPredicates.contains(LE))
-          ban(S, Loc, "capturing 'this' in a non-const method",
-              "capture the members you need, or make the method const");
+          refuse(S, Loc, Rule::CapturingThisNonConstMethod);
         continue;
       }
       // A view or iterator that can write, captured even as const, writes
@@ -3724,16 +3846,14 @@ public:
         QualType VT = C.getCapturedVar()->getType().getNonReferenceType();
         if (lifetimes::isPointerLikeType(VT.getUnqualifiedType()) &&
             !lifetimes::isSafeCXXReadOnlyView(VT)) {
-          ban(S, Loc, "capturing a view or iterator that can write",
-              "capture a view of const elements (span<const T>)");
+          refuse(S, Loc, Rule::CapturingViewIteratorCanWrite);
           continue;
         }
       }
       if (C.getCaptureKind() == LCK_ByRef && C.capturesVariable()) {
         QualType T = C.getCapturedVar()->getType().getNonReferenceType();
         if (containsBorrow(T)) {
-          ban(S, Loc, "capturing a reference, view or iterator by reference",
-              "capture it by copy, e.g. [sv]");
+          refuse(S, Loc, Rule::CapturingReferenceViewIteratorReference);
           continue;
         }
         // [algorithms.requirements]: an algorithm calls its function
@@ -3742,9 +3862,7 @@ public:
         // it as a mutable argument of the call (handleAlgorithmCaptures).
         if (!T.isConstQualified() && !T->isScalarType() &&
             !AlgorithmLambdas.contains(LE))
-          ban(S, Loc, "capturing a non-const object by reference",
-              "capture it as const, e.g. [&x = std::as_const(x)], or by "
-              "value");
+          refuse(S, Loc, Rule::CapturingNonConstObjectReference);
       }
     }
     return true;
@@ -3766,19 +3884,12 @@ public:
     if (isNamedLambda(VD))
       return true;
     if (hasAliasUnsafeCallableArg(VD->getType()))
-      ban(S, VD->getLocation(),
-          "a comparator of writable reference parameters as a template "
-          "argument",
-          "the library may pass the same object twice; take parameters by "
-          "value or const reference");
+      refuse(S, VD->getLocation(), Rule::WritableComparatorType,
+             {nameOf(VD)});
     // A sink is written in place as a call's argument, so the call's overlap
     // check sees the container it appends to next to the other arguments.
     if (isGrowingIterator(stdRecordName(VD->getType().getNonReferenceType())))
-      ban(S, VD->getLocation(),
-          "a variable holding std::back_inserter, "
-          "std::inserter or a stream iterator",
-          "the call it is handed to must see what it appends to; write "
-          "std::back_inserter(out) directly as the argument");
+      refuse(S, VD->getLocation(), Rule::VariableHoldingStdBackInserterStdInserter);
     // std::string s(s), string_view r = r: the object is read before it is
     // built.
     if (const Expr *Init = VD->getInit(); Init && !isa<ParmVarDecl>(VD)) {
@@ -3803,15 +3914,13 @@ public:
                    DD->getType().getNonReferenceType()->getAsCXXRecordDecl()) ||
                isTrustedClass(
                    DD->getType().getNonReferenceType()->getAsCXXRecordDecl())))
-      ban(S, VD->getLocation(), "a structured binding of a view class",
-          "read it through its methods");
+      refuse(S, VD->getLocation(), Rule::StructuredBindingViewClass);
     // std::array's get<> hands out an element the checker would see only as
     // a part of the hidden copy, not as a view of what the elements borrow.
     if (const auto *DD = dyn_cast<DecompositionDecl>(VD);
         DD && lifetimes::isSafeCXXViewContainer(
                   DD->getType().getNonReferenceType()))
-      ban(S, VD->getLocation(), "a structured binding of a container of views",
-          "index it: a[0]");
+      refuse(S, VD->getLocation(), Rule::StructuredBindingContainerViews);
     // A tuple-like class of our own binds through its get<>, whose borrows
     // into the object are not followed: bind aggregates, std::pair,
     // std::tuple and std::array only.
@@ -3821,9 +3930,7 @@ public:
           const auto *RD =
               DD->getType().getNonReferenceType()->getAsCXXRecordDecl();
           if (RD && !isInStd(RD))
-            ban(S, VD->getLocation(),
-                "a structured binding through a get<> of our own",
-                "bind an aggregate's fields, or a std::pair or std::tuple");
+            refuse(S, VD->getLocation(), Rule::StructuredBindingThroughGetOurOwn);
           break;
         }
     if (DisallowedStd Bad = disallowedStdType(VD->getType()))
@@ -3831,51 +3938,39 @@ public:
     if (isa<DecompositionDecl>(VD) &&
         lifetimes::isSafeCXXOwnerClass(
             VD->getType().getNonReferenceType()->getAsCXXRecordDecl()))
-      ban(S, VD->getLocation(), "a structured binding of a [[gsl::Owner]] class",
-          "its fields are the class's own; add a method");
+      refuse(S, VD->getLocation(), Rule::StructuredBindingGslOwnerClass);
     QualType T = VD->getType();
     if (isMutableBorrowRef(T))
-      ban(S, VD->getLocation(),
-          "a non-const reference to a reference, pointer, view or iterator",
-          "use the variable itself");
+      refuse(S, VD->getLocation(), Rule::NonConstReferenceReferencePointerView);
     if (holdsSeveralDestructingTrusted(T))
-      ban(S, VD->getLocation(),
-          "a container of __unsafe objects whose destructors run code",
-          "one element's destructor can run while another still borrows "
-          "what it frees; use one std::optional or std::unique_ptr per object");
+      refuse(S, VD->getLocation(), Rule::ContainerOfUnsafeDestructors,
+             {"'" + nameOf(VD) + "'"});
     QualType Obj = T.getNonReferenceType();
     if ((containsBorrow(T) && !isTrackedBorrow(T)) ||
         (T->isReferenceType() && containsBorrow(Obj) &&
          !isTrackedBorrow(Obj))) {
       std::string Hint = insertResultHint(S, VD->getInit());
-      ban(S, VD->getLocation(),
-          "a variable whose type holds a borrow inside a class",
-          Hint.empty()
-              ? "keep the reference, view or iterator in a variable of its own"
-              : Hint);
+      refuse(S, VD->getLocation(), Rule::BorrowInsideClassVariable,
+             {nameOf(VD), Hint});
     }
     return true;
   }
 
   bool VisitCXXThrowExpr(CXXThrowExpr *E) {
     if (E->getSubExpr() && containsBorrow(E->getSubExpr()->getType()))
-      ban(S, E->getBeginLoc(),
-          "throwing a reference, pointer, view or iterator",
-          "throw a value that owns its data");
+      refuse(S, E->getBeginLoc(), Rule::ThrowingReferencePointerViewIterator);
     return true;
   }
 
   bool VisitCXXPseudoDestructorExpr(CXXPseudoDestructorExpr *E) {
-    ban(S, E->getBeginLoc(), "calling a destructor by hand",
-        "let the object go out of scope");
+    refuse(S, E->getBeginLoc(), Rule::CallingDestructorHand);
     return true;
   }
 
   bool VisitBuiltinBitCastExpr(BuiltinBitCastExpr *E) {
     if (containsAnyPointer(E->getType()) ||
         containsAnyPointer(E->getSubExpr()->getType()))
-      ban(S, E->getBeginLoc(), "a bit cast to or from a type with pointers",
-          "bit cast only plain data");
+      refuse(S, E->getBeginLoc(), Rule::BitCastTypePointers);
     return true;
   }
 
@@ -3954,9 +4049,7 @@ public:
     if (isLibrarySyncType(T) || isMonitorClass(T->getAsCXXRecordDecl()))
       return;
     if (!T.isConstQualified() && !T->isScalarType())
-      ban(S, Loc, "changing an object shared through std::shared_ptr",
-          "give it one owner (std::unique_ptr), or share it read-only "
-          "with std::shared_ptr<const T>");
+      refuse(S, Loc, Rule::ChangingObjectSharedThroughStdSharedPtr);
   }
 
   // A const unique_ptr still hands out a non-const object; Safe C++ makes
@@ -3969,8 +4062,7 @@ public:
       return;
     QualType T = CTSD->getTemplateArgs()[0].getAsType();
     if (!T.isConstQualified() && !T->isScalarType())
-      ban(S, Loc, "reaching a non-const object through a const std::unique_ptr",
-          "use std::unique_ptr<const T>, or a non-const unique_ptr");
+      refuse(S, Loc, Rule::ReachingNonConstObjectThroughConst);
   }
 
   // Temporaries that cannot carry a borrow anywhere: a result thrown away
@@ -4033,9 +4125,7 @@ public:
       if (RD && E->path_size() && !isMemberOf(RD) &&
           !UsingBaseCasts.contains(E) &&
           lifetimes::isSafeCXXOwnerPrivateBase(RD, **E->path_begin()))
-        ban(S, E->getExprLoc(),
-            "converting a [[gsl::Owner]] class to its private base",
-            "add a method to the class");
+        refuse(S, E->getExprLoc(), Rule::ConvertingGslOwnerClassPrivateBase);
     }
     return true;
   }
@@ -4046,8 +4136,7 @@ public:
       return;
     if (const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OC.getDirectCallee());
         MD && !MD->isConst())
-      ban(S, OC.getBeginLoc(), "writing a std::string through []",
-          "s[s.size()] is its terminator; write with at(), which checks");
+      refuse(S, OC.getBeginLoc(), Rule::WritingStdStringThrough);
   }
 
   bool VisitCompoundStmt(CompoundStmt *CS) {
@@ -4084,10 +4173,7 @@ public:
                                    : nullptr) {
       QualType T = Begin->getType();
       if (containsBorrow(T) && !isTrackedBorrow(T))
-        ban(S, St->getRangeInit()->getBeginLoc(),
-            "a range-for loop whose iterator holds a borrow inside a class",
-            "copy the elements into a std::vector first, or loop over a "
-            "container whose iterators are followed");
+        refuse(S, St->getRangeInit()->getBeginLoc(), Rule::RangeForLoopWhoseIteratorHolds);
       // With unchecked library iterators (or pointers) nothing but end()
       // stops the walk. A bounded iterator (vector, span) checks every step
       // against its own container and traps; an iterator class of our own is
@@ -4177,8 +4263,7 @@ public:
     if (VD && !isRawTrustedStatic(VD))
       return;
     if (!isCodeOf(RD))
-      ban(S, Loc, "a field of an __unsafe class reached from outside the class",
-          "call one of its methods");
+      refuse(S, Loc, Rule::Field_UnsafeClassReachedOutsideClass);
     else if (VD || isRawTrustedField(cast<FieldDecl>(D)))
       ban(S, Loc,
           "a raw pointer, view, mutable or union field of an __unsafe class "
@@ -4202,8 +4287,7 @@ public:
                 ICE->getCastKind() == CK_DerivedToBase ||
                 ICE->getCastKind() == CK_UncheckedDerivedToBase))
       return true; // reported on the operand
-    ban(S, E->getBeginLoc(), "a raw pointer to an __unsafe class",
-        "hold it in a std::unique_ptr or std::shared_ptr, or by reference");
+    refuse(S, E->getBeginLoc(), Rule::RawPointer_UnsafeClass);
     return true;
   }
 
@@ -4230,9 +4314,7 @@ public:
       // A method pointer too: a private '__unsafe' method can be reached
       // through one taken by explicit instantiation.
       if (lifetimes::isSafeCXXOwnerClass(MPT->getMostRecentCXXRecordDecl()))
-        ban(S, E->getOperatorLoc(),
-            "a pointer to a member of a [[gsl::Owner]] class",
-            "add a method to the class");
+        refuse(S, E->getOperatorLoc(), Rule::PointerMemberGslOwnerClass);
     return true;
   }
 
@@ -4262,11 +4344,7 @@ public:
         F && isTrustedClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
         isTrustedOwnerField(F->getType()) &&
         !isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
-      ban(S, ME->getMemberLoc(),
-          "a std::unique_ptr or std::vector field of __unsafe objects named "
-          "through an object other than this in a checked member",
-          "call a member on that object, or move this use into a member "
-          "marked __unsafe");
+      refuse(S, ME->getMemberLoc(), Rule::StdUniquePtrStdVectorField_Unsafe);
     if (ME->isArrow())
       for (const Expr *B = ME->getBase();;) {
         ArrowBases.insert(B);
@@ -4287,18 +4365,14 @@ public:
       // Its other fields (the count, say) are what its '__unsafe' methods
       // trust, so only the class itself may set them, as in a Rust module.
       else if (const CXXRecordDecl *O = ownerOfField(F); O && !isMemberOf(O))
-        ban(S, ME->getMemberLoc(),
-            "a field of a [[gsl::Owner]] class reached from outside the class",
-            "add a method to the class");
+        refuse(S, ME->getMemberLoc(), Rule::FieldGslOwnerClassReachedOutside);
       // A field an owner inherits is its storage too: writing a base's
       // pointer from outside would leave the owner holding a dangling one.
       else if (const CXXRecordDecl *O = ownerOfObject(ME);
                O &&
                O->getCanonicalDecl() != F->getParent()->getCanonicalDecl() &&
                !isMemberOf(O))
-        ban(S, ME->getMemberLoc(),
-            "a field of a [[gsl::Owner]] class reached from outside the class",
-            "add a method to the class");
+        refuse(S, ME->getMemberLoc(), Rule::FieldGslOwnerClassReachedOutside);
     }
     // A view class's borrow fields are read through its methods, which the
     // checker ties to what it borrows; a field read from outside is not.
@@ -4313,8 +4387,7 @@ public:
         // object borrows.
         !lifetimes::getFieldLifetimeParam(F) &&
         !isMemberOf(cast<CXXRecordDecl>(F->getParent())))
-      ban(S, ME->getMemberLoc(), "reading a view class's borrow from outside",
-          "add a method that returns it");
+      refuse(S, ME->getMemberLoc(), Rule::ReadingViewClassSBorrowOutside);
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
         F && !containsBorrow(F->getType()))
       HarmlessTemps.insert(tempCore(ME->getBase()));
@@ -4361,9 +4434,8 @@ public:
     if (stdRecordName(T) == "basic_format_string")
       return;
     if (E->isPRValue() && holdsSeveralDestructingTrusted(T))
-      ban(S, E->getBeginLoc(),
-          "a container of __unsafe objects whose destructors run code",
-          "use one std::optional or std::unique_ptr per object");
+      refuse(S, E->getBeginLoc(), Rule::ContainerOfUnsafeDestructors,
+             {"this temporary"});
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
         !isTrackedBorrow(T)) {
       std::string Hint = insertResultHint(S, E);
@@ -4484,10 +4556,7 @@ public:
       for (unsigned J = 0; J < Ops.size(); ++J)
         Others |= J != I && Ops[J].Lends;
       if (Others) {
-        ban(S, Ops[I].E->getBeginLoc(),
-            "giving an __unsafe class object borrows through a reference",
-            "name the variable that holds it, or the element through its "
-            "container's variable (v[i], *o, o.value())");
+        refuse(S, Ops[I].E->getBeginLoc(), Rule::Giving_UnsafeClassObjectBorrowsThrough);
         return;
       }
     }
@@ -4523,9 +4592,7 @@ public:
                   !P.getNonReferenceType().isConstQualified();
       }
       if (Changes && !namesContainerVariable(Named))
-        ban(S, Args[I]->getBeginLoc(),
-            "changing a container of views other than through its variable",
-            "call the method on the variable that holds the container");
+        refuse(S, Args[I]->getBeginLoc(), Rule::ChangingContainerViewsThroughVariable);
     }
   }
 
@@ -4567,11 +4634,7 @@ public:
               X->IgnoreParenImpCasts()->getType()) &&
           namesContainerVariable(X))
         continue;
-      ban(S, Args[I]->getBeginLoc(),
-          "a callable that may give borrows to the __unsafe class elements "
-          "of a span, a reference or an iterator range other than "
-          "X.begin(), X.end() on a container variable",
-          "pass the container's variable, or its begin() and end()");
+      refuse(S, Args[I]->getBeginLoc(), Rule::CallableMayGiveBorrows_UnsafeClass);
       return;
     }
   }
@@ -4598,9 +4661,7 @@ public:
     if (N == "back_inserter" || N == "front_inserter" || N == "inserter") {
       for (const Expr *A : Args)
         if (lifetimes::isSafeCXXViewContainer(A->getType()))
-          ban(S, A->getBeginLoc(), "an inserter into a container of views",
-              "add the elements with the container's own push_back or "
-              "insert");
+          refuse(S, A->getBeginLoc(), Rule::InserterIntoContainerViews);
       return;
     }
     // The container's own methods and constructors, and those of its
@@ -4637,10 +4698,7 @@ public:
       return;
     for (unsigned I = Shift; I < Args.size(); ++I)
       if (isMutableViewChannel(Args[I]->getType())) {
-        ban(S, Args[I]->getBeginLoc(),
-            "handing an iterator or span that can write views to the library",
-            "change the elements through the container's own variable "
-            "(v[i] = t, v.push_back(t), std::ranges::fill(v, t))");
+        refuse(S, Args[I]->getBeginLoc(), Rule::HandingIteratorSpanCanWriteViews);
         return;
       }
   }
@@ -4658,9 +4716,7 @@ public:
       // Unlike a view, an __unsafe class object may be named by a local
       // non-const reference.
       if (!namesTrustedObject(E))
-        ban(S, Loc, "assigning an __unsafe class object through a reference",
-            "assign the variable that holds it, or the element through its "
-            "container's variable (o = t, *o = t, v[i] = t)");
+        refuse(S, Loc, Rule::Assigning_UnsafeClassObjectThroughReference);
       return;
     }
     if (isa<DeclRefExpr>(E) || isa<MemberExpr>(E))
@@ -4668,9 +4724,7 @@ public:
     if (const Expr *Obj = lifetimes::getSafeCXXElementContainer(E);
         Obj && namesContainerVariable(Obj))
       return;
-    ban(S, Loc, "assigning a view through a reference",
-        "assign the variable that holds it, or the element through its "
-        "container's variable (o = t, *o = t, v[i] = t)");
+    refuse(S, Loc, Rule::AssigningViewThroughReference);
   }
 
   // A view class's borrows are set by its constructor and nowhere else.
@@ -4680,8 +4734,7 @@ public:
     if (isa<AbstractConditionalOperator>(
             lifetimes::getSafeCXXWriteTarget(LHS)) &&
         containsBorrow(LHS->getType()))
-      ban(S, Loc, "assigning a reference, pointer, view or iterator through ?:",
-          "assign each variable in its own if branch");
+      refuse(S, Loc, Rule::AssigningReferencePointerViewIteratorThrough);
     const auto *ME =
         dyn_cast<MemberExpr>(lifetimes::getSafeCXXWriteTarget(LHS));
     const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
@@ -4690,9 +4743,7 @@ public:
         lifetimes::isSafeCXXViewClass(
             dyn_cast<CXXRecordDecl>(F->getParent())) &&
         !F->getType()->isReferenceType() && containsBorrow(F->getType()))
-      ban(S, Loc, "changing what a view class borrows",
-          "build a new one; its borrows are set in its constructor's member "
-          "initializers");
+      refuse(S, Loc, Rule::ChangingWhatViewClassBorrows);
     checkViewElementAssign(LHS, Loc);
   }
 
@@ -4751,17 +4802,13 @@ public:
   void banNotedMember(const CXXMethodDecl *MD, SourceLocation Loc) {
     StringRef R = stdRecordName(MD->getParent()), M = MD->getName();
     if (R == "jthread")
-      ban(S, Loc, "detaching a thread",
-          "a detached thread outlives what it uses; let the jthread join");
+      refuse(S, Loc, Rule::DetachingThread);
     else if (R == "mutex" || R == "unique_lock")
-      ban(S, Loc, "locking or unlocking by hand",
-          "lock with std::scoped_lock at the start of a monitor method");
+      refuse(S, Loc, Rule::LockingUnlockingHand);
     // The operation's result becomes the new size unchecked (libc++ checks
     // it only in debug hardening), so a larger result reads past the buffer.
     else if (M == "resize_and_overwrite")
-      ban(S, Loc, "resize_and_overwrite",
-          "the size its operation returns is not checked; use resize() and "
-          "write the characters through s[i]");
+      refuse(S, Loc, Rule::ResizeAndOverwrite);
     // iword(-1) and pword(-1) index before the array: libc++ computes the
     // new size as index + 1, which wraps to 0, and never grows it.
     // The no-race promise holds only while the streams stay synchronized
@@ -4775,9 +4822,7 @@ public:
           "it is not on the Safe C++ library list: it sets the default "
           "locale every thread reads, unlocked");
     else if (R == "ios_base")
-      ban(S, Loc, "ios_base::iword and pword",
-          "their index is not range checked; keep the state in your own "
-          "object");
+      refuse(S, Loc, Rule::IosBaseIwordPword);
     // emplace and in_place construct a type the arguments do not show, and
     // target hands out a raw pointer to what is inside.
     else if (R == "function" || R == "any")
@@ -4873,8 +4918,7 @@ public:
     if (const auto *MC = dyn_cast_or_null<CXXMemberCallExpr>(CurCall))
       Uses |= isDirectoryIterator(stdRecordName(MC->getObjectType()));
     if (Uses)
-      ban(S, Loc, "using a directory iterator other than as a range-for range",
-          "write for (const auto &e : std::filesystem::directory_iterator(dir))");
+      refuse(S, Loc, Rule::UsingDirectoryIteratorRangeForRange);
   }
 
   // vector<jthread>::emplace_back(f), make_unique<jthread>(f), safe::join:
@@ -4892,10 +4936,8 @@ public:
     for (unsigned I = Shift; I < Args.size(); ++I) {
       QualType T = Args[I]->getType().getNonReferenceType();
       if (!T->isFunctionType() && !isSendType(T.getUnqualifiedType()))
-        ban(S, Args[I]->getBeginLoc(),
-            "a thread given something it does not own",
-            "capture by value only owned data (move it in); share "
-            "std::shared_ptr<const T>, an atomic or a monitor class");
+        refuse(S, Args[I]->getBeginLoc(), Rule::ThreadGivenBorrow,
+               {quoted(S, Args[I], "this argument")});
     }
   }
 
@@ -4918,11 +4960,7 @@ public:
         if (A.getKind() == TemplateArgument::Type &&
             lifetimes::safeCXXLibraryCtorMayKeepBorrow(
                 A.getAsType()->getAsCXXRecordDecl())) {
-          ban(S, Loc,
-              "building a library class that may keep a borrow of its "
-              "arguments inside a standard library object",
-              "nothing would track that borrow; build it as a local variable "
-              "(its borrows are then tracked), or from owned values");
+          refuse(S, Loc, Rule::BuildingLibraryClassMayKeepBorrow);
           return true;
         }
       return false;
@@ -4961,8 +4999,7 @@ public:
     for (const Expr *A : Args) {
       QualType T = A->getType().getNonReferenceType().getUnqualifiedType();
       if (stdRecordName(T) == "in_place_type_t")
-        ban(S, A->getBeginLoc(), "std::in_place_type",
-            "assign a value instead");
+        refuse(S, A->getBeginLoc(), Rule::StdInPlaceType);
       if (stdRecordName(T) == R)
         continue;
       if (A->getType()->isPointerType() && !T->isFunctionPointerType())
@@ -5029,10 +5066,8 @@ public:
         if (T->isFunctionType())
           continue;
         if (!isSendType(T.getUnqualifiedType()))
-          ban(S, A->getBeginLoc(),
-              "a thread given something it does not own",
-              "capture by value only owned data (move it in); share "
-              "std::shared_ptr<const T>, an atomic or a monitor class");
+          refuse(S, A->getBeginLoc(), Rule::ThreadGivenBorrow,
+                 {quoted(S, A, "this argument")});
       }
     checkErasedStore(FD, Args);
     // A held lock is only waited on: std::move or swap would let it unlock
@@ -5043,9 +5078,7 @@ public:
         if (stdRecordName(A->getType().getNonReferenceType()) ==
                 "unique_lock" &&
             !isa<CXXConstructorDecl>(FD))
-          ban(S, A->getBeginLoc(), "moving, swapping or passing a lock",
-              "a std::unique_lock is only passed to a condition variable's "
-              "wait");
+          refuse(S, A->getBeginLoc(), Rule::MovingSwappingPassingLock);
     // shared_ptr<const T> made from a shared_ptr<T>: any copy of the mutable
     // owner (a named one, id(sp), shared_ptr<T>(sp), a moved copy) still
     // writes what the const one lets threads share. Only a fresh
@@ -5067,9 +5100,7 @@ public:
               Src->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
               !Src->getTemplateArgs()[0].getAsType().isConstQualified() &&
               !isFreshMakeShared(A))
-            ban(S, A->getBeginLoc(),
-                "a const view of a std::shared_ptr that has a mutable owner",
-                "make it std::make_shared<const T>(...) from the start");
+            refuse(S, A->getBeginLoc(), Rule::ConstViewStdSharedPtrHasMutable);
         }
     }
     const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
@@ -5099,11 +5130,8 @@ public:
           continue;
         if (T->isArrayType() || T->isPointerType() ||
             lifetimes::isLibraryIteratorType(T))
-          ban(S, Args[I]->getBeginLoc(),
-              "a pointer, string literal or iterator forwarded to a "
-              "constructor",
-              "build the object first and pass it: "
-              "v.push_back(std::string(\"ab\")), not v.emplace_back(\"ab\")");
+          refuse(S, Args[I]->getBeginLoc(), Rule::ForwardedToConstructor,
+                 {quoted(S, Args[I], "this argument")});
       }
     }
     // c_str() and literals are C strings for the string and stream types
@@ -5192,10 +5220,7 @@ public:
         (isa<CXXConstructorDecl>(FD) &&
          stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
              "insert_iterator"))
-      ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
-          "std::inserter",
-          "its position is not checked; use "
-          "std::back_inserter, or insert in a loop");
+      refuse(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(), Rule::StdInserter);
   }
 
   // A library function outside std is checked by its signature only: what its
@@ -5222,38 +5247,25 @@ public:
         !llvm::any_of(FD->parameters(), Bound) &&
         !(Instance && (lifetimes::implicitObjectParamIsLifetimeBound(FD) ||
                        isSystemVouchedClass(RD))))
-      ban(S, Loc,
-          "a library function that returns a reference or view tied to no "
-          "argument",
-          "it may refer to a static every caller and thread shares; mark "
-          "what it borrows from [[clang::lifetimebound]], or return a value");
+      refuse(S, Loc, Rule::LibraryFunctionReturnsReferenceViewTied);
     if (!Instance || MD->isConst())
       return;
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
       if (isSystemViewClass(RD) &&
           (T->isReferenceType() || T->isPointerType() || containsBorrow(T))) {
-        ban(S, Loc,
-            "a method of a [[gsl::Pointer]] class that takes a reference or "
-            "view",
-            "it may re-point the view at the argument, and nothing tracks "
-            "that borrow; build a new view instead");
+        refuse(S, Loc, Rule::MethodGslPointerClassTakesReference);
         return;
       }
       T = T.getNonReferenceType();
       if (lifetimes::isSafeCXXLibraryClass(RD) && !Bound(P) &&
           (T->isPointerType() || containsBorrow(T))) {
-        ban(S, Loc, "a method of a library class that takes a view or pointer",
-            "the class may keep it, and nothing tracks that borrow; pass an "
-            "owned value, or note the parameter Lifetimebound");
+        refuse(S, Loc, Rule::MethodLibraryClassTakesViewPointer);
         return;
       }
       if (lifetimes::isSafeCXXSystemOwnerClass(RD) && !Bound(P) &&
           (T->isPointerType() || containsBorrow(T))) {
-        ban(S, Loc,
-            "a method of a [[gsl::Owner]] class that takes a view or pointer",
-            "the class may keep it, and nothing tracks that borrow; pass an "
-            "owned value, or mark the parameter [[clang::lifetimebound]]");
+        refuse(S, Loc, Rule::MethodGslOwnerClassTakesView);
         return;
       }
     }
@@ -5304,11 +5316,7 @@ public:
       if ((A->isGLValue() && lifetimes::isSafeCXXViewContainer(A->getType())) ||
           (DRE && isa<ParmVarDecl>(DRE->getDecl())))
         continue;
-      ban(S, Args[I]->getBeginLoc(),
-          "handing a span or iterator that can write views to a function, "
-          "other than one made from a container variable or a parameter",
-          "pass the container's variable, or return the views and add them "
-          "in the caller");
+      refuse(S, Args[I]->getBeginLoc(), Rule::HandingSpanIteratorCanWriteViews);
     }
   }
 
@@ -5343,8 +5351,7 @@ public:
     }
     if (isa<CXXDestructorDecl>(FD) &&
         isa_and_nonnull<CXXMemberCallExpr>(CurCall))
-      ban(S, Loc, "calling a destructor by hand",
-          "let the object go out of scope");
+      refuse(S, Loc, Rule::CallingDestructorHand);
     // A builtin (__builtin_memcpy, __builtin_clz) is declared where it is
     // first called, so it looks like checked code; it is a library function,
     // and only the listed ones are allowed. Safe C++ compiles a false
@@ -5354,9 +5361,9 @@ public:
           !(isAllowedLibraryFunctionName(FD->getName()) ||
             FD->getName() == "__builtin_assume" ||
             FD->getName() == "__builtin_unreachable"))
-        ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
-            "it is not on the Safe C++ library list; use a listed "
-            "alternative (std::countl_zero, a container)");
+        refuse(S, Loc, Rule::NotOnLibraryList,
+               {"'" + FD->getNameAsString() + "'",
+                "use std::countl_zero, std::popcount or a container instead"});
       return;
     }
     if (!isTrusted(S, FD->getLocation()))
@@ -5366,10 +5373,7 @@ public:
     // captured races. The thread rules never see these threads.
     for (const Expr *A : Args)
       if (isExecutionPolicy(A->getType())) {
-        ban(S, A->getBeginLoc(), "an execution policy",
-            "a parallel algorithm runs the callable on several threads at "
-            "once; drop the policy, or use std::jthread with "
-            "safe::synchronized<T> for the shared state");
+        refuse(S, A->getBeginLoc(), Rule::ExecutionPolicy);
         return;
       }
     // std::bind copies its arguments into an object the checker cannot see
@@ -5420,15 +5424,11 @@ public:
           MD && MD->getOverloadedOperator() == OO_Call &&
           !calledName(MD).empty())
         Name = calledName(MD).str();
-      ban(S, Loc, ("'" + Name + "'").c_str(),
-          "it is not on the Safe C++ library list; use a listed "
-          "alternative, or call it from a file that is not Safe C++");
+      refuse(S, Loc, Rule::NotOnLibraryList, {"'" + Name + "'", ""});
       return;
     }
     if (isRawLifetimeFunction(FD))
-      ban(S, Loc, "this library function",
-          "it creates or ends objects in raw memory; use a container or a "
-          "smart pointer");
+      refuse(S, Loc, Rule::ThisLibraryFunction);
     if (isInStd(FD) && FD->getIdentifier() && FD->getName() == "bit_cast" &&
         (!isEveryBitPatternType(FD->getReturnType()) ||
          llvm::any_of(Args, [](const Expr *A) {
@@ -5456,10 +5456,7 @@ public:
                      S.Context.hasUniqueObjectRepresentations(U) &&
                      !containsAnyPointer(U);
         if (!E.isConstQualified() || !(StdByte || Plain))
-          ban(S, Loc, "std::as_bytes of a span that is not const, or of "
-                      "elements with padding, pointers, bools or enums",
-              "view the bytes of a std::span<const T> where T is a character, "
-              "std::byte, an integer, or a struct of those with no padding");
+          refuse(S, Loc, Rule::StdAsBytesSpanNotConstElements);
       }
     // A trusted owner class of our own hands out raw pointers as iterators
     // (T* begin()), and any method of it may return end() or spare capacity.
@@ -5477,20 +5474,14 @@ public:
           isa_and_nonnull<CXXOperatorCallExpr>(CurCall))) {
       if (MD && (lifetimes::isSafeCXXSystemOwnerClass(MD->getParent()) ||
                  usingOwnerOfCall()))
-        ban(S, Loc, "a raw pointer from a [[gsl::Owner]] class's method",
-            "it may point one past the last element; use a range-for loop, "
-            "an index or a method that returns a reference");
+        refuse(S, Loc, Rule::RawPointerGslOwnerClassS);
       else if (MD && isSystemViewClass(MD->getParent()))
-        ban(S, Loc, "a raw pointer from a [[gsl::Pointer]] class's method",
-            "it may point one past the last element; use a range-for loop, "
-            "an index or a method that returns a reference");
+        refuse(S, Loc, Rule::RawPointerGslPointerClassS);
       // Any other library function outside std (one marked __unsafe, a
       // method of an __unsafe class, an unmarked one) vouches for nothing
       // about how far its pointer reaches.
       else if (!isInStd(FD) && !isListedCFunction(FD))
-        ban(S, Loc, "a raw pointer from a library function",
-            "nothing bounds it; use a function that returns a reference, "
-            "a view or an index");
+        refuse(S, Loc, Rule::RawPointerLibraryFunction);
     }
     if (!isInStd(FD) && !isListedCFunction(FD))
       checkLibraryBorrows(FD, Loc);
@@ -5505,8 +5496,7 @@ public:
       if (!StringData && !SizedBufferData.contains(CurCall) &&
           (N == "data" || N == "cdata" || N == "begin" || N == "end" ||
            N == "cbegin" || N == "cend" || N == "rbegin" || N == "rend"))
-        ban(S, Loc, "a raw pointer from data(), begin() or end()",
-            "index the container, or use std::span");
+        refuse(S, Loc, Rule::RawPointerDataBeginEnd);
     }
     // std::views::counted(it, n) and std::ranges::subrange(first, last) are
     // views built from iterators by another name.
@@ -5517,9 +5507,7 @@ public:
               "subrange" &&
           !Args.empty() &&
           lifetimes::isLibraryIteratorType(Args[0]->getType()))))
-      ban(S, Loc, "a view built from an iterator and a count or end",
-          "nothing checks they are a range of one container; take a span "
-          "of the container and use subspan, first or last");
+      refuse(S, Loc, Rule::ViewBuiltIteratorCountEnd);
     // A view built from iterators trusts them to be a range of one container;
     // one built from an initializer_list outlives the list's array.
     if (isa<CXXConstructorDecl>(FD)) {
@@ -5529,8 +5517,7 @@ public:
             return lifetimes::isLibraryIteratorType(A->getType()) ||
                    stdRecordName(A->getType()) == "initializer_list";
           }))
-        ban(S, Loc, "building a view from iterators or an initializer_list",
-            "view a container, then take subspan() or substr()");
+        refuse(S, Loc, Rule::BuildingViewIteratorsInitializerList);
     }
     // Code given a string_view& or iterator& can make the caller's variable
     // borrow something else. In the library only swap, exchange and
@@ -5555,24 +5542,21 @@ public:
              !lifetimes::isSafeCXXViewContainer(FD->getParamDecl(I - Shift)
                                                     ->getType()
                                                     .getNonReferenceType()))) {
-          ban(S, Args[I]->getBeginLoc(),
-              "passing a reference, view or iterator variable to be changed",
-              "assign the new value where the variable is declared");
+          refuse(S, Args[I]->getBeginLoc(), Rule::ViewPassedToBeChanged,
+                 {quoted(S, Args[I], "this argument")});
           break;
         }
     // At exit, handlers run while statics are being destroyed.
     if (FD->getIdentifier() &&
         (FD->getName() == "atexit" || FD->getName() == "at_quick_exit"))
-      ban(S, Loc, "registering an exit handler",
-          "do the work before main returns");
+      refuse(S, Loc, Rule::RegisteringExitHandler);
     // valarray's slice, gslice, mask and index selectors are not
     // bounds-checked.
     if (auto OC = lifetimes::getSafeCXXCall(CurCall);
         OC && OC->getOperator() == OO_Subscript && OC->getNumArgs() == 2 &&
         stdRecordName(OC->getArg(0)->getType()) == "valarray" &&
         !OC->getArg(1)->getType()->isIntegralOrEnumerationType())
-      ban(S, Loc, "a valarray slice, mask or index array",
-          "they are not bounds-checked; index the valarray element by element");
+      refuse(S, Loc, Rule::ValarraySliceMaskIndexArray);
     // Library algorithms unwrap iterators to raw pointers, so a range must be
     // one the compiler can see is whole and in order: X.begin(), X.end() on
     // one variable. A second range given by its start alone (std::equal with
@@ -5589,10 +5573,7 @@ public:
             Last = J;
         if (Last < 0) {
           if (First.Range > 0) {
-            ban(S, Args[I]->getBeginLoc(),
-                "an algorithm that reads a second range given only by its "
-                "start",
-                "use the std::ranges form, which takes both whole ranges");
+            refuse(S, Args[I]->getBeginLoc(), Rule::AlgorithmReadsSecondRangeGivenOnly);
             break;
           }
           continue;
@@ -5606,10 +5587,7 @@ public:
                       (BN == "rbegin" && EN == "rend") ||
                       (BN == "crbegin" && EN == "crend"));
         if (!Whole) {
-          ban(S, Args[I]->getBeginLoc(),
-              "an iterator range that is not X.begin(), X.end()",
-              "pass the whole container, or std::span(v).subspan(i, n), to a "
-              "std::ranges algorithm");
+          refuse(S, Args[I]->getBeginLoc(), Rule::IteratorRangeNotXBeginX);
           break;
         }
       }
@@ -5684,26 +5662,19 @@ public:
             CE->getNumArgs() == 3 + (isa<CXXOperatorCallExpr>(CE) ? 1 : 0))
           Made = true;
         if (!Made)
-          ban(S, Args[Shift]->getBeginLoc(),
-              "an insert or emplace position that is not begin(), end() or "
-              "a clamped std::ranges::next",
-              "the position is not checked; write "
-              "v.insert(std::ranges::next(v.begin(), i, v.end()), x)");
+          refuse(S, Args[Shift]->getBeginLoc(), Rule::InsertEmplacePositionNotBeginEnd);
       }
       if ((R == "vector" || R == "deque") && M == "insert" &&
           MD->getNumParams() == 3 &&
           MD->getParamDecl(1)->getType()->isIntegerType())
-        ban(S, Loc, "insert with a count",
-            "a huge count overflows; use resize, assign or a loop");
+        refuse(S, Loc, Rule::InsertCount);
       if (R == "basic_string" &&
           llvm::any_of(MD->parameters(),
                        [](const ParmVarDecl *P) {
                          return lifetimes::isLibraryIteratorType(P->getType());
                        }) &&
           !MD->getPrimaryTemplate() && !MD->isTemplated())
-        ban(S, Loc, "a std::string member taking an iterator position",
-            "use the index form: s.insert(i, 1, c), s.erase(i, n), "
-            "s.replace(i, n, t)");
+        refuse(S, Loc, Rule::StdStringMemberTakingIteratorPosition);
     }
     // A library function may hand a callable the same object twice
     // (nth_element compares an element with itself) or project one element
@@ -5842,12 +5813,7 @@ public:
         Borrows |= BorrowingResult(Op->getReturnType()) && MayBorrowAcc(Op);
       if (Borrows && ResultOverArg &&
           RoleOf(I).Role != LibraryParamRole::Projection)
-        ban(S, Args[I]->getBeginLoc(),
-            "a callable returning a reference or view handed to a library "
-            "function",
-            "the library may store the result over the object it borrows "
-            "from (an in-place std::transform, std::accumulate); return by "
-            "value");
+        refuse(S, Args[I]->getBeginLoc(), Rule::CallableReturningReferenceViewHandedLibrary);
       bool Changes = llvm::any_of(Ops, [](const FunctionDecl *Op) {
         const auto *MD = dyn_cast<CXXMethodDecl>(Op);
         return MD && MD->isInstance() && !MD->isConst();
@@ -5871,11 +5837,7 @@ public:
         });
       });
       if (Dangles)
-        ban(S, Args[I]->getBeginLoc(),
-            "a mutable callable holding a view or iterator handed to a "
-            "library function",
-            "the library calls it again after changing or freeing what an "
-            "earlier call borrowed; keep an index or an owned copy");
+        refuse(S, Args[I]->getBeginLoc(), Rule::MutableCallableHoldingViewIteratorHanded);
     };
     if (isInStd(FD))
       for (unsigned I = Shift; I < Args.size(); ++I) {
@@ -5893,13 +5855,10 @@ public:
           bool Bad = false;
           for (QualType PT : FPT->param_types())
             Bad |= isWritableParamType(PT, Elem);
-          if (Bad && (Proj || FPT->getNumParams() >= 2 || FPT->isVariadic()))
-            ban(S, Args[I]->getBeginLoc(),
-                "a function taking writable references handed to a library "
-                "function",
-                "the library may pass the same object twice; take views as "
-                "views of const (std::span<const T>) and other parameters by "
-                "value or const reference");
+          if (Bad && Proj)
+            refuse(S, Args[I]->getBeginLoc(), Rule::FunctionTakingWritableReferencesHandedLibrary);
+          else if (Bad && (FPT->getNumParams() >= 2 || FPT->isVariadic()))
+            refuseWritableCallback(S, Args[I], FD, calledFunction(Args[I]));
           continue;
         }
         for (const FunctionDecl *Op : Ops)
@@ -5911,10 +5870,12 @@ public:
               llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
                 return isWritableParamType(P->getType(), Elem);
               })) {
+            if (!Proj) {
+              refuseWritableCallback(S, Args[I], FD, Op);
+              break;
+            }
             ban(S, Args[I]->getBeginLoc(),
-                Proj ? "a projection taking a writable reference"
-                     : "a callable of two or more writable reference "
-                       "parameters handed to a library function",
+                "a projection taking a writable reference",
                 "the library may pass the same object twice (nth_element "
                 "compares an element with itself); take views as views of "
                 "const (std::span<const T>) and other parameters by value or "
@@ -5938,11 +5899,7 @@ public:
               Args[I]->getType().getNonReferenceType());
           if (V.isNull() || !lifetimes::isSafeCXXWritableOwningView(V))
             continue;
-          ban(S, Args[I]->getBeginLoc(),
-              "removing elements from a container of views that can write "
-              "memory-owning elements",
-              "the library copies a view over another and keeps both; build "
-              "a new container of the views to keep");
+          refuse(S, Args[I]->getBeginLoc(), Rule::RemovingElementsContainerViewsCanWrite);
           break;
         }
     }
@@ -5958,10 +5915,7 @@ public:
             !lifetimes::isLibraryIteratorType(Args[I]->getType()) ||
             isGrowingIterator(stdRecordName(Args[I]->getType())))
           continue;
-        ban(S, Args[I]->getBeginLoc(),
-            "an algorithm writing through a plain output iterator",
-            "nothing stops it at the end; write to std::back_inserter(out), "
-            "or use the container's assign");
+        refuse(S, Args[I]->getBeginLoc(), Rule::AlgorithmWritingThroughPlainOutputIterator);
         break;
       }
     // unique_ptr<B> deletes through B: B needs a virtual destructor to hold a
@@ -5984,25 +5938,20 @@ public:
             To->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
         if (FT && TT && FT->getCanonicalDecl() != TT->getCanonicalDecl() &&
             (!TT->getDestructor() || !TT->getDestructor()->isVirtual()))
-          ban(S, A->getBeginLoc(),
-              "a unique_ptr to a base class without a virtual destructor",
-              "give the base a virtual destructor, or keep the derived type");
+          refuse(S, A->getBeginLoc(), Rule::UniquePtrBaseClassWithoutVirtualDestructor);
       }
     // A reference_wrapper is a reference the checker cannot follow through
     // std::invoke, std::bind or a container.
     if (isInStd(FD) && FD->getIdentifier() &&
         (FD->getName() == "ref" || FD->getName() == "cref"))
-      ban(S, Loc, "std::ref and std::cref",
-          "pass the reference itself, or capture it in a lambda");
+      refuse(S, Loc, Rule::StdRefStdCref);
     // These keep their argument in a type that does not show it.
     if (isInStd(FD) && FD->getIdentifier() &&
         (FD->getName() == "make_exception_ptr" ||
          FD->getName() == "throw_with_nested") &&
         llvm::any_of(
             Args, [](const Expr *A) { return containsBorrow(A->getType()); }))
-      ban(S, Loc,
-          "storing a reference, pointer, view or iterator in an exception",
-          "store a value that owns its data");
+      refuse(S, Loc, Rule::StoringReferencePointerViewIteratorException);
     // A map, set, list or deque iterator is checked by nothing, so it may be
     // compared, copied and assigned, but not handed to anything else (an
     // end() given to erase, a reversed range given to an algorithm).
@@ -6020,10 +5969,7 @@ public:
           if (isUncheckedStdIterator(Args[I]->getType()) &&
               !(I == 0 && Shift == 1 &&
                 isa_and_nonnull<CXXOperatorCallExpr>(CurCall))) {
-            ban(S, Args[I]->getBeginLoc(),
-                "passing a map, set, list or deque iterator",
-                "its bounds are not checked; erase or look up by key, or use a "
-                "range-for loop or a std::ranges algorithm on the container");
+            refuse(S, Args[I]->getBeginLoc(), Rule::PassingMapSetListDequeIterator);
             break;
           }
     }
@@ -6042,9 +5988,7 @@ public:
       case OO_PlusEqual:
       case OO_MinusEqual:
       case OO_Subscript:
-        ban(S, Loc, "using a map, set, list or deque iterator directly",
-            "its bounds are not checked; use at(), contains(), a range-for "
-            "loop or a standard algorithm");
+        refuse(S, Loc, Rule::UsingMapSetListDequeIterator);
         break;
       default:
         break;
@@ -6054,9 +5998,7 @@ public:
         (FD->getName() == "next" || FD->getName() == "prev" ||
          FD->getName() == "advance") &&
         !Args.empty() && isUncheckedStdIterator(Args[0]->getType()))
-      ban(S, Loc, "moving a map, set, list or deque iterator by hand",
-          "its bounds are not checked; use a range-for loop or a standard "
-          "algorithm");
+      refuse(S, Loc, Rule::MovingMapSetListDequeIterator);
     if (auto OC = lifetimes::getSafeCXXCall(CurCall);
         OC && OC->getNumArgs() > 0) {
       // The smart pointer as written, not the base class that declares the
@@ -6066,7 +6008,7 @@ public:
       StringRef N = stdRecordName(Obj);
       if ((N == "unique_ptr" || N == "shared_ptr") &&
           OC->getOperator() == OO_Subscript)
-        ban(S, Loc, "indexing a smart pointer to an array", "use std::vector");
+        refuse(S, Loc, Rule::IndexingSmartPointerArray);
       // operator-> is checked where its member is used (VisitMemberExpr).
       if (N == "shared_ptr" && OC->getOperator() == OO_Star)
         checkSharedAccess(Obj, Loc, OC->getArg(0));
@@ -6135,8 +6077,8 @@ public:
         continue;
       if (std::optional<std::pair<StringRef, StringRef>> R =
               posixReplacement(FD)) {
-        S.Diag(Arg->getBeginLoc(), diag::err_safe_cxx_posix_pointer_arg)
-            << FD << R->first << R->second;
+        refuse(S, Arg->getBeginLoc(), Rule::PosixRawPointer,
+               {FD->getNameAsString(), R->first.str(), R->second.str()});
         continue;
       }
       // A std::string or string_view member takes a string_view wherever it
@@ -6151,8 +6093,9 @@ public:
               : HasLength;
       // The plain name: printing FD gives its template arguments, including
       // libc++'s SFINAE ones (basic_string<0>).
-      S.Diag(Arg->getBeginLoc(), diag::err_safe_cxx_unchecked_pointer_arg)
-          << ("'" + FD->getNameAsString() + "'") << Hint;
+      refuse(S, Arg->getBeginLoc(), Rule::UncheckedRawPointer,
+             {FD->getNameAsString(), Hint == 0 ? "y" : "", Hint == 1 ? "y" : "",
+              Hint == 2 ? "y" : ""});
     }
   }
 
@@ -6200,11 +6143,7 @@ public:
       if (It.isNull() || !It->isPointerType() ||
           !resultHoldsType(CE->getType(), It))
         continue;
-      ban(S, CE->getBeginLoc(),
-          "an iterator result of a library algorithm over a range whose "
-          "iterator is a raw pointer",
-          "nothing checks it against the end; convert the range to std::span "
-          "or std::vector, or use std::ranges::contains or an index loop");
+      refuse(S, CE->getBeginLoc(), Rule::IteratorResultLibraryAlgorithmOverRange);
       return;
     }
   }
@@ -6226,9 +6165,7 @@ public:
       // p->operator=(t) and operator=(t) in the class assign *p and *this.
       else if (lifetimes::isSafeCXXElementView(
                    A->Obj->getType()->getPointeeType()))
-        ban(S, CE->getExprLoc(), "assigning a view through a reference",
-            "assign the variable that holds it, or the element through its "
-            "container's variable (o = t, *o = t, v[i] = t)");
+        refuse(S, CE->getExprLoc(), Rule::AssigningViewThroughReference);
     }
     if (auto OC = lifetimes::getSafeCXXCall(CE))
       checkStringSubscript(*OC);
@@ -6237,9 +6174,7 @@ public:
     // than guess.
     else if (lifetimes::isSafeCXXOperatorCallThroughPointer(CE) &&
              isInStd(CE->getDirectCallee()))
-      ban(S, CE->getBeginLoc(),
-          "calling a library operator by name through a pointer",
-          "use the operator on the object: (*this)[i], *x, x->m");
+      refuse(S, CE->getBeginLoc(), Rule::CallingLibraryOperatorNameThroughPointer);
     const FunctionDecl *FD = CE->getDirectCallee();
     if (!FD) {
       // A call through a function pointer or a member pointer is invisible
@@ -6254,8 +6189,7 @@ public:
       else
         FPT = CT->getAs<FunctionProtoType>();
       if (!FPT && isa<CXXMemberCallExpr>(CE))
-        ban(S, CE->getBeginLoc(), "a call through a member function pointer",
-            "call the method by name");
+        refuse(S, CE->getBeginLoc(), Rule::CallThroughMemberFunctionPointer);
       // A reference to a number or enum is the one borrow such a call may
       // pass: the callee can neither keep it (no borrow comes back, no
       // mutable globals) nor change what holds it, since every other argument
@@ -6270,10 +6204,7 @@ public:
                          }
                          return containsBorrow(P);
                        })))
-        ban(S, CE->getBeginLoc(),
-            "a call through a function pointer that passes or returns a "
-            "borrow",
-            "call the function by name, or pass a lambda to a template");
+        refuse(S, CE->getBeginLoc(), Rule::CallThroughFunctionPointerPassesReturns);
       return true;
     }
     // for_each hands back its callable, and a fold hands back what the
@@ -6297,14 +6228,9 @@ public:
     // The argv rules trust that main was called by the runtime, with argv
     // holding argc C strings.
     if (FD->isMain())
-      ban(S, CE->getBeginLoc(), "calling main",
-          "move its body into a function main and you both call");
+      refuse(S, CE->getBeginLoc(), Rule::CallingMain);
     if (isGetenv(FD) && !GetenvConds.contains(CE))
-      ban(S, CE->getBeginLoc(),
-          "std::getenv other than as an if condition variable used only in "
-          "the first branch",
-          "write if (const char *v = std::getenv(\"NAME\")) { std::string s = v; "
-          "}; the result may be null");
+      refuse(S, CE->getBeginLoc(), Rule::StdGetenvIfConditionVariableUsed);
     // A fold hands back what the operation last returned, which may borrow
     // any element of the range or anything the operation captures; the
     // borrow checker carries only init to the result, so a result that can
@@ -6321,11 +6247,8 @@ public:
              "transform_exclusive_scan"},
             Fold) &&
         containsBorrow(CE->getType()))
-      ban(S, CE->getBeginLoc(),
-          "a result of " + Fold.str() +
-              " that holds a reference, view or "
-              "iterator",
-          "fold into an owning value (std::string, a number), or loop by hand");
+      refuse(S, CE->getBeginLoc(), Rule::FoldResultBorrows,
+             {"std::" + Fold.str()});
     unsigned Shift = 0;
     if (isa<CXXOperatorCallExpr>(CE))
       if (const auto *MD = dyn_cast<CXXMethodDecl>(FD);
@@ -8204,9 +8127,7 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
       if (!isa<CXXThisExpr>(ME->getBase()->IgnoreParenImpCasts()))
         return true;
       if (isa<CXXMethodDecl>(ME->getMemberDecl()))
-        ban(S, ME->getMemberLoc(), "calling a method from a member initializer",
-            "members after this one are not built yet; compute the value "
-            "with a static function");
+        refuse(S, ME->getMemberLoc(), Rule::CallingMethodMemberInitializer);
       else if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
                F &&
                (!Field ||
@@ -8215,8 +8136,7 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
                        ->isDerivedFrom(cast<CXXRecordDecl>(F->getParent()))) &&
                  (F->getParent() != Field->getParent() ||
                   F->getFieldIndex() >= Field->getFieldIndex()))))
-        ban(S, ME->getMemberLoc(), "reading a member that is not built yet",
-            "a member initializer may read only members declared before it");
+        refuse(S, ME->getMemberLoc(), Rule::ReadingMemberBeforeBuilt);
       return true;
     }
     bool VisitCXXThisExpr(CXXThisExpr *TE) {
@@ -8275,11 +8195,8 @@ static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
           N.TraverseStmt(const_cast<Expr *>(DI->getExpr()));
           return N.Found;
         }()) {
-      ban(S,
-          I->getSourceLocation().isValid() ? I->getSourceLocation()
-                                           : Ctor->getLocation(),
-          "a default member initializer on a borrow field of a view class",
-          "set it from its own constructor parameter");
+      refuse(S, I->getSourceLocation().isValid() ? I->getSourceLocation()
+                                           : Ctor->getLocation(), Rule::DefaultMemberInitializerBorrowFieldView);
       return;
     }
     struct Fields : RecursiveASTVisitor<Fields> {
@@ -8293,17 +8210,13 @@ static void checkViewFieldsDistinct(Sema &S, const CXXConstructorDecl *Ctor) {
     } Fs;
     Fs.TraverseStmt(I->getInit());
     if (Fs.Found) {
-      ban(S, I->getSourceLocation(),
-          "a borrow field of a view class set from another field",
-          "set each borrow field from its own constructor parameter");
+      refuse(S, I->getSourceLocation(), Rule::BorrowFieldViewClassSetAnother);
       return;
     }
     P.TraverseStmt(I->getInit());
     for (const ParmVarDecl *PVD : P.Set)
       if (auto [It, New] = Used.try_emplace(PVD, I); !New) {
-        ban(S, I->getSourceLocation(),
-            "two fields of a view class borrowing one argument",
-            "take each borrow as its own parameter");
+        refuse(S, I->getSourceLocation(), Rule::TwoFieldsViewClassBorrowingOne);
         return;
       }
   }
@@ -8330,8 +8243,7 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
                    [](const Attr *A) { return isSuppressed(A); }) &&
       !llvm::any_of(First->attrs(),
                     [](const Attr *A) { return isSuppressed(A); }))
-    ban(S, Written->getLocation(), "__unsafe on a later declaration only",
-        "__unsafe must appear on the first declaration; mark it there too");
+    refuse(S, Written->getLocation(), Rule::_UnsafeLaterDeclarationOnly);
   for (const ParmVarDecl *P : FD->parameters())
     if (P->hasAttr<LifetimeBoundAttr>()) {
       QualType T = P->getType();
@@ -8340,9 +8252,7 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
       if (!T->isReferenceType() && !T->isPointerType() &&
           !lifetimes::isPointerLikeType(T) &&
           lifetimes::getSafeCXXContainedView(T).isNull())
-        ban(S, P->getLocation(),
-            "[[clang::lifetimebound]] on a parameter passed by value",
-            "a copy dies when the call returns; take it by reference");
+        refuse(S, P->getLocation(), Rule::ClangLifetimeboundParameterPassedValue);
     }
   // A contract inferred from the body (an implicit attribute on the last
   // declaration) only narrows what earlier callers assumed, so it is not a
@@ -8366,20 +8276,13 @@ static void checkLifetimeBoundSignature(Sema &S, const FunctionDecl *FD) {
       for (unsigned I = 0; I < FD->getNumParams() && I < R->getNumParams(); ++I)
         if (hasWrittenLifetimeBound(FD->getParamDecl(I)) !=
             hasWrittenLifetimeBound(R->getParamDecl(I))) {
-          ban(S, FD->getLocation(),
-              "declarations that disagree about [[clang::lifetimebound]]",
-              "a caller between them would believe the earlier one; mark the "
-              "same parameters on every declaration");
+          refuse(S, FD->getLocation(), Rule::DeclarationsDisagreeAboutClangLifetimebound);
           return;
         }
   if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
     for (const CXXMethodDecl *Base : MD->overridden_methods())
       if (!Same(MD, Base))
-        ban(S, FD->getLocation(),
-            "an override that borrows from other parameters than the method "
-            "it overrides",
-            "a call through the base believes the base's "
-            "[[clang::lifetimebound]]; mark the same ones");
+        refuse(S, FD->getLocation(), Rule::OverrideBorrowsParametersMethodOverrides);
 }
 
 static bool isAllocationFunction(const FunctionDecl *FD) {
@@ -8525,20 +8428,17 @@ public:
     if (F && stdRecordName(F->getType()) == "mutex" &&
         isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
         !MutexUses.contains(E))
-      ban(S, E->getMemberLoc(), "using a monitor's mutex other than to lock it",
-          "lock it with std::scoped_lock at the start of the method");
+      refuse(S, E->getMemberLoc(), Rule::UsingMonitorSMutexLock);
     if (F && isMonitorClass(dyn_cast<CXXRecordDecl>(F->getParent())) &&
         !isa<CXXThisExpr>(E->getBase()->IgnoreParenImpCasts()))
-      ban(S, E->getMemberLoc(), "a monitor field of another instance",
-          "call a method on it, so its own lock is taken");
+      refuse(S, E->getMemberLoc(), Rule::MonitorFieldOfOther,
+             {nameOf(E->getMemberDecl())});
     return true;
   }
   bool VisitCXXMemberCallExpr(CXXMemberCallExpr *CE) {
     if (isCVWait(CE)) {
       if (!PrologueWaits.contains(CE))
-        ban(S, CE->getExprLoc(), "a condition variable wait past the start of a method",
-            "waiting unlocks the monitor, so a borrow taken before it could "
-            "dangle; wait right after the lock: while (!ready_) cv_.wait(l);");
+        refuse(S, CE->getExprLoc(), Rule::WaitAfterMethodStart);
       for (const Expr *A : CE->arguments())
         MutexUses.insert(A->IgnoreParenImpCasts());
       // wait_until and wait_for take the time by reference and read it again
@@ -8551,20 +8451,14 @@ public:
         if (A->isPRValue() || isa<MaterializeTemporaryExpr>(A) ||
             (VD && VD->hasLocalStorage() && !VD->getType()->isReferenceType()))
           continue;
-        ban(S, A->getBeginLoc(),
-            "a condition variable wait's time that is not a local or a "
-            "temporary",
-            "the wait reads it again after unlocking the monitor; copy it "
-            "into a local first");
+        refuse(S, A->getBeginLoc(), Rule::ConditionVariableWaitSTimeNot);
       }
     }
     const auto *MD = CE->getMethodDecl();
     const Expr *Obj = CE->getImplicitObjectArgument();
     if (Locked && MD && Obj && isMonitorClass(MD->getParent()) &&
         isa<CXXThisExpr>(Obj->IgnoreParenImpCasts()))
-      ban(S, CE->getExprLoc(), "a monitor method calling another on this",
-          "the mutex is already held; move the shared code into a private "
-          "function that takes the fields it needs");
+      refuse(S, CE->getExprLoc(), Rule::MonitorMethodCallingAnotherThis);
     return true;
   }
 };
@@ -8919,8 +8813,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   bool Unsafe = isSuppressed(D);
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && isAllocationFunction(FD))
-    ban(S, FD->getLocation(), "an operator new or operator delete of our own",
-        "the library trusts it for memory; use the standard one");
+    refuse(S, FD->getLocation(), Rule::OperatorNewOperatorDeleteOurOwn);
   // What goes in or out of a monitor crosses threads: a copy constructor
   // taking const Monitor& would read another monitor's fields unlocked, and a
   // shared_ptr<int> handed in or out would be changed by two threads.
@@ -8942,15 +8835,12 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       isMonitorClass(MD->getParent())) {
     QualType R = MD->getReturnType();
     if (!R->isVoidType() && !isSendType(R.getUnqualifiedType()))
-      ban(S, MD->getLocation(),
-          "a monitor method that returns a borrow or a shared object",
-          "the borrow would outlive the lock; return an owned copy");
+      refuse(S, MD->getLocation(), Rule::MonitorMethodReturnsBorrowSharedObject);
     // A method that names no field (it only calls methods, which lock
     // themselves, or computes from its parameters) needs no lock. Whether the
     // body locks is the body's business, which __unsafe vouches for.
     if (!Unsafe && !locksFirst(MD) && namesOwnField(MD))
-      ban(S, MD->getLocation(), "a monitor method that does not lock first",
-          "begin it with std::scoped_lock g(m_); on the monitor's mutex");
+      refuse(S, MD->getLocation(), Rule::MonitorMethodDoesNotLockFirst);
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     checkLifetimeBoundSignature(S, FD);
@@ -8960,11 +8850,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     for (const ParmVarDecl *P : FD->parameters())
       if (!P->getType()->isReferenceType() &&
           holdsDestructingTrusted(P->getType()))
-        ban(S, P->getLocation(),
-            "a by-value parameter holding an __unsafe object whose destructor "
-            "runs code",
-            "take it by reference; the caller destroys a parameter after the "
-            "callee's locals");
+        refuse(S, P->getLocation(), Rule::UnsafeParamByValue, {nameOf(P)});
     // The library assigns, swaps and compares an object with itself
     // (swap_ranges of a range with itself): code it calls that way cannot
     // assume two parameters are different objects.
@@ -8979,26 +8865,20 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
         (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator() ||
          (MD->getOverloadedOperator() == OO_Equal &&
           (MD->isTemplated() || MD->getPrimaryTemplate()))))
-      ban(S, FD->getLocation(), "a hand-written copy or move assignment",
-          "the library assigns an object to itself; write = default and "
-          "let each member assign itself");
+      refuse(S, FD->getLocation(), Rule::HandWrittenAssignment,
+             {FD->getQualifiedNameAsString()});
     // A destructor that throws leaves containers holding a destroyed element
     // (libc++'s deque counts it as live), and every scope exit becomes an
     // exception edge.
     if (const auto *DD = dyn_cast<CXXDestructorDecl>(FD))
       if (const auto *Proto = DD->getType()->getAs<FunctionProtoType>();
           Proto && Proto->getExceptionSpecType() == EST_NoexceptFalse)
-        ban(S, FD->getLocation(), "a destructor that can throw",
-            "a throwing destructor leaves a container holding a destroyed "
-            "element; report the error another way");
+        refuse(S, FD->getLocation(), Rule::ThrowingDestructor,
+               {nameOf(DD->getParent())});
     if (FD->getIdentifier() &&
         ((FD->getName() == "swap" && swapPlacesMayAlias(S.Context, FD)) ||
          FD->getName() == "iter_swap" || FD->getName() == "iter_move"))
-      ban(S, FD->getLocation(), "a swap, iter_swap or iter_move of our own",
-          "the library calls it with an object and itself; use the "
-          "standard one, which moves member by member, or a swap whose "
-          "parameters cannot name one object (another type, by non-const "
-          "reference)");
+      refuse(S, FD->getLocation(), Rule::SwapIterSwapIterMoveOurOwn);
     switch (FD->getOverloadedOperator()) {
     case OO_EqualEqual:
     case OO_ExclaimEqual:
@@ -9010,19 +8890,14 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       if (llvm::any_of(FD->parameters(), isWritableRefParam) ||
           (isa<CXXMethodDecl>(FD) && cast<CXXMethodDecl>(FD)->isInstance() &&
            !cast<CXXMethodDecl>(FD)->isConst()))
-        ban(S, FD->getLocation(), "a comparison operator that can write",
-            "the library compares an object with itself; make it const "
-            "and take const references");
+        refuse(S, FD->getLocation(), Rule::ComparisonOperatorCanWrite);
       break;
     default:
       break;
     }
     if (isGrowingIterator(
             stdRecordName(FD->getReturnType().getNonReferenceType())))
-      ban(S, FD->getLocation(),
-          "returning std::back_inserter, std::inserter or a stream iterator",
-          "write std::back_inserter(out) directly as the algorithm's "
-          "argument");
+      refuse(S, FD->getLocation(), Rule::ReturningStdBackInserterStdInserterStream);
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
         Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
       checkViewFieldsDistinct(S, Ctor);
@@ -9055,11 +8930,8 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     if ((R->isReferenceType() || R->isPointerType() ||
          lifetimes::isPointerLikeType(R)) &&
         !Names && !NothingToName && !lifetimes::getSafeCXXTrustedClassOf(FD))
-      ban(S, FD->getLocation(),
-          "an __unsafe function that returns a reference, pointer or view "
-          "without saying what it borrows from",
-          "its body is not checked, so mark the parameters (or this) it "
-          "borrows from with [[clang::lifetimebound]]");
+      refuse(S, FD->getLocation(), Rule::UnsafeFunctionReturnsBorrow,
+             {nameOf(FD)});
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
         Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
       ban(S, FD->getLocation(), "an __unsafe constructor of a view class",
@@ -9067,8 +8939,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     if (FD->isVariadic())
-      ban(S, FD->getLocation(), "a C variadic function",
-          "use a variadic template");
+      refuse(S, FD->getLocation(), Rule::CVariadicFunction);
     // The body of a defaulted or deleted function is compiler-generated.
     if (FD->isDefaulted())
       return;
@@ -9076,15 +8947,9 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     // destroyed.
     if (isa<CXXConstructorDecl, CXXDestructorDecl>(FD) &&
         isa_and_nonnull<CXXTryStmt>(FD->getBody()))
-      ban(S, FD->getLocation(),
-          "a function-try-block on a constructor or destructor",
-          "its handler runs after the members are destroyed; catch inside the "
-          "body");
+      refuse(S, FD->getLocation(), Rule::FunctionTryBlockConstructorDestructor);
     if (isa<CXXConversionDecl>(FD) && containsBorrow(FD->getReturnType()))
-      ban(S, FD->getLocation(),
-          "a conversion operator to a reference, pointer or view",
-          "the borrow checker does not see implicit conversions; write a named "
-          "method");
+      refuse(S, FD->getLocation(), Rule::ConversionOperatorReferencePointerView);
     // A target of [[clang::lifetime_capture_by]] is Rust's `'s: 'out`: the
     // body may store into it only borrows of the parameters that name it
     // (the lifetime checker holds it to that), and callers take it to
@@ -9093,24 +8958,15 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       if (isMutableBorrowRef(P->getType()) &&
           !isUnchangedForwardingRef(S, FD, P) &&
           !lifetimes::isCaptureByTarget(FD, P))
-        ban(S, P->getLocation(),
-            "a parameter that is a non-const reference to a reference, "
-            "pointer, view or iterator",
-            ("return the new view or iterator instead, or mark the "
-             "parameters it stores with [[clang::lifetime_capture_by(" +
-             (P->getName().empty() ? StringRef("out") : P->getName()) + ")]]")
-                .str());
+        refuse(S, P->getLocation(), Rule::ParamRepointsCallerView,
+               {P->getName().empty() ? std::string("out") : nameOf(P)});
     // Capturing into a copy the caller never sees says nothing.
     for (const ParmVarDecl *P : FD->parameters())
       if (lifetimes::isCaptureByTarget(FD, P)) {
         QualType PT = P->getType();
         if (!PT->isReferenceType() && !PT->isPointerType() &&
             !lifetimes::isPointerLikeType(PT))
-          ban(S, P->getLocation(),
-              "a [[clang::lifetime_capture_by]] target that is a parameter "
-              "taken by value",
-              "the caller never sees what is stored in its own copy; take "
-              "it by non-const reference");
+          refuse(S, P->getLocation(), Rule::ClangLifetimeCaptureTargetParameterTaken);
       }
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType PT = P->getType(), PObj = PT.getNonReferenceType();
@@ -9122,23 +8978,15 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       if (!Callable && ((containsBorrow(PT) && !isTrackedBorrow(PT)) ||
                         (PT->isReferenceType() && containsBorrow(PObj) &&
                          !isTrackedBorrow(PObj))))
-        ban(S, P->getLocation(),
-            "a parameter whose type holds a borrow inside a class",
-            "take the reference, view or iterator as a parameter of its own");
+        refuse(S, P->getLocation(), Rule::ParameterWhoseTypeHoldsBorrowInside);
     }
     if (isMutableBorrowRef(FD->getReturnType()))
-      ban(S, FD->getLocation(),
-          "returning a non-const reference to a reference, pointer, view or "
-          "iterator",
-          "return the view or iterator by value");
+      refuse(S, FD->getLocation(), Rule::ReturningNonConstReferenceReferencePointer);
     for (const ParmVarDecl *P : FD->parameters())
       if (P->hasDefaultArg() && !P->hasUnparsedDefaultArg() &&
           !P->hasUninstantiatedDefaultArg() && containsBorrow(P->getType()) &&
           makesTemporary(P->getDefaultArg()))
-        ban(S, P->getLocation(),
-            "a default argument that makes a temporary for a borrow",
-            "the temporary is gone when the call returns; take an owning "
-            "value, or default to a string literal");
+        refuse(S, P->getLocation(), Rule::DefaultArgumentMakesTemporaryForBorrow);
     for (const ParmVarDecl *P : FD->parameters())
       if (DisallowedStd Bad = disallowedStdType(P->getType()))
         banStdType(S, P->getLocation(), Bad);
@@ -9146,10 +8994,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       banStdType(S, FD->getLocation(), Bad);
     QualType R = FD->getReturnType();
     if (containsBorrow(R) && !isTrackedBorrow(R))
-      ban(S, FD->getLocation(),
-          "returning a class that holds a reference, pointer, view or "
-          "iterator",
-          "return the reference, view or iterator itself, or an owning value");
+      refuse(S, FD->getLocation(), Rule::ReturningClassHoldsReferencePointerView);
   }
   // A delegating constructor's contract would have to be checked against
   // the target's; it is simpler to set the fields directly.
@@ -9211,9 +9056,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
         // make a temporary: the view would borrow it past the constructor.
         if (lifetimes::isSafeCXXViewClass(Ctor->getParent()) &&
             makesTemporary(I->getInit()))
-          ban(S, I->getSourceLocation(),
-              "a view class initializer that makes a temporary",
-              "the view would outlive it; take what it borrows as a parameter");
+          refuse(S, I->getSourceLocation(), Rule::ViewClassInitializerMakesTemporary);
       }
   SafeCXXCheckUseAfterMove(S, AC);
   NullChecker(S, AC).run();
@@ -9300,9 +9143,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   if (!isTrusted(S, RD->getLocation())) {
     for (const CXXBaseSpecifier &B : RD->bases())
       if (isMonitorClass(B.getType()->getAsCXXRecordDecl()))
-        ban(S, B.getBeginLoc(), "a class derived from a monitor",
-            "its fields would be reached without the lock; hold the "
-            "monitor as a field");
+        refuse(S, B.getBeginLoc(), Rule::ClassDerivedMonitor);
     if (isMonitorClass(RD)) {
       unsigned Mutexes = 0;
       for (const FieldDecl *F : RD->fields()) {
@@ -9312,8 +9153,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
               "other code would reach it without the lock");
       }
       if (Mutexes > 1)
-        ban(S, RD->getLocation(), "a monitor with more than one mutex",
-            "one mutex guards every field");
+        refuse(S, RD->getLocation(), Rule::MonitorMoreOneMutex);
       if (RD->getNumBases())
         ban(S, RD->getLocation(), "a monitor with a base class",
             "the base's members are not guarded by the monitor's lock");
@@ -9323,8 +9163,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       for (const Decl *M : RD->decls())
         if (const auto *Nested = dyn_cast<CXXRecordDecl>(M);
             Nested && !Nested->isImplicit())
-          ban(S, Nested->getLocation(), "a class nested in a monitor",
-              "it reaches the fields without the lock; declare it outside");
+          refuse(S, Nested->getLocation(), Rule::ClassNestedMonitor);
     }
   }
   // A class of our own standing in for char_traits or an allocator is
@@ -9333,9 +9172,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     for (const CXXBaseSpecifier &B : RD->bases()) {
       StringRef N = stdRecordName(B.getType());
       if (N == "char_traits" || N == "allocator")
-        ban(S, B.getBeginLoc(), "a char_traits or allocator of our own",
-            "the library trusts it for lengths and memory; use the standard "
-            "one");
+        refuse(S, B.getBeginLoc(), Rule::CharTraitsAllocatorOurOwn);
     }
   // A checked class derived from an __unsafe one would reach its fields.
   if (!isTrusted(S, RD->getLocation()) && !isTrustedClass(RD) &&
@@ -9392,24 +9229,16 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
         if (!Has)
           Missing += (Missing.empty() ? "" : ", ") + std::string(Name);
       if (!Missing.empty())
-        ban(S, RD->getLocation(),
-            ("an __unsafe class with a raw pointer field and its own "
-             "destructor that does not declare its " +
-             Missing)
-                .c_str(),
-            "a copy or move the compiler writes copies the pointer, and both "
-            "destructors free it (a double free); write each one, or "
-            "= delete it, or = default it if the pointer does not own");
+        refuse(S, RD->getLocation(), Rule::UnsafeClassCopiesPointer,
+               {nameOf(RD), Missing});
     }
     for (const FieldDecl *F : RD->fields()) {
       if (isRawTrustedField(F))
         continue;
       QualType T = F->getType();
       if (isIndeterminateByDefault(T) && !F->hasInClassInitializer())
-        ban(S, F->getLocation(),
-            ("a field without a default value ('" + F->getName().str() + "')")
-                .c_str(),
-            "give it one, as in bool flag = false; or int n{};");
+        refuse(S, F->getLocation(), Rule::FieldWithoutDefault,
+               {nameOf(F), fieldWithDefault(S, F)});
       if (DisallowedStd Bad = disallowedStdType(T))
         banStdType(S, F->getLocation(), Bad);
     }
@@ -9420,7 +9249,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     return;
   if (RD->isUnion()) {
     if (!isOwnerStorageUnion(RD))
-      ban(S, RD->getLocation(), "a union", "use std::variant");
+      refuse(S, RD->getLocation(), Rule::Union);
     return;
   }
   // A view class is a plain bundle of borrows and scalars: no user code runs
@@ -9428,28 +9257,26 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   // and no field hides a borrow or a plain value from the checker.
   if (lifetimes::isSafeCXXViewClass(RD)) {
     auto Plain = [&](SourceLocation Loc, StringRef What) {
-      ban(S, Loc, What,
-          "a view class is a plain bundle of references, views, iterators and "
-          "scalars");
+      refuse(S, Loc, Rule::ViewClassMember, {What.str(), nameOf(RD)});
       noteInferredViewClass(S, RD);
     };
     if (const CXXDestructorDecl *D = RD->getDestructor();
         D && D->isUserProvided())
-      Plain(D->getLocation(), "a destructor in a view class");
+      Plain(D->getLocation(), "a destructor");
     for (const CXXConstructorDecl *C : RD->ctors())
       if (C->isCopyOrMoveConstructor() && C->isUserProvided())
-        Plain(C->getLocation(), "a copy or move constructor in a view class");
+        Plain(C->getLocation(), "a copy or move constructor");
     for (const CXXMethodDecl *M : RD->methods()) {
       // Any written operator=, even from a value that holds no borrow (an
       // appending output iterator's *it = c), so that v = x always rebinds.
       if (M->getOverloadedOperator() == OO_Equal && !M->isImplicit() &&
           !M->isDefaulted())
-        Plain(M->getLocation(), "an assignment operator in a view class");
+        Plain(M->getLocation(), "an assignment operator");
       if (M->isVirtual())
-        Plain(M->getLocation(), "a virtual method in a view class");
+        Plain(M->getLocation(), "a virtual method");
     }
     if (RD->getNumBases() != 0)
-      Plain(RD->getLocation(), "a base class of a view class");
+      Plain(RD->getLocation(), "a base class");
     for (const FieldDecl *F : RD->fields()) {
       QualType T = F->getType();
       // A view class field joins its borrows into the outer view's one
@@ -9466,11 +9293,11 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       // elements borrow); a view class field carries one borrow only.
       if (OK && !lifetimes::getSafeCXXViewSource(T).isNull())
         Plain(F->getLocation(),
-              "a span or iterator over views as a field of a view class");
+              "a span or iterator over views as a field");
       else if (!OK && T->isArrayType())
-        Plain(F->getLocation(), "an array field in a view class");
+        Plain(F->getLocation(), "an array field");
       else if (!OK)
-        Plain(F->getLocation(), "a field of class type in a view class");
+        Plain(F->getLocation(), "a field of class type");
     }
   }
   // A view class's bases are view classes or empty: a base with fields could
@@ -9479,72 +9306,54 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     for (const CXXBaseSpecifier &B : RD->bases())
       if (const auto *BR = B.getType()->getAsCXXRecordDecl();
           BR && !lifetimes::isSafeCXXViewClass(BR) && !BR->isEmpty()) {
-        ban(S, B.getBeginLoc(), "a view class with a base that is not a view",
-            "make the base a view class, or hold it as a field");
+        refuse(S, B.getBeginLoc(), Rule::ViewClassBaseNotView);
         noteInferredViewClass(S, RD);
       }
   for (const FieldDecl *F : RD->fields()) {
     QualType T = F->getType();
     if (hasAliasUnsafeCallableArg(T))
-      ban(S, F->getLocation(),
-          "a comparator of writable reference parameters as a template "
-          "argument",
-          "the library may pass the same object twice; take parameters by "
-          "value or const reference");
+      refuse(S, F->getLocation(), Rule::WritableComparatorType,
+             {nameOf(F)});
     // A heap object is not zeroed, and inherited, defaulted and out-of-line
     // constructors leave fields unset: every scalar field says its value.
     if (isIndeterminateByDefault(T) && !F->hasInClassInitializer())
-      ban(S, F->getLocation(),
-          ("a field without a default value ('" + F->getName().str() + "')")
-              .c_str(),
-          "give it one, as in bool flag = false; or int n{};");
+      refuse(S, F->getLocation(), Rule::FieldWithoutDefault,
+             {nameOf(F), fieldWithDefault(S, F)});
     if (F->isMutable())
-      ban(S, F->getLocation(), "a 'mutable' field",
-          "const methods must not change the object");
+      refuse(S, F->getLocation(), Rule::MutableField);
     if (DisallowedStd Bad = disallowedStdType(T))
       banStdType(S, F->getLocation(), Bad);
     // A view class holds a view by value: a reference to a view can be a
     // reference to a temporary view.
     if (lifetimes::isSafeCXXViewClass(RD) && T->isReferenceType() &&
         containsBorrow(T.getNonReferenceType())) {
-      ban(S, F->getLocation(), "a view class field that refers to a view",
-          "hold the view by value");
+      refuse(S, F->getLocation(), Rule::ViewClassFieldRefersView);
       noteInferredViewClass(S, RD);
     }
     // A view class holds borrows and plain values: an owning field would be
     // something its own borrows could point into, which a copy breaks.
     if (lifetimes::isSafeCXXViewClass(RD) && !containsBorrow(T) &&
         T.isDestructedType()) {
-      ban(S, F->getLocation(), "an owning field in a view class",
-          "a view class holds only borrows and plain values");
+      refuse(S, F->getLocation(), Rule::OwningFieldViewClass);
       noteInferredViewClass(S, RD);
     }
     // A class with lifetime parameters says which one each borrow is under.
     if (lifetimes::getLifetimeParams(RD) && containsBorrow(T) &&
         !F->hasAttr<LifetimeFieldAttr>())
-      ban(S, F->getLocation(),
-          "a field holding a reference, pointer, view or iterator without "
-          "[[clang::lifetime(p)]] in a class with lifetime parameters",
-          "say which lifetime parameter it borrows under, as in "
-          "[[clang::lifetime(a)]]");
+      refuse(S, F->getLocation(), Rule::FieldHoldingReferencePointerViewIterator);
     llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
     if ((containsBorrow(T) || holdsLifetimeParamsClass(T, Seen)) &&
         !lifetimes::isSafeCXXViewClass(RD) && !isOwnerStorageField(F))
       // A borrow stored in an object outlives anything the analysis can
       // follow. Owning types and indices can be stored.
-      ban(S, F->getLocation(),
-          "a field holding a raw pointer, reference or view",
-          "store an owning type (std::string, std::vector, std::unique_ptr, "
-          "std::shared_ptr) or an index, or to keep the borrow, mark the "
-          "class [[gsl::Pointer]] ([[clang::lifetime_params]] for several "
-          "borrows) and give it a constructor taking what it borrows");
+      refuse(S, F->getLocation(), Rule::FieldBorrow,
+             {nameOf(F), RD->isStruct() ? "struct" : "class", nameOf(RD),
+              borrowAsReference(S, RD, F)});
   }
   // Brace initialization sets an aggregate's fields from outside the class.
   if (lifetimes::isSafeCXXOwnerClass(RD) && RD->hasDefinition() &&
       RD->isAggregate())
-    ban(S, RD->getLocation(), "an aggregate [[gsl::Owner]] class",
-        "give it a constructor; brace initialization would set its fields "
-        "from outside the class");
+    refuse(S, RD->getLocation(), Rule::AggregateGslOwnerClass);
   // A copy or move the compiler writes copies the raw pointer, and both
   // objects then free it. One the class writes touches the storage, so it is
   // '__unsafe' and the class answers for it.
@@ -9562,10 +9371,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
              CompilerWritten(M);
     });
     if (Bad)
-      ban(S, RD->getLocation(),
-          "a [[gsl::Owner]] class with its own destructor or raw pointer "
-          "storage, and a copy or move the compiler writes",
-          "delete it, or write it in a method marked '__unsafe'");
+      refuse(S, RD->getLocation(), Rule::GslOwnerClassOwnDestructorRaw);
   }
 }
 
@@ -9597,10 +9403,7 @@ void clang::SafeCXXCheckDefaulted(Sema &S, const FunctionDecl *FD,
   const auto *C = dyn_cast<CXXConstructorDecl>(MD);
   if ((C && C->isCopyOrMoveConstructor()) || MD->isCopyAssignmentOperator() ||
       MD->isMoveAssignmentOperator())
-    ban(S, DefaultLoc,
-        "a [[gsl::Owner]] class with its own destructor or raw pointer "
-        "storage, and a copy or move the compiler writes",
-        "delete it, or write it in a method marked '__unsafe'");
+    refuse(S, DefaultLoc, Rule::GslOwnerClassOwnDestructorRaw);
 }
 
 void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
@@ -9621,18 +9424,12 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
     bool MaybeTable = isImmutableStatic(VD, true) && VD->getInit();
     if (!MaybeTable && !VD->isConstexpr() && !isStringConstantVar(VD) &&
         containsBorrow(VD->getType()))
-      ban(S, VD->getLocation(),
-          "a static or global that holds a reference, pointer, view or "
-          "iterator",
-          "keep an owning value, or make it constexpr from a literal where "
-          "it is declared (static constexpr std::string_view k = \"...\")");
+      refuse(S, VD->getLocation(), Rule::StaticGlobalHoldsReferencePointerView);
     // Statics are destroyed in an order nobody checks; user code run then
     // can read one that is already gone.
     if (!isPlainStaticType(VD->getType()))
-      ban(S, VD->getLocation(),
-          "a static or global whose destructor may run user code",
-          "statics hold trivially destructible values, strings and library "
-          "containers of those; make it a local of main otherwise");
+      refuse(S, VD->getLocation(), Rule::StaticWithDestructor,
+             {nameOf(VD)});
   }
   if (!VD->hasGlobalStorage() || VD->isConstexpr() ||
       VD->getType().isConstQualified() || isTrusted(S, VD->getLocation()) ||
@@ -9673,9 +9470,7 @@ void clang::SafeCXXCheckVar(Sema &S, const VarDecl *VD) {
       }
   }
   // Any function could modify it while a caller holds a borrow into it.
-  ban(S, VD->getLocation(), "a mutable global or static variable",
-      "pass it as a parameter, make it const, or for a number, bool or "
-      "enum shared across threads use std::atomic<T>");
+  refuse(S, VD->getLocation(), Rule::MutableGlobal, {nameOf(VD)});
 }
 
 bool clang::SafeCXXIsUnsafeFunction(const Decl *D) { return isSuppressed(D); }
@@ -9704,9 +9499,7 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
     }
   if (!Written || S.getPreprocessor().isMacroDefined("_LIBCPP_VERSION"))
     return;
-  ban(S, Written->getLocation(), "a standard library other than libc++",
-      "its bounds checks come from libc++'s hardening, which this library "
-      "lacks; build with -stdlib=libc++ (safec++ does)");
+  refuse(S, Written->getLocation(), Rule::StandardLibraryLibc);
 }
 
 // -fsafe-cxx-check-effect-notes: names each standard library member this file
@@ -9848,10 +9641,7 @@ void clang::SafeCXXCheckContractRedecls(Sema &S) {
         const auto *A = R->getAttr<LifetimeContractAttr>();
         std::string C = A ? N(A->bindings_begin(), A->bindings_end()) : "";
         if (Seen && *Seen != C) {
-          ban(S, R->getLocation(),
-              "declarations that disagree about [[clang::lifetimes]]",
-              "a caller would believe the one it sees; write the same "
-              "contract on every declaration");
+          refuse(S, R->getLocation(), Rule::DeclarationsDisagreeAboutClangLifetimes);
           return true;
         }
         Seen = C;
@@ -9866,10 +9656,7 @@ void clang::SafeCXXCheckContractRedecls(Sema &S) {
         const auto *A = T->getAttr<LifetimeParamsAttr>();
         std::string P = A ? N(A->params_begin(), A->params_end()) : "";
         if (Seen && *Seen != P) {
-          ban(S, T->getLocation(),
-              "declarations of a class that disagree about "
-              "[[clang::lifetime_params]]",
-              "write the same lifetime parameters on every declaration");
+          refuse(S, T->getLocation(), Rule::DeclarationsClassDisagreeAboutClangLifetime);
           return true;
         }
         Seen = P;
@@ -10044,11 +9831,7 @@ void clang::SafeCXXCheckStaticTable(Sema &S, const VarDecl *VD) {
   if (!VD->isLocalVarDecl())
     V.TraverseStmt(const_cast<Expr *>(VD->getInit()));
   if (!isStaticConstTableVar(VD))
-    ban(S, VD->getLocation(),
-        "a static that holds a pointer or reference to something other than "
-        "a static const table, a string literal or null",
-        "point only at const statics built at compile time (no mutable "
-        "field), or store an index");
+    refuse(S, VD->getLocation(), Rule::StaticHoldsPointerReferenceSomethingStatic);
 }
 
 void clang::SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD) {
@@ -10060,6 +9843,5 @@ void clang::SafeCXXCheckGlobalInit(Sema &S, const VarDecl *VD) {
       VD->hasConstantInitialization() || isTrusted(S, VD->getLocation()) ||
       isSuppressed(VD) || VD->isTemplated())
     return;
-  ban(S, VD->getLocation(), "a global built at run time",
-      "make it constexpr, or a static inside the function that needs it");
+  refuse(S, VD->getLocation(), Rule::GlobalBuiltAtRunTime);
 }
