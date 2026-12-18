@@ -24,19 +24,11 @@ Safe C and Safe C++ are a static analyzer you run next to the compiler you use t
 
 ## How it works
 
-- **It's still C and C++.** You write a checked subset of the language you already use. The parts that can't be checked (`new`, raw pointer math, unchecked casts) are refused, and each error comes with a suggested fix.
-- **C++ needs almost no annotations.** Most of a port is ordinary C++ with a few rewrites. C needs ownership annotations like `_Owned` and `__counted_by`.
+- **A verifiably safe subset of ISO C and C++.** Footguns like `new` / `delete`, pointer math and dangling references are refused, and each error guides you to a safe replacement, usually a small rewrite into plain C or C++.
+- **A borrow checker.** Lifetimes are inferred, as in Rust. Where inference isn't enough, you write them out with compiler annotations (`[[clang::lifetimebound]]` and `[[clang::lifetime_params]]` in C++; in C, ownership macros like `_Owned` plus bounds annotations like `__counted_by`).
+- **Adopt it with no risk.** `safecc` / `safec++ -fsyntax-only` runs next to your existing compiler (gcc, clang, MSVC) and gives you a list of errors. It generates no files, so your build stays as it is.
+- **Or use it as your compiler.** It then adds run-time bounds checks where indexing can't be proven safe at compile time: 0% to 9% overhead in our ports. In C, hot functions can prove their bounds instead (`__bounds_proven`) or opt out with `__unsafe`.
 - **One file at a time.** Checked and unchecked files link together. Code you can't check yet goes in `__unsafe`.
-- **About as fast as Rust.** Everything is checked at compile time except bounds, which are checked at run time.
-- **Check only, if you want.** `safec++ -fsyntax-only file.cpp` gives you the list of errors and leaves your build alone.
-
-## Install
-
-```sh
-brew install safe-c-project/tap/safe-c    # macOS arm64, Linux
-```
-
-Or the [installer script](https://safe-c-project.github.io/docs/install/), or a package from [releases](https://github.com/safe-c-project/safe-c/releases) (macOS, Linux, and a check-only Windows package for Safe C++).
 
 **Coding agents** (Claude Code, Codex, Cursor): the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) have the agent ask what you want first (an assessment, a one-file pilot, the whole project, or new code only), then compile and apply the fix each error suggests. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
 
