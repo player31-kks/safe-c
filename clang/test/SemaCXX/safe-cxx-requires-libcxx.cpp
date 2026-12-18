@@ -7,7 +7,7 @@
 
 #ifndef NO_STD
 #include <vector>
-// other-error@Inputs/safe-cxx-other-stdlib/vector:* {{a standard library other than libc++ is not allowed in Safe C++; its bounds checks come from libc++'s hardening}}
+// other-error@Inputs/safe-cxx-other-stdlib/vector:* {{a standard library other than libc++ is not allowed; its bounds checks come from libc++'s hardening}}
 int f(std::vector<int> &v) { return v[0]; } // unchecked with that library
 #else
 // A file with no standard headers needs no library.

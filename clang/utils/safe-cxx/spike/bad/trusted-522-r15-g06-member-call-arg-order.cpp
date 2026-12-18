@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // member function of a trusted class taking a by-value Watch and a const& to a
 // temporary
 #ifndef __SAFE_CXX__

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'setsockopt' is not allowed in Safe C++
+// expect: raw pointer passed to 'setsockopt'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The length is not the timeval's.
 #include <sys/socket.h>
 #include <sys/time.h>

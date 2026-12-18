@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'getsockopt' is not allowed in Safe C++; use safe::socket_error (SO_ERROR) from <safe/fd.hpp>
+// expect: raw pointer passed to 'getsockopt'; it reads or writes through the pointer with no bounds check [SCX0029]
 // getsockopt(SO_ERROR, &err, &errlen) with a fresh length was once accepted.
 #include <sys/socket.h>
 int main() {

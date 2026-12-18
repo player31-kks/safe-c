@@ -1,4 +1,4 @@
-// expect: an iterator range whose ends may come from different containers
+// expect: this range's two iterators may come from different containers; a loop from one to the other could run off the end [SCX0003]
 // A view class whose constructor takes the ends by different types.
 #include <vector>
 #include <iterator>

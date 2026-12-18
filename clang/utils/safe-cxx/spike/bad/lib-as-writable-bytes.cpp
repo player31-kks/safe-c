@@ -1,4 +1,4 @@
-// expect: 'as_writable_bytes' is not allowed in Safe C++
+// expect: 'as_writable_bytes' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 // Writable bytes could put an invalid representation into a bool (#179).
 #include <cstddef>
 #include <span>

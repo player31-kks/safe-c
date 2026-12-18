@@ -4,14 +4,14 @@
 // writes copies the pointer, and both destructors then free it.
 // RUN: %clang_cc1 -std=c++20 -fsyntax-only -fsafe-cxx -verify %s
 
-class __unsafe NoneDeclared { // expected-error {{an __unsafe class with a raw pointer field and its own destructor that does not declare its copy constructor, copy assignment, move constructor, move assignment is not allowed in Safe C++}}
+class __unsafe NoneDeclared { // expected-error {{'NoneDeclared' has a raw pointer field and its own destructor but no copy constructor,}}
   int *d;
 public:
   __unsafe NoneDeclared() : d(new int(7)) {}
   __unsafe ~NoneDeclared() { delete d; }
 };
 
-class __unsafe CopyOnly { // expected-error {{does not declare its move constructor, move assignment is not allowed}}
+class __unsafe CopyOnly { // expected-error {{'CopyOnly' has a raw pointer field and its own destructor but no move constructor, move}}
   int *d;
 public:
   __unsafe CopyOnly() : d(new int(7)) {}
@@ -51,10 +51,21 @@ public:
 };
 
 // A template is checked when it is instantiated.
-template <class T> class __unsafe Holder { // expected-error {{does not declare its copy constructor}}
+template <class T> class __unsafe Holder { // expected-error {{'Holder' has a raw pointer field and its own destructor but no copy constructor, copy}}
   T *p;
 public:
   __unsafe Holder() : p(new T()) {}
   __unsafe ~Holder() { delete p; }
 };
 void use() { Holder<int> h; (void)h; } // expected-note {{in instantiation of template class}}
+
+// Safe C++ fix notes.
+// expected-note@7 {{write each of them}}
+// expected-note@7 {{or = delete them}}
+// expected-note@7 {{or = default them, if the pointer does not own what it points to}}
+// expected-note@14 {{write each of them}}
+// expected-note@14 {{or = delete them}}
+// expected-note@14 {{or = default them, if the pointer does not own what it points to}}
+// expected-note@54 {{write each of them}}
+// expected-note@54 {{or = delete them}}
+// expected-note@54 {{or = default them, if the pointer does not own what it points to}}

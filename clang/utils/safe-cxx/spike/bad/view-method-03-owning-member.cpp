@@ -1,4 +1,4 @@
-// expect: a field of class type in a view class
+// expect: a field of class type in view class 'Named'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
 #include <string>
 #include <string_view>
 class [[gsl::Pointer]] Named {

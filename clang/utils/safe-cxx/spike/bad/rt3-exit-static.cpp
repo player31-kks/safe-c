@@ -1,4 +1,4 @@
-// expect: 'exit' is not allowed in Safe C++; it is not on the Safe C++ library list
+// expect: 'exit' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 #include <thread>
 #include <cstdlib>
 #include <cstdio>

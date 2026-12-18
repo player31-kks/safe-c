@@ -1,4 +1,4 @@
-// expect: a call that may change memory a borrow still in use points into
+// expect: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 // Swapping a std::unique_ptr field with a local while a reference to its
 // object is live hands the object to the local, which frees it at the end of
 // the block.

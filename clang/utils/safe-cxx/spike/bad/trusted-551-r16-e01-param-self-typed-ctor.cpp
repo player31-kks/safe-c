@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'a' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value optional<Mix> parameter; Mix's only borrowing member is a non-copy
 // constructor taking const Mix& (skipped as "copy")
 #ifndef __SAFE_CXX__

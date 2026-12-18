@@ -147,38 +147,54 @@ struct NodeView {
 void both(NodeView a, NodeView b);
 void overlap(std::vector<Node> &v) {
   NodeView a(v);
-  both(a, a); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  both(a, a); // expected-error {{'a' overlaps another argument the call can write through; the write could change or free}}
 }
 void container(std::vector<Node> &n) {
   std::vector<NodeView> v;
   NodeView a(n);
   v.push_back(a);
-  v.push_back(a); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  v.push_back(a); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 
 struct WithDtor {
   const int &r; // expected-note {{'WithDtor' is a view class because field 'r' holds a reference or view}}
   explicit WithDtor(const int &r) : r(r) {}
-  ~WithDtor() {} // expected-error {{a destructor in a view class is not allowed in Safe C++}}
+  ~WithDtor() {} // expected-error {{a destructor in view class 'WithDtor'; a view class is copied freely, so it holds only}}
 };
 struct WithAssign {
   std::string_view in; // expected-note {{'WithAssign' is a view class because field 'in' holds a reference or view}}
   explicit WithAssign(std::string_view s) : in(s) {}
-  void operator=(std::string_view s) { in = s; } // expected-error {{an assignment operator in a view class is not allowed in Safe C++}} expected-error {{changing what a view class borrows is not allowed in Safe C++}}
+  void operator=(std::string_view s) { in = s; } // expected-error {{an assignment operator in view class 'WithAssign'; a view class is copied freely, so it}} expected-error {{changing what a view class borrows is not allowed; the checker checks its borrows only}}
 };
 struct Agg {
   const int &r; // expected-note {{'Agg' is a view class because field 'r' holds a reference or view}}
 };
 int agg(const int &x) {
-  Agg a{x}; // expected-error {{building a view class without its constructor is not allowed in Safe C++}}
+  Agg a{x}; // expected-error {{building a view class without its constructor is not allowed; the constructor is where}}
   (void)a;
   return 0;
 }
 
 struct Raw {
-  int *p = nullptr; // expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
+  int *p = nullptr; // expected-error {{field 'p' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
 };
-union U { // expected-error {{a union is not allowed in Safe C++}}
+union U { // expected-error {{a union is not allowed; nothing records which member is live, so a read could use another}}
   std::string_view s;
   int n;
 };
+
+// Safe C++ fix notes.
+// expected-note@98 {{pass the object once}}
+// expected-note@98 {{or copy what the call needs into a local first}}
+// expected-note@104 {{keep views that overlap in separate containers}}
+// expected-note@104 {{or store indices}}
+// expected-note@110 {{keep 'WithDtor' a plain bundle of references, views, iterators and scalars}}
+// expected-note@115 {{keep 'WithAssign' a plain bundle of references, views, iterators and scalars}}
+// expected-note@127 {{keep the borrow as a reference: declare 'p' as [[clang::lifetime(src)]] int &, mark 'Raw'}}
+// expected-note@127 {{or store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@127 {{or store an index into the container it points into}}
+
+// Safe C++ fix notes.
+// expected-note@115 {{build a new one; its borrows are set in its constructor's member initializers}}
+// expected-note@121 {{give the class a constructor taking what it borrows}}
+// expected-note@129 {{use std::variant}}

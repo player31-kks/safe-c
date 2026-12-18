@@ -6,13 +6,28 @@
 #include <safe-cxx-mock-library.h>
 
 void f(std::vector<int> &v, std::vector<int> &w) {
-  // expected-error@+3 {{an argument that overlaps a mutable reference argument}}
+  // expected-error@+3 {{'w.begin()' overlaps another argument the call can write through; the write could change}}
   // expected-error@+2 {{an algorithm writing through a plain output iterator}}
-  // expected-error@+1 {{an iterator range that is not X.begin(), X.end() is not allowed in Safe C++}}
+  // expected-error@+1 {{an iterator range that is not X.begin(), X.end() is not allowed; nothing checks that the}}
   std::copy(v.begin(), w.end(), w.begin());
-  std::copy(v.begin(), v.end(), w.begin()); // expected-error {{an algorithm writing through a plain output iterator is not allowed in Safe C++}}
-  // expected-error@+1 {{an iterator range whose ends may come from different containers}}
-  std::equal(v.begin(), v.end(), w.begin()); // expected-error {{an algorithm that reads a second range given only by its start is not allowed in Safe C++}}
+  std::copy(v.begin(), v.end(), w.begin()); // expected-error {{an algorithm writing through a plain output iterator is not allowed; nothing stops it at}}
+  // expected-error@+1 {{this range's two iterators may come from different containers; a loop from one to the}}
+  std::equal(v.begin(), v.end(), w.begin()); // expected-error {{an algorithm that reads a second range given only by its start is not allowed; nothing}}
   auto it = v.begin();
-  std::ranges::advance(it, w.begin()); // expected-error {{passing a reference, view or iterator variable to be changed is not allowed in Safe C++}}
+  std::ranges::advance(it, w.begin()); // expected-error {{'it' is passed to be changed, and it holds a reference, view or iterator; the callee}}
 }
+
+// Safe C++ fix notes.
+// expected-note@12 {{pass the object once}}
+// expected-note@12 {{or copy what the call needs into a local first}}
+// expected-note@15 {{take both ends from the same container: v.begin(), v.end()}}
+// expected-note@17 {{assign the new value where it is declared}}
+
+// Safe C++ fix notes.
+// expected-note@12 {{pass the whole container}}
+// expected-note@12 {{or std::span(v).subspan(i, n), to a std::ranges algorithm}}
+// expected-note@12 {{write to std::back_inserter(out)}}
+// expected-note@12 {{or use the container's assign}}
+// expected-note@13 {{write to std::back_inserter(out)}}
+// expected-note@13 {{or use the container's assign}}
+// expected-note@15 {{use the std::ranges form, which takes both whole ranges}}

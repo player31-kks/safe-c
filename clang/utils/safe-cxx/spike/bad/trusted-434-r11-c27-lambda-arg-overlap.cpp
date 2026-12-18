@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'f()' overlaps another argument the call can write through; the write could change or free what 'f()' refers to [SCX0001]
 // control: argument from a [&] lambda overlaps a mutable argument.
 #ifndef __SAFE_CXX__
 #define __unsafe

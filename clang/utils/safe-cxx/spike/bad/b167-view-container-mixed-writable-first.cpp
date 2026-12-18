@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // A view class with a writable and a read-only span. The read-only span of
 // the second element points into what the first element can grow: the check
 // on entry compares a read-only part with a writable one too.

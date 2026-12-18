@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'getsockname' is not allowed in Safe C++; use safe::local_address from <safe/fd.hpp>
+// expect: raw pointer passed to 'getsockname'; it reads or writes through the pointer with no bounds check [SCX0029]
 // getsockname with a fresh socklen_t len = sizeof self was once accepted.
 #include <netinet/in.h>
 #include <sys/socket.h>

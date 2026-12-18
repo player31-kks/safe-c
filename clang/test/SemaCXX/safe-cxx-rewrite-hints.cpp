@@ -13,21 +13,21 @@ struct S { std::string s; };
 
 // Assigning one element of a container to another.
 void copy_element(std::vector<S> &v) {
-  v[0] = v[1]; // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++; copy the element into a temporary first: write 'S(v[1])' instead}}
+  v[0] = v[1]; // expected-error {{'v[1]' overlaps another argument the call can write through; the write could change or}}
 }
 void copy_element_ok(std::vector<S> &v) { v[0] = S(v[1]); }
 
 struct Holder {
   std::vector<S> v;
   void copy_field_element() {
-    v.front() = v.at(2); // expected-error {{copy the element into a temporary first: write 'S(v.at(2))' instead}}
+    v.front() = v.at(2); // expected-error {{'v.at(2)' overlaps another argument the call can write through; the write could change or}}
   }
   void copy_field_element_ok() { v.front() = S(v.at(2)); }
 };
 
 // Swap-and-pop: move the last element over element i, then drop the last.
 void swap_and_pop(std::vector<S> &v, size_t i) {
-  v[i] = std::move(v.back()); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++; move the element into a local variable first: write 'S last = std::move(v.back());' before this statement and use 'std::move(last)' in its place}}
+  v[i] = std::move(v.back()); // expected-error {{'std::move(v.back())' overlaps another argument the call can write through; the write}}
   v.pop_back();
 }
 // Popping after the assignment keeps i == v.size() - 1 correct too.
@@ -42,7 +42,7 @@ void two_containers_ok(std::vector<S> &v, std::vector<S> &w) { v[0] = w[1]; }
 
 // The pair<iterator, bool> try_emplace and insert return holds a borrow.
 void try_emplace_bind(std::map<int, S> &m, int k, S val) {
-  auto [it, ok] = m.try_emplace(k, val); // expected-error {{a variable whose type holds a borrow inside a class is not allowed in Safe C++; keep only the bool: write 'bool inserted = m.try_emplace(k, val).second;' instead, and look the element up afterwards with find}} \
+  auto [it, ok] = m.try_emplace(k, val); // expected-error {{'' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} \
                                          // expected-error {{a temporary of a class that holds a borrow is not allowed in Safe C++; keep only the bool: write 'bool inserted = m.try_emplace(k, val).second;' instead, and look the element up afterwards with find}}
   (void)it;
   (void)ok;
@@ -57,3 +57,9 @@ void try_emplace_ok(std::map<int, S> &m, int k, S val) {
   (void)inserted;
   (void)it;
 }
+
+// Safe C++ fix notes.
+// expected-note@16 {{copy the element into a temporary first: write 'S(v[1])' instead}}
+// expected-note@23 {{copy the element into a temporary first: write 'S(v.at(2))' instead}}
+// expected-note@30 {{move the element into a local variable first: write 'S last = std::move(v.back());'}}
+// expected-note@45 {{keep only the bool: write 'bool inserted = m.try_emplace(k, val).second;' instead, and}}

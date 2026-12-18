@@ -143,7 +143,7 @@ int move_only_function_temporary() {
   return sv.size(); // #m1use
 }
 // expected-error@#m1 {{temporary object does not live long enough}}
-// expected-error@#m1 {{'move_only_function' is not allowed in Safe C++}}
+// expected-error@#m1 {{'move_only_function' is not on the Safe C++ library list}}
 // expected-error@#m1 {{a temporary of a class that holds a borrow is not allowed in Safe C++}}
 // expected-warning@#m1 {{will be destroyed at the end of the full-expression}}
 // expected-note@#m1end {{temporary object is destroyed here}}
@@ -154,7 +154,7 @@ int not_fn_temporary() {
   return r.v; // #n1use
 }
 // expected-error@#n1 {{temporary object does not live long enough}}
-// expected-error@#n1 {{'not_fn' is not allowed in Safe C++}}
+// expected-error@#n1 {{'not_fn' is not on the Safe C++ library list}}
 // expected-error@#n1 {{a temporary of a class that holds a borrow is not allowed in Safe C++}}
 // expected-warning@#n1 {{will be destroyed at the end of the full-expression}}
 // expected-note@#n1 {{temporary object is destroyed here}}
@@ -163,16 +163,16 @@ int not_fn_temporary() {
 // A wrapper held in a struct: the result borrows the struct, so moving the
 // struct away ends it.
 struct Holder {
-  std::move_only_function<std::string_view()> f; // expected-error {{std::move_only_function is not allowed in Safe C++}} expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
+  std::move_only_function<std::string_view()> f; // expected-error {{'std::move_only_function' is not on the Safe C++ library list; the checker does not know}} expected-error {{field 'f' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
 };
 
 int member_after_move() {
-  // expected-error@+3 {{a variable whose type holds a borrow inside a class is not allowed in Safe C++}}
+  // expected-error@+3 {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}}
   // expected-error@+2 2 {{a temporary of a class that holds a borrow is not allowed in Safe C++}}
-  // expected-error@+1 {{'move_only_function' is not allowed in Safe C++}}
+  // expected-error@+1 {{'move_only_function' is not on the Safe C++ library list; the checker does not know what}}
   Holder h{[s = std::string("x")]() -> std::string_view { return s; }};
   std::string_view sv = h.f(); // expected-error {{'sv' points into 'h', which a later call may move or free before 'sv' is used}}
-  { Holder dead = std::move(h); } // expected-error {{a variable whose type holds a borrow inside a class is not allowed in Safe C++}} expected-note {{this call may move or free what 'h' holds}}
+  { Holder dead = std::move(h); } // expected-error {{'dead' holds a borrow inside a class; the checker cannot follow a borrow kept inside a}} expected-note {{this call may move or free what 'h' holds}}
   return sv.size(); // expected-note {{is used here}}
 }
 
@@ -239,3 +239,13 @@ int bind_front_value() {
 int bind_back_value() {
   return std::bind_back([](const Box &x) { return x.v; }, Box{})(); // expected-error {{std::bind_back is not allowed in Safe C++; use a lambda instead}}
 }
+
+// Safe C++ fix notes.
+// expected-note@70 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@82 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@95 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@95 {{store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@95 {{or store an index into the container it points into}}
+// expected-note@102 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@102 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@104 {{keep the reference, view or iterator in a variable of its own}}

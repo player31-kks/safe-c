@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its move constructor, move assignment
+// expect: 'Cell' has a raw pointer field and its own destructor but no move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // A checked member of an __unsafe class may not name a raw field: only its
 // __unsafe members answer for what the pointer points at.
 class __unsafe Cell {

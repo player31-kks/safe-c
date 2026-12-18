@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: '&' overlaps another argument the call can write through; the write could change or free what '&' refers to [SCX0001]
 // A lambda given to an algorithm grows the vector the algorithm walks.
 #include <algorithm>
 #include <vector>

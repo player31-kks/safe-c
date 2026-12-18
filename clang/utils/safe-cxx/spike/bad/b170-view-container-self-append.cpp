@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // Appending a container's own views to itself holds each of them twice.
 #include <cstdio>
 #include <span>

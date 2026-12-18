@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'cell' overlaps another argument the call can write through; the write could change or free what 'cell' refers to [SCX0001]
 // vector::emplace(pos, ...) forwards both views to Two's constructor.
 #include <deque>
 #include <cstdio>

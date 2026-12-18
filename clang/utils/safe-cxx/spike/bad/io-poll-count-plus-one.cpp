@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'poll' is not allowed in Safe C++
+// expect: raw pointer passed to 'poll'; it reads or writes through the pointer with no bounds check [SCX0029]
 // One pollfd more than the vector holds.
 #include <poll.h>
 #include <vector>

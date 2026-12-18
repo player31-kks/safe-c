@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // function-try-block with a by-value optional<Watch> parameter; handler
 // rethrows
 #ifndef __SAFE_CXX__

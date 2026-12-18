@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'inet_pton' is not allowed in Safe C++
+// expect: raw pointer passed to 'inet_pton'; it reads or writes through the pointer with no bounds check [SCX0029]
 // inet_pton writes 16 raw bytes over a std::string field, breaking its pointer.
 #include <arpa/inet.h>
 #include <string>

@@ -1,4 +1,4 @@
-// expect: a call that may change memory a borrow still in use points into
+// expect: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 // Clearing a std::vector field of trusted objects while a range-for walks it
 // ends the loop's iterator and element.
 #include <vector>

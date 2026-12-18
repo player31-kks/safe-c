@@ -276,15 +276,20 @@ alib::task mutex_dies_first() {
 // F4 refused.
 // The guard outlives the mutex it unlocks in its destructor.
 alib::task guard_outlives_mutex(std::shared_ptr<alib::amutex> keep) {
-  auto lk = co_await keep->scoped_lock(); // expected-error {{holding a borrow of a variable declared after it}}
+  auto lk = co_await keep->scoped_lock(); // expected-error {{this variable's destructor may read a borrow of a variable declared after it; on every}}
   {
     alib::amutex local;
-    lk = co_await local.scoped_lock(); // expected-error {{'local' does not live long enough}} expected-error {{passing a reference, view or iterator variable to be changed}}
+    lk = co_await local.scoped_lock(); // expected-error {{'local' does not live long enough}} expected-error {{'co_await local.scoped_lock()' is passed to be changed, and it holds a reference, view or}}
   } // expected-note {{destroyed here}}
   co_return; // expected-note {{later used by the destructor of 'lk'}}
 }
 // The awaiter owns what the guard points at and is gone after the co_await.
 alib::task owned_awaiter(std::shared_ptr<alib::amutex> m) {
-  auto lk = co_await m->owned_lock(); // expected-error {{co_await of a reference, pointer, view or iterator is not allowed in Safe C++}} expected-error {{temporary object does not live long enough}} expected-error {{holding a borrow of a variable declared after it}} expected-note {{destroyed here}}
+  auto lk = co_await m->owned_lock(); // expected-error {{co_await of a reference, pointer, view or iterator is not allowed in Safe C++}} expected-error {{temporary object does not live long enough}} expected-error {{this variable's destructor may read a borrow of a variable declared after it; on every}} expected-note {{destroyed here}}
   co_return; // expected-note {{later used by the destructor of 'lk'}}
 }
+
+// Safe C++ fix notes.
+// expected-note@87 {{declare what it borrows before it}}
+// expected-note@90 {{assign the new value where it is declared}}
+// expected-note@96 {{declare what it borrows before it}}

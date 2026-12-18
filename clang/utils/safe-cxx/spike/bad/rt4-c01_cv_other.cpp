@@ -1,4 +1,4 @@
-// expect: a monitor field of another instance
+// expect: 'cv_' is a monitor field of another object; that object's lock is not held here [SCX0038]
 #include <mutex>
 #include <memory>
 #include <thread>

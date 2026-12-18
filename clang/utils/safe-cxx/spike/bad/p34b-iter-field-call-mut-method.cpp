@@ -1,4 +1,4 @@
-// expect: a call that may change memory a borrow still in use points into is not allowed in Safe C++
+// expect: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 // Rust parity: both Safe C++ and Rust refuse this program.
 #include <algorithm>
 #include <map>

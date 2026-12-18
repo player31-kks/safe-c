@@ -104,7 +104,7 @@ std::string_view short_month() {
 }
 
 // A capture by reference lends the captured local.
-std::string_view f() { std::string s = "x"; return [&s]() -> std::string_view { return s; }(); } // expected-warning {{returning address of local temporary object}} expected-error {{stack memory associated with local variable 's' is returned}} expected-error {{stack memory associated with temporary object is returned}} expected-error {{capturing a non-const object by reference is not allowed in Safe C++}} expected-note 2 {{returned here}}
+std::string_view f() { std::string s = "x"; return [&s]() -> std::string_view { return s; }(); } // expected-warning {{returning address of local temporary object}} expected-error {{stack memory associated with local variable 's' is returned}} expected-error {{stack memory associated with temporary object is returned}} expected-error {{capturing a non-const object by reference is not allowed; the lambda could change it}} expected-note 2 {{returned here}}
 std::string_view f_const() { std::string s = "x"; return [&s = std::as_const(s)]() -> std::string_view { return s; }(); } // expected-warning {{returning address of local temporary object}} expected-error {{stack memory associated with local variable 's' is returned}} expected-error {{stack memory associated with temporary object is returned}} expected-note 2 {{returned here}}
 
 // A capture by copy lives in the closure: the view borrows the closure.
@@ -118,3 +118,7 @@ std::string_view from_arg() {
 std::string_view from_arg_iife() {
   return [](const std::string &s) -> std::string_view { return s; }(std::string("x")); // expected-error {{stack memory associated with temporary object is returned}} expected-note {{returned here}}
 }
+
+// Safe C++ fix notes.
+// expected-note@39 {{capture it as const, e.g. [&x = std::as_const(x)]}}
+// expected-note@39 {{or by value}}

@@ -63,19 +63,19 @@ struct Counter {
 
 void refused(std::vector<Node> &v, Node init) {
   // The result is a reference into the argument the library assigns it to.
-  (void)std::accumulate(v, init, [](const Node &acc, const Node &) -> const Node & { return acc.kids[0]; }); // expected-error {{a callable returning a reference or view handed to a library function is not allowed in Safe C++}}
-  (void)std::accumulate(v, init, child); // expected-error {{a callable returning a reference or view handed to a library function is not allowed in Safe C++}}
+  (void)std::accumulate(v, init, [](const Node &acc, const Node &) -> const Node & { return acc.kids[0]; }); // expected-error {{a callable returning a reference or view handed to a library function is not allowed; the}}
+  (void)std::accumulate(v, init, child); // expected-error {{a callable returning a reference or view handed to a library function is not allowed; the}}
   // State that keeps a borrow from one call to the next.
   // The callable may change the element it borrowed, or the borrow is of
   // a copy that dies with the call, or the algorithm moves the elements.
-  std::for_each(v, [keep = CView()](Node &n) mutable { (void)n; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not allowed in Safe C++}}
-  std::for_each(v, [keep = CView()](Node n) mutable { (void)n; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not allowed in Safe C++}}
-  std::sort(v, [keep = CView()](const Node &a, const Node &b) mutable { return a.value < b.value; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not allowed in Safe C++}}
+  std::for_each(v, [keep = CView()](Node &n) mutable { (void)n; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not}}
+  std::for_each(v, [keep = CView()](Node n) mutable { (void)n; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not}}
+  std::sort(v, [keep = CView()](const Node &a, const Node &b) mutable { return a.value < b.value; }); // expected-error {{a mutable callable holding a view or iterator handed to a library function is not}}
   // The two parameters may be one element: clearing one frees what the
   // other's reference points into.
   // A capture is no parameter: the call site keeps it apart from the range.
   std::for_each(v, [&v](const Node &x) { v.push_back(x); }); // expected-error {{overlaps}}
-  std::sort(v, [](Node &a, const Node &b) { // expected-error {{points into 'a'}} expected-error {{points into 'b'}} expected-error {{a callable of two or more writable reference parameters handed to a library function}}
+  std::sort(v, [](Node &a, const Node &b) { // expected-error {{points into 'a'}} expected-error {{points into 'b'}} expected-error {{std::sort may call the callable with the same element as both arguments, and the callable}}
     const Node &r = b.kids[0];
     a.kids.clear(); // expected-note 2 {{this call may move or free}}
     return r.value < 0; // expected-note 2 {{is used here}}
@@ -113,9 +113,22 @@ void accepted(std::vector<Node> &v, Node init, std::vector<int> &ints) {
 // rule refuses them too.
 void refusedViews() {
   std::vector<std::span<Node>> r;
-  std::sort(r, [](std::span<Node> x, std::span<Node> y) { // expected-error {{points into 'x'}} expected-error {{points into 'y'}} expected-error {{a callable of two or more writable reference parameters handed to a library function}}
+  std::sort(r, [](std::span<Node> x, std::span<Node> y) { // expected-error {{points into 'x'}} expected-error {{points into 'y'}} expected-error {{std::sort may call the callable with the same element as both arguments, and the callable}}
     const Node &k = y[0].kids[0];
     x[0].kids.clear(); // expected-note 2 {{this call may move or free}}
     return k.value < 0; // expected-note 2 {{is used here}}
   });
 }
+
+// Safe C++ fix notes.
+// expected-note@30 {{pass the object once}}
+// expected-note@30 {{or copy what the call needs into a local first}}
+// expected-note@31 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}
+// expected-note@69 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}
+
+// Safe C++ fix notes.
+// expected-note@19 {{return by value}}
+// expected-note@20 {{return by value}}
+// expected-note@24 {{keep an index or an owned copy}}
+// expected-note@25 {{keep an index or an owned copy}}
+// expected-note@26 {{keep an index or an owned copy}}

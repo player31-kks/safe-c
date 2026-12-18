@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value Watch param borrows the string a string_view param would not; use
 // const& to a converted temporary
 #ifndef __SAFE_CXX__

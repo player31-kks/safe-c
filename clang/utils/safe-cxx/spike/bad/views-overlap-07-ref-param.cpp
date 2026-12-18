@@ -1,4 +1,4 @@
-// expect: a parameter that is a non-const reference to a reference, pointer, view or iterator
+// expect: parameter 'views' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
 // A reserve() through one span frees the buffer a second, overlapping span reads.
 #include <vector>
 #include <span>

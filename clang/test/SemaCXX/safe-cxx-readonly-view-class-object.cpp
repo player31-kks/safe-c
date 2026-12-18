@@ -62,7 +62,7 @@ struct [[gsl::Pointer]] WV {
 
 int writer(std::vector<Node> &v) {
   WV w(v);
-  return w.drop(w); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  return w.drop(w); // expected-error {{'w' overlaps another argument the call can write through; the write could change or free}}
 }
 
 int reader(std::string_view s) {
@@ -70,3 +70,7 @@ int reader(std::string_view s) {
   BV c(s), d(s);
   return (a != b) + (c == d) + (c < d);
 }
+
+// Safe C++ fix notes.
+// expected-note@34 {{pass the object once}}
+// expected-note@34 {{or copy what the call needs into a local first}}

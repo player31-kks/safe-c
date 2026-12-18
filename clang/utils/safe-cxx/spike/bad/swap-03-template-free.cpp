@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'boxes' overlaps another argument the call can write through; the write could change or free what 'boxes' refers to [SCX0001]
 // A template swap may be instantiated for two places of one type.
 #include <algorithm>
 #include <vector>

@@ -1,4 +1,4 @@
-// expect: a variable whose destructor may read what it borrows, holding a borrow of a variable declared after it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // Round 7: a container gains borrows through an object expression that is not its variable (?:, comma, cast, std::forward); they go to every object it may denote.
 #include <string>
 #include <string_view>

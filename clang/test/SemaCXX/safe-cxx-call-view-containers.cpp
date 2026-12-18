@@ -46,12 +46,12 @@ void optChildRef(std::optional<std::span<Node>> a, const std::vector<Node> &b);
 void writableChild() {
   std::vector<Node> roots;
   std::optional<std::span<Node>> a{std::span<Node>(roots[0].children)};
-  optChild(a, std::span<const Node>(roots)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  optChild(a, std::span<const Node>(roots)); // expected-error {{'std::span<const Node>(roots)' overlaps another argument the call can write through; the}}
 }
 void writableSame() {
   std::vector<Node> roots;
   std::optional<std::span<Node>> a{std::span<Node>(roots)};
-  optChildRef(a, roots); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  optChildRef(a, roots); // expected-error {{'roots' overlaps another argument the call can write through; the write could change or}}
 }
 
 // Read-only views of the parent in a container, writable view of the child.
@@ -61,12 +61,12 @@ void readParent() {
   std::vector<Node> roots;
   std::vector<std::span<const Node>> a;
   a.push_back(std::span<const Node>(roots));
-  constParent(a, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  constParent(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
 }
 void readParentArr() {
   std::vector<Node> roots;
   std::array<std::span<const Node>, 1> a{std::span<const Node>(roots)};
-  constParentArr(a, roots[0].children); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  constParentArr(a, roots[0].children); // expected-error {{'roots[0].children' overlaps another argument the call can write through; the write could}}
 }
 
 // A container of writable views of ints writes too.
@@ -75,7 +75,7 @@ void writableInts() {
   std::vector<int> xs;
   std::vector<std::span<int>> a;
   a.push_back(std::span<int>(xs));
-  ints(a, xs); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  ints(a, xs); // expected-error {{'xs' overlaps another argument the call can write through; the write could change or free}}
 }
 
 // Accepted: only reads on both sides, or disjoint objects.
@@ -91,3 +91,15 @@ void disjoint() {
   std::optional<std::span<Node>> a{std::span<Node>(left)};
   optChildRef(a, right);
 }
+
+// Safe C++ fix notes.
+// expected-note@13 {{pass the object once}}
+// expected-note@13 {{or copy what the call needs into a local first}}
+// expected-note@18 {{pass the object once}}
+// expected-note@18 {{or copy what the call needs into a local first}}
+// expected-note@28 {{pass the object once}}
+// expected-note@28 {{or copy what the call needs into a local first}}
+// expected-note@33 {{pass the object once}}
+// expected-note@33 {{or copy what the call needs into a local first}}
+// expected-note@42 {{pass the object once}}
+// expected-note@42 {{or copy what the call needs into a local first}}

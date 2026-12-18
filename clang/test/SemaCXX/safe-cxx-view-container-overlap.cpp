@@ -67,7 +67,7 @@ void nested() {
   std::array<Node, 1> roots;
   Views views;
   views.push_back(std::span<Node>(roots));
-  views.push_back(std::span<Node>(roots[0].children)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  views.push_back(std::span<Node>(roots[0].children)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
   visit(views);
 }
 
@@ -91,22 +91,22 @@ void locals() {
 void twice(std::span<Node> s) {
   Views views;
   views.push_back(s);
-  views.push_back(s); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  views.push_back(s); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 
 void emplace_twice(std::vector<Node> &a) {
   Views views;
   views.emplace_back(a);
-  views.emplace_back(a); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  views.emplace_back(a); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 
 // Copying one element into another slot.
 void copy_element(Views views) {
   std::span<Node> first = views[0];
-  views.push_back(first); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  views.push_back(first); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 void assign_element(Views views) {
-  views[1] = views[0]; // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  views[1] = views[0]; // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 void assign_element_ok(Views views, std::span<Node> s) { views[1] = s; }
 
@@ -114,7 +114,7 @@ void assign_element_ok(Views views, std::span<Node> s) { views[1] = s; }
 void loop(std::span<Node> s) {
   Views views;
   for (int i = 0; i < 2; ++i)
-    views.push_back(s); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(s); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 
 // clear() empties the container, so the view may go in again.
@@ -127,42 +127,42 @@ void cleared(std::vector<Node> &a) {
 
 // Duplication: one view copied into several elements.
 void fill_ctor(std::span<Node> s) {
-  Views v(2, s); // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
+  Views v(2, s); // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
 }
 void fill_ctor_temporary(std::span<Node> s) {
-  (void)std::is_sorted(std::vector<std::span<Node>>(2, s), // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
+  (void)std::is_sorted(std::vector<std::span<Node>>(2, s), // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
 }
 void assign_n(Views v, std::span<Node> s) {
-  v.assign(2, s); // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
+  v.assign(2, s); // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
 }
 void resize_n(Views v, std::span<Node> s) {
-  v.resize(2, s); // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
+  v.resize(2, s); // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
 }
 void array_fill(std::span<Node> s) {
   std::array<std::span<Node>, 2> a{};
-  a.fill(s); // expected-error {{filling a container of views that can write elements owning memory other than one view at a time is not allowed in Safe C++}}
+  a.fill(s); // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
 }
 
 // A braced list compares its elements pairwise.
 void braced_same(std::span<Node> s) {
-  std::array<std::span<Node>, 2> a{s, s}; // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  std::array<std::span<Node>, 2> a{s, s}; // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 void braced_temporary(std::array<Node, 1> &roots) {
   (void)std::is_sorted(
       std::array<std::span<Node>, 2>{std::span<Node>(roots),
-                                     std::span<Node>(roots[0].children)}, // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
-      [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
+                                     std::span<Node>(roots[0].children)}, // expected-error {{this view overlaps one already in the container; a function given the container could}}
+      [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
 }
 
 // A value returned by a function whose body the checker cannot see is
 // refused by type, wherever it goes.
 Views make();
 void unseen() {
-  (void)std::is_sorted(make(), // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
-  Views named = make(); // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
-  visit(make());        // expected-error {{a container of several views that can write elements owning memory is not allowed in Safe C++}}
+  (void)std::is_sorted(make(), // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
+  Views named = make(); // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
+  visit(make());        // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
 }
 Views make2() { return Views(); }
 void seen() { visit(make2()); }
@@ -179,7 +179,7 @@ void views_of_class(std::span<Node> s) {
   std::vector<NodeView> v;
   NodeView a(s);
   v.push_back(a);
-  v.push_back(a); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  v.push_back(a); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 struct [[gsl::Pointer]] Mixed {
   std::span<Node> w;
@@ -189,14 +189,14 @@ struct [[gsl::Pointer]] Mixed {
 void mixed1(std::array<Node, 1> &roots, std::vector<Node> &other) {
   std::vector<Mixed> v;
   v.push_back(Mixed(std::span<Node>(roots), std::span<const Node>()));
-  v.push_back(Mixed(std::span<Node>(other), std::span<const Node>(roots[0].children))); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  v.push_back(Mixed(std::span<Node>(other), std::span<const Node>(roots[0].children))); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Here the call rule also sees Mixed's constructor given a writable view of
 // roots while v reads into it.
 void mixed2(std::array<Node, 1> &roots, std::vector<Node> &other) { // expected-error {{'v' points into 'roots'}}
   std::vector<Mixed> v;
   v.push_back(Mixed(std::span<Node>(other), std::span<const Node>(roots[0].children)));
-  v.push_back(Mixed(std::span<Node>(roots), std::span<const Node>())); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-note 2 {{}}
+  v.push_back(Mixed(std::span<Node>(roots), std::span<const Node>())); // expected-error {{this view overlaps one already in the container; a function given the container could}} expected-note 2 {{}}
 }
 
 // Not multi-borrow values: read-only views, views of elements that own
@@ -221,23 +221,23 @@ void twoA(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}
   Views v1, v2;
   v1.push_back(std::span<Node>(roots));
   v2.push_back(std::span<Node>(roots[0].children));
-  take2(v1, v2); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+  take2(v1, v2); // expected-error {{'v2' overlaps another argument the call can write through; the write could change or free}} expected-note 2 {{}}
 }
 void twoB(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
   Views v1, v2;
   v1.push_back(std::span<Node>(roots));
   v2.push_back(std::span<Node>(roots[0].children));
-  take2c(v1, v2); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+  take2c(v1, v2); // expected-error {{'v2' overlaps another argument the call can write through; the write could change or free}} expected-note 2 {{}}
 }
 void twoC(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
   Views v1;
   v1.push_back(std::span<Node>(roots));
-  takeSpan(v1, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{}}
+  takeSpan(v1, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note 2 {{}}
 }
 void twoD(std::array<Node, 1> &roots) {
   Views v1;
   v1.push_back(std::span<Node>(roots));
-  takeNode(v1, roots[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  takeNode(v1, roots[0]); // expected-error {{'roots[0]' overlaps another argument the call can write through; the write could change}}
 }
 void twoOk(std::array<Node, 1> &roots, std::vector<Node> &other) {
   Views v1, v3;
@@ -245,3 +245,51 @@ void twoOk(std::array<Node, 1> &roots, std::vector<Node> &other) {
   v3.push_back(std::span<Node>(other));
   take2(v1, v3);
 }
+
+// Safe C++ fix notes.
+// expected-note@24 {{keep views that overlap in separate containers}}
+// expected-note@24 {{or store indices}}
+// expected-note@48 {{keep views that overlap in separate containers}}
+// expected-note@48 {{or store indices}}
+// expected-note@54 {{keep views that overlap in separate containers}}
+// expected-note@54 {{or store indices}}
+// expected-note@60 {{keep views that overlap in separate containers}}
+// expected-note@60 {{or store indices}}
+// expected-note@63 {{keep views that overlap in separate containers}}
+// expected-note@63 {{or store indices}}
+// expected-note@71 {{keep views that overlap in separate containers}}
+// expected-note@71 {{or store indices}}
+// expected-note@84 {{add each view with push_back, insert, emplace_back or v[i] = view}}
+// expected-note@87 {{add each view with push_back, insert, emplace_back or v[i] = view}}
+// expected-note@88 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}
+// expected-note@91 {{add each view with push_back, insert, emplace_back or v[i] = view}}
+// expected-note@94 {{add each view with push_back, insert, emplace_back or v[i] = view}}
+// expected-note@98 {{add each view with push_back, insert, emplace_back or v[i] = view}}
+// expected-note@103 {{keep views that overlap in separate containers}}
+// expected-note@103 {{or store indices}}
+// expected-note@108 {{keep views that overlap in separate containers}}
+// expected-note@108 {{or store indices}}
+// expected-note@109 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}
+// expected-note@117 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}
+// expected-note@136 {{keep views that overlap in separate containers}}
+// expected-note@136 {{or store indices}}
+// expected-note@146 {{keep views that overlap in separate containers}}
+// expected-note@146 {{or store indices}}
+// expected-note@153 {{this call may move or free what 'roots' holds}}
+// expected-note@153 {{'v' is used here; keep an index instead of a reference, iterator or view, or take it}}
+// expected-note@178 {{this call may move or free what 'roots' holds}}
+// expected-note@178 {{the result of 'v2' is used here; keep an index instead of a reference, iterator or view,}}
+// expected-note@184 {{this call may move or free what 'roots' holds}}
+// expected-note@184 {{'v2' is used here; keep an index instead of a reference, iterator or view, or take it}}
+// expected-note@189 {{this call may move or free what 'roots' holds}}
+// expected-note@189 {{the result of 'std::span<Node>(roots[0].children)' is used here; keep an index instead of}}
+// expected-note@194 {{pass the object once}}
+// expected-note@194 {{or copy what the call needs into a local first}}
+
+// Safe C++ fix notes.
+// expected-note@116 {{keep each view in a variable of its own}}
+// expected-note@116 {{or store indices}}
+// expected-note@118 {{keep each view in a variable of its own}}
+// expected-note@118 {{or store indices}}
+// expected-note@119 {{keep each view in a variable of its own}}
+// expected-note@119 {{or store indices}}

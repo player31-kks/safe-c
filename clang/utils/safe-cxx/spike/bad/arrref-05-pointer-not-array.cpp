@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'basic_string_view'; only a str
+// expect: raw pointer passed to unchecked library function 'basic_string_view'; it may read or write past the end of the buffer [SCX0030]
 // A pointer, not an array: its type says nothing about what is behind it.
 #include <cstddef>
 #include <string_view>

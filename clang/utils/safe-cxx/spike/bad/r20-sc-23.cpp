@@ -1,4 +1,4 @@
-// expect: a variable whose destructor may read what it borrows, holding a borrow of a variable declared after it is not allowed in Safe C++; on every exit from the scope, an exception's included, the later variable is destroyed first; declare what it borrows before it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // Blind round 20: a scalar argument converted to a view-class constructor parameter (W(IntRef) from an int) lends its address.
 #ifndef __SAFE_CXX__
 #define __unsafe

@@ -1,4 +1,4 @@
-// expect: a base class of a view class
+// expect: a base class in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
 #include <algorithm>
 #include <cstdio>
 #include <map>

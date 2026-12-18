@@ -1,4 +1,4 @@
-// expect: a function taking writable references handed to a library function
+// expect: std::nth_element may call 'bad' with the same element as both arguments, and 'bad' takes writable references; two writable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <cstdio>
 #include <deque>

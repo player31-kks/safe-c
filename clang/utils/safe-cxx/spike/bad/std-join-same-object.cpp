@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument is not allowed in Safe C++
+// expect: 'v' overlaps another argument the call can write through; the write could change or free what 'v' refers to [SCX0001]
 // Two threads given the same vector would race on it.
 #include <safe/join.hpp>
 #include <vector>

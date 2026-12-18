@@ -77,7 +77,7 @@ std::deque<int>::iterator end(Two &t) { return t.b.end(); }
 } // namespace mine
 void adl() {
   mine::Two t;
-  std::ranges::fill(t, 7); // expected-error {{a range whose begin() and end() may come from different containers is not allowed in Safe C++; forward begin() and end() (and size() or data(), if any) to one member, or use that member as the range}}
+  std::ranges::fill(t, 7); // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
 }
 
 // Members whose begin and end come from different fields.
@@ -89,7 +89,7 @@ struct Split {
 };
 void split() {
   Split t;
-  for (int &x : t) // expected-error {{a range whose begin() and end() may come from different containers}}
+  for (int &x : t) // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
     x = 7;
 }
 
@@ -102,7 +102,7 @@ struct ConstSplit {
 int constSplit() {
   const ConstSplit t;
   int n = 0;
-  for (int x : t) // expected-error {{a range whose begin() and end() may come from different containers}}
+  for (int x : t) // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
     n += x;
   return n;
 }
@@ -114,8 +114,8 @@ struct DerivedEnd : std::deque<int> {
 };
 void derivedEnd() {
   DerivedEnd t;
-  std::ranges::fill(t, 7); // expected-error {{a range whose begin() and end() may come from different containers}}
-  for (int &x : t) // expected-error {{a range whose begin() and end() may come from different containers}}
+  std::ranges::fill(t, 7); // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
+  for (int &x : t) // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
     x = 7;
 }
 
@@ -142,7 +142,7 @@ void boundedSplit() {
   BoundedSplit t;
   for (int &x : t)
     x = 7;
-  std::ranges::fill(t, 7); // expected-error {{a range whose begin() and end() may come from different containers}}
+  std::ranges::fill(t, 7); // expected-error {{this class's begin() and end() may come from different containers; a loop from one to the}}
 }
 
 void ok() {
@@ -159,3 +159,17 @@ void ok() {
     x = 7;
   std::ranges::fill(g, 7);
 }
+
+// Safe C++ fix notes.
+// expected-note@14 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@14 {{or use that member as the range}}
+// expected-note@26 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@26 {{or use that member as the range}}
+// expected-note@39 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@39 {{or use that member as the range}}
+// expected-note@51 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@51 {{or use that member as the range}}
+// expected-note@52 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@52 {{or use that member as the range}}
+// expected-note@79 {{forward begin() and end() (and size() or data(), if any) to one member}}
+// expected-note@79 {{or use that member as the range}}

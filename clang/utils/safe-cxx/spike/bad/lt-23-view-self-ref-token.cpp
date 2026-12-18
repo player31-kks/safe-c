@@ -1,4 +1,4 @@
-// expect: a view class field that points into the object itself
+// expect: this view class field points into the object itself; a view class is copied freely, and a copy would point into the old object [SCX0007]
 // Self-referential view class: the token from a view method outlives the temporary lexer.
 #include <cstddef>
 #include <string>

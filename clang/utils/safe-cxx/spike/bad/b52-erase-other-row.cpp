@@ -1,4 +1,4 @@
-// expect: an iterator that may not come from this container
+// expect: this iterator may not come from the container the call works on; the call could walk past that container's end [SCX0002]
 #include <algorithm>
 #include <initializer_list>
 #include <map>

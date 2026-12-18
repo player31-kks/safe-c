@@ -106,7 +106,7 @@ int narrow(const std::string &keep) {
 // Refused: storing a parameter not marked for out.
 void unmarked(std::vector<std::string_view> &out,
               std::string_view s [[clang::lifetime_capture_by(out)]],
-              std::string_view u) { // expected-error {{storing in a [[clang::lifetime_capture_by]] target a borrow of something other than a parameter that names it is not allowed in Safe C++}}
+              std::string_view u) { // expected-error {{this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter}}
   out.push_back(u);
 }
 
@@ -163,11 +163,11 @@ int temporary() {
 }
 
 // Refused: the attribute names a parameter taken by value.
-void by_value(std::vector<std::string_view> out, // expected-error {{a [[clang::lifetime_capture_by]] target that is a parameter taken by value is not allowed in Safe C++}}
+void by_value(std::vector<std::string_view> out, // expected-error {{a [[clang::lifetime_capture_by]] target that is a parameter taken by value is not}}
               std::string_view s [[clang::lifetime_capture_by(out)]]) {}
 
 // Refused: without the attribute, the parameter rule stays.
-void no_mark(std::vector<std::string_view> &out, // expected-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++; return the new view or iterator instead, or mark the parameters it stores with [[clang::lifetime_capture_by(out)]]}}
+void no_mark(std::vector<std::string_view> &out, // expected-error {{parameter 'out' lets the function re-point the caller's reference, pointer, view or}}
              std::string_view s) {}
 
 // Refused: the argument overlaps the container.
@@ -201,3 +201,12 @@ int this_dies() {
   } // expected-note {{destroyed here}}
   return r.count(); // expected-note {{later used here}}
 }
+
+// Safe C++ fix notes.
+// expected-note@51 {{mark the parameter it comes from [[clang::lifetime_capture_by(target)]]}}
+// expected-note@51 {{or store a copy}}
+// expected-note@112 {{return the new view or iterator instead}}
+// expected-note@112 {{or mark the parameters it stores [[clang::lifetime_capture_by(out)]]}}
+
+// Safe C++ fix notes.
+// expected-note@108 {{take it by non-const reference}}

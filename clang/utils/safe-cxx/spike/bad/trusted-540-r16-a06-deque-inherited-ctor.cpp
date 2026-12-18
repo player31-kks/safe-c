@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'd' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // deque<DerC>: DerC inherits all its constructors from BaseC (using
 // BaseC::BaseC) and declares nothing else
 #ifndef __SAFE_CXX__

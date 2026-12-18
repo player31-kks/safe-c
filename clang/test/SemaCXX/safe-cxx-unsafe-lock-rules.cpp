@@ -53,9 +53,9 @@ public:
   bool on_looper_checked(int self) {
     std::scoped_lock<std::mutex> g(m_);
     Looper &l = *this;
-    return l.thread_id_ == self; // expected-error {{a monitor field of another instance is not allowed in Safe C++}}
+    return l.thread_id_ == self; // expected-error {{'thread_id_' is a monitor field of another object; that object's lock is not held here}}
   }
-  int peek() { // expected-error {{a monitor method that does not lock first is not allowed in Safe C++}}
+  int peek() { // expected-error {{a monitor method that does not lock first is not allowed; its fields would be read or}}
     return thread_id_;
   }
 };
@@ -82,7 +82,7 @@ public:
     std::unique_lock<std::mutex> l(m_);
     bool seen = stopped_;
     while (!seen)
-      cv_.wait(l); // expected-error {{a condition variable wait past the start of a method is not allowed in Safe C++}}
+      cv_.wait(l); // expected-error {{condition variable wait after the start of the method; waiting unlocks the monitor, so a}}
   }
   __unsafe void wait_late_unsafe() {
     std::unique_lock<std::mutex> l(m_);
@@ -96,3 +96,11 @@ public:
     cv_.notify_all();
   }
 };
+
+// Safe C++ fix notes.
+// expected-note@24 {{call a method on that object, so its own lock is taken}}
+// expected-note@34 {{use std::array, std::vector or std::span, whose operator[] is checked}}
+// expected-note@53 {{wait right after the lock: while (!ready_) cv_.wait(l);}}
+
+// Safe C++ fix notes.
+// expected-note@26 {{begin it with std::scoped_lock g(m_); on the monitor's mutex}}

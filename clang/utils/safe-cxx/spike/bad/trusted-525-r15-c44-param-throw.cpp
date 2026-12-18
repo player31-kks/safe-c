@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value optional<Watch> parameter borrows a callee local; an exception skips
 // reset (r14 d06 on the r15 compiler)
 #ifndef __SAFE_CXX__

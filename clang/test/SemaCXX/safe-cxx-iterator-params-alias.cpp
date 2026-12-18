@@ -93,6 +93,10 @@ using RIt = std::reverse_iterator<AIt>;
 void mixed(AIt a, RIt b);
 void call_mixed(std::vector<A> &v, std::vector<A> &w) {
   RIt rv = v.rbegin(), rw = w.rbegin();
-  mixed(v.begin(), rv); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  mixed(v.begin(), rv); // expected-error {{'rv' overlaps another argument the call can write through; the write could change or free}}
   mixed(v.begin(), rw);
 }
+
+// Safe C++ fix notes.
+// expected-note@53 {{pass the object once}}
+// expected-note@53 {{or copy what the call needs into a local first}}

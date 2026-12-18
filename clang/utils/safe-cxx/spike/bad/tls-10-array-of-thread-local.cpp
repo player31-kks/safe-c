@@ -1,4 +1,4 @@
-// expect: a mutable global or static variable
+// expect: 'a' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
 // A thread_local array is not a number: stays refused, and the span it decays to can be sent.
 #include <span>
 #include <thread>

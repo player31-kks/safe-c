@@ -1,4 +1,4 @@
-// expect: a mutable global or static variable
+// expect: 's' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
 // A function-local thread_local string reassigned by a recursive call under a view.
 #include <string>
 #include <string_view>

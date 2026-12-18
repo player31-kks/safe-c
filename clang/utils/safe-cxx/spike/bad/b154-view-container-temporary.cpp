@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // An unnamed array of two overlapping spans handed to a library algorithm:
 // the library passes both to the callback, which frees what the other reads.
 #include <algorithm>

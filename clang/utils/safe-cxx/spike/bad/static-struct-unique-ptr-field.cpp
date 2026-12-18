@@ -1,4 +1,4 @@
-// expect: a static or global whose destructor may run user code
+// expect: static 'kH' has a destructor that may run user code; at exit it may read a static that is already destroyed [SCX0025]
 // A unique_ptr field may own a class whose destructor runs user code.
 #include <memory>
 struct Holder {

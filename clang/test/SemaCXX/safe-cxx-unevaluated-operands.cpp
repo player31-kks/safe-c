@@ -35,14 +35,14 @@ template <class T> int generic() {
 int use_generic() { return generic<S>(); }
 
 int evaluated() {
-  return std::declval<S &>().x; // expected-error {{'declval' is not allowed in Safe C++; it is not on the Safe C++ library list}}
+  return std::declval<S &>().x; // expected-error {{'declval' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 
 // A lambda in an unevaluated operand is still checked as a function.
 int lambda_type() {
   using L = decltype([] {
     int a[2] = {};
-    return a[1]; // expected-error {{indexing a C array or raw pointer is not allowed in Safe C++}}
+    return a[1]; // expected-error {{'a[1]' indexes a C array or raw pointer; nothing checks that the index is in bounds}}
   });
   return sizeof(L);
 }
@@ -65,6 +65,11 @@ int use_concepts(const S &s) { return concepts(s) + concepts(1); }
 int still_checked() {
   int a[2] = {};
   if constexpr (HasGet<S>)
-    return a[1]; // expected-error {{indexing a C array or raw pointer is not allowed in Safe C++}}
+    return a[1]; // expected-error {{'a[1]' indexes a C array or raw pointer; nothing checks that the index is in bounds}}
   return 0;
 }
+
+// Safe C++ fix notes.
+// expected-note@22 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@29 {{use std::array, std::vector or std::span, whose operator[] is checked}}
+// expected-note@52 {{use std::array, std::vector or std::span, whose operator[] is checked}}

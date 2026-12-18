@@ -1,4 +1,4 @@
-// expect: reading a view class's borrow from outside is not allowed in Safe C++
+// expect: reading a view class's borrow from outside is not allowed; the checker ties a view class's borrows to callers only through its methods [SCX0095]
 // Rust parity: both Safe C++ and Rust refuse this program.
 #include <algorithm>
 #include <map>

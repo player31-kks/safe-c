@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value optional<SF>; SF's only borrowing entry is a static member template
 // factory taking P by value
 #ifndef __SAFE_CXX__

@@ -1,4 +1,4 @@
-// expect: a callable of two or more writable reference parameters handed to a library function
+// expect: std::equal may call the callable with the same element as both arguments, and the callable takes writable references; two writable views of one element are not allowed [SCX0031]
 // Two iterator ranges over the same vector are not checked against each other,
 // so the predicate gets the same element twice as two mutable references.
 #include <algorithm>

@@ -1,4 +1,4 @@
-// expect: a result of accumulate that holds a reference, view or iterator
+// expect: the result of std::accumulate holds a reference, view or iterator; the library assigns over the running value, which may point into a gone element [SCX0035]
 // accumulate hands back the last value the operation returned: a view of an
 // element, which clear() frees.
 #include <numeric>

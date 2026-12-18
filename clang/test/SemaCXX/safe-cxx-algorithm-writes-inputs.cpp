@@ -76,25 +76,25 @@ std::size_t rangesMove(Strings &v, Strings &w) { // expected-error {{'sv' points
 // Not on the library list either, so refused twice.
 std::size_t moveBackward(Strings &v, Strings &w) { // expected-error {{'sv' points into 'v', which a later call may move or free}}
   std::string_view sv = v[0];
-  std::move_backward(v.begin(), v.end(), w.end()); // expected-error {{'move_backward' is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}}
+  std::move_backward(v.begin(), v.end(), w.end()); // expected-error {{'move_backward' is not on the Safe C++ library list; the checker does not know what it}} expected-note {{this call may move or free what 'v' holds}}
   return sv.size(); // expected-note {{'sv' is used here}}
 }
 
 std::size_t uninitializedMove(Strings &v, Strings &w) { // expected-error {{'sv' points into 'v', which a later call may move or free}}
   std::string_view sv = v[0];
-  std::uninitialized_move(v.begin(), v.end(), w.begin()); // expected-error {{'uninitialized_move' is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}}
+  std::uninitialized_move(v.begin(), v.end(), w.begin()); // expected-error {{'uninitialized_move' is not on the Safe C++ library list; the checker does not know what}} expected-note {{this call may move or free what 'v' holds}}
   return sv.size(); // expected-note {{'sv' is used here}}
 }
 
 std::size_t shiftLeft(Strings &v) { // expected-error {{'sv' points into 'v', which a later call may move or free}}
   std::string_view sv = v[0];
-  std::shift_left(v.begin(), v.end(), 1); // expected-error {{'shift_left' is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}}
+  std::shift_left(v.begin(), v.end(), 1); // expected-error {{'shift_left' is not on the Safe C++ library list; the checker does not know what it}} expected-note {{this call may move or free what 'v' holds}}
   return sv.size(); // expected-note {{'sv' is used here}}
 }
 
 std::size_t swapRanges(Strings &v, Strings &w) { // expected-error {{'sv' points into 'v', which a later call may move or free}}
   std::string_view sv = v[0];
-  std::swap_ranges(v.begin(), v.end(), w.begin()); // expected-error {{'swap_ranges' is not allowed in Safe C++}} expected-error {{an iterator range whose ends may come from different containers}} expected-note {{this call may move or free what 'v' holds}}
+  std::swap_ranges(v.begin(), v.end(), w.begin()); // expected-error {{this range's two iterators may come from different containers; a loop from one to the}} expected-error {{'swap_ranges' is not on the Safe C++ library list; the checker does not know what it}} expected-note {{this call may move or free what 'v' holds}}
   return sv.size(); // expected-note {{'sv' is used here}}
 }
 
@@ -124,3 +124,10 @@ std::size_t castKeeps(Strings &v) {
   (void)it;
   return sv.size();
 }
+
+// Safe C++ fix notes.
+// expected-note@21 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@27 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@33 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@39 {{take both ends from the same container: v.begin(), v.end()}}
+// expected-note@39 {{use a standard container, algorithm or other listed alternative}}

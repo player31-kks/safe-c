@@ -1,4 +1,4 @@
-// expect: 'invoke' is not allowed in Safe C++; it is not on the Safe C++ library list
+// expect: 'invoke' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 #include <functional>
 #include <vector>
 int f(std::vector<int> &v, const int &x) {

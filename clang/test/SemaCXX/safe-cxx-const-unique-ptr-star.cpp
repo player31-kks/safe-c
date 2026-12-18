@@ -37,27 +37,45 @@ const Node &via_helper(const std::unique_ptr<Node> &p) { return p->as_const(); }
 const Node &const_pointee(const std::unique_ptr<const Node> &p) { return *p; }
 
 Node &mut_ref(const std::unique_ptr<Node> &p) {
-  return *p; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  return *p; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 void mut_call(const std::unique_ptr<Node> &p) {
-  (*p).mutate(); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  (*p).mutate(); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 Node move_out(const std::unique_ptr<Node> &p) {
-  return std::move(*p); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  return std::move(*p); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 void mut_arg(const std::unique_ptr<Node> &p) {
-  take(*p); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  take(*p); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 void mut_field(const std::unique_ptr<Node> &p) {
-  (*p).x = 3; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  (*p).x = 3; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 void mut_bind(const std::unique_ptr<Node> &p) {
-  Node &r = *p; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  Node &r = *p; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
   r.mutate();
 }
 void mut_cast(const std::unique_ptr<Node> &p) {
-  static_cast<Node &>(*p).mutate(); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  static_cast<Node &>(*p).mutate(); // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
 void mut_assign(const std::unique_ptr<Node> &p) {
-  *p = Node{}; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  *p = Node{}; // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 }
+
+// Safe C++ fix notes.
+// expected-note@40 {{use std::unique_ptr<const T>}}
+// expected-note@40 {{or a non-const unique_ptr}}
+// expected-note@43 {{use std::unique_ptr<const T>}}
+// expected-note@43 {{or a non-const unique_ptr}}
+// expected-note@46 {{use std::unique_ptr<const T>}}
+// expected-note@46 {{or a non-const unique_ptr}}
+// expected-note@49 {{use std::unique_ptr<const T>}}
+// expected-note@49 {{or a non-const unique_ptr}}
+// expected-note@52 {{use std::unique_ptr<const T>}}
+// expected-note@52 {{or a non-const unique_ptr}}
+// expected-note@55 {{use std::unique_ptr<const T>}}
+// expected-note@55 {{or a non-const unique_ptr}}
+// expected-note@59 {{use std::unique_ptr<const T>}}
+// expected-note@59 {{or a non-const unique_ptr}}
+// expected-note@62 {{use std::unique_ptr<const T>}}
+// expected-note@62 {{or a non-const unique_ptr}}

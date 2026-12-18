@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'read' is not allowed in Safe C++
+// expect: raw pointer passed to 'read'; it reads or writes through the pointer with no bounds check [SCX0029]
 // A constant length is not checked against the buffer.
 #include <unistd.h>
 #include <array>

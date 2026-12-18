@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'getpeername' is not allowed in Safe C++
+// expect: raw pointer passed to 'getpeername'; it reads or writes through the pointer with no bounds check [SCX0029]
 // len is the size of a larger object than the one written.
 #include <netinet/in.h>
 #include <sys/socket.h>
