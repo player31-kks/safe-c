@@ -22,11 +22,12 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
-  # Checks that need no compiler. The Lean model runs here only when the pull request changes it.
+  # Checks that need no compiler, on every event: the build waits for them, so a broken tag or manual run fails in a
+  # minute instead of after the hours-long build. The Lean model runs here only when a pull request changes it.
   quick:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -44,6 +45,10 @@ jobs:
             /clang/lib/Headers/safec.h
             /safe-c-std/safec.h
             /safe-cxx-std/
+            /safe-c-docs/releases/
+      - name: Release notes exist (tags only)
+        if: startsWith(github.ref, 'refs/tags/safe-c-v')
+        run: test -f "safe-c-docs/releases/$GITHUB_REF_NAME.md" || { echo "::error::write safe-c-docs/releases/$GITHUB_REF_NAME.md before tagging"; exit 1; }
       - name: safec.h copies match
         run: cmp clang/lib/Headers/safec.h safe-c-std/safec.h
       # safe-cxx-std is plain C++17: a project that also builds without safec++ uses the same headers with any
@@ -55,6 +60,7 @@ jobs:
               { echo "$h does not build with $cxx -std=c++$std"; exit 1; }
           done; done; done
       - name: Lean model (if changed)
+        if: github.event_name == 'pull_request'
         run: |
           git diff --name-only HEAD^1 HEAD | grep -qE '^(safe-c-lean/|clang/include/clang/Sema/SafeCXXKinds.def)' || { echo 'safe-c-lean and recipient kinds unchanged'; exit 0; }
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
@@ -76,6 +82,7 @@ jobs:
           bash safe-c-lean/check.sh
 
   build:
+    needs: [quick, lean]
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     strategy:
       fail-fast: false
@@ -94,11 +101,6 @@ jobs:
         with:
           fetch-depth: 1
 
-      # Checked before the hours-long build, so a tag without notes costs seconds, not a full build.
-      - name: Release notes exist (tags only)
-        if: startsWith(github.ref, 'refs/tags/safe-c-v')
-        run: test -f "safe-c-docs/releases/$GITHUB_REF_NAME.md" || { echo "::error::write safe-c-docs/releases/$GITHUB_REF_NAME.md before tagging"; exit 1; }
-
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         # clang: the plain reference build the hole judges run under ASan, and the ASan runtime the Safe C build links.
@@ -113,7 +115,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: safe-c-${{ matrix.name }}
-          max-size: 2G
+          max-size: 3G
 
       - name: Configure
         # lld on Linux: clang is larger than an arm64 call can reach (128 MB), and GNU ld fails to add the
@@ -164,6 +166,17 @@ jobs:
         # LTO: on macOS the driver always passes -lto_library <clang>/../lib/libLTO.dylib, and ld warns when it is missing.
         # opt: the gates (macOS only) run lit tests of the Safe C llvm passes.
         run: ninja -C build clang clangd clang-scan-deps FileCheck count not split-file llvm-config $([ "$RUNNER_OS" = macOS ] && echo LTO opt) $([ "$RUNNER_OS" = Linux ] && echo lld runtimes)
+
+      # Each run saves a new ccache entry (keyed by time) after the job; older entries of this platform only push the
+      # other platforms' caches out of the repo's 10 GB, so drop them once this build has used them.
+      - name: Drop older ccache entries of this platform
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh cache list -R "$GITHUB_REPOSITORY" --key "ccache-safe-c-${{ matrix.name }}-" --limit 100 --json id -q '.[].id'); do
+            gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true
+          done
 
       - name: Ownership checker is in this build
         if: runner.os == 'macOS'
