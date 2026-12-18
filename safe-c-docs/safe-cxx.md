@@ -98,13 +98,18 @@ times slower than upstream; without it, 1.04.
 
 ## Evidence so far
 
-| | json11 | argparse |
-|---|---|---|
-| Size | about 1,000 lines | about 2,700 lines |
-| Lines changed | 4.3% | 25% |
-| `__unsafe` functions | 4 | 4 |
-| Behaviour | its own tests pass | identical output on 43 command lines |
-| Port notes | [PORT.md](../clang/utils/safe-cxx/ports/json11/PORT.md) | [PORT.md](../clang/utils/safe-cxx/ports/argparse/PORT.md) |
+| | json11 | argparse | markus (outside port) |
+|---|---|---|---|
+| Size | about 1,000 lines | about 2,700 lines | about 9,000 lines |
+| Lines changed | 4.3% | 25% | about 40% (ported by its author with a local model) |
+| `__unsafe` functions | 4 | 4 | 0 |
+| Behaviour | its own tests pass | identical output on 43 command lines | its 727 tests pass |
+| Port notes | [PORT.md](../clang/utils/safe-cxx/ports/json11/PORT.md) | [PORT.md](../clang/utils/safe-cxx/ports/argparse/PORT.md) | [the author's write-up](https://cristianadam.eu/20261217/porting-markus-to-safe-cpp/) |
+
+markus is a Markdown library whose author ported it on his own. He also ran the 19 adversarial dangling and
+use-after-free cases from [P4415R0](https://wg21.link/p4415r0) (the C++ Profiles implementation report) through
+`safec++`: all 19 refused. Profiles checks these patterns with an analysis; Safe C++ refuses them by not allowing the
+patterns at all.
 
 The argparse port turned up 172 real hazards in upstream argparse. Examples:
 

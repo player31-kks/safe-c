@@ -46,6 +46,8 @@ For coding agents (Claude Code, Codex, Cursor and others), the [Safe C skills](h
 
 *"I think this is very very promising and I found some problems in our code!"* [Martin Webrant](https://github.com/safe-c-project/safe-c/issues/79#issuecomment-7514944132), running `safec++` on his team's codebase
 
+*"It looks like Safe C++ can be used now."* [Cristian Adam](https://cristianadam.eu/20261217/porting-markus-to-safe-cpp/), after porting his 9,000-line Markdown library with no `__unsafe`
+
 *"Super cool"* Filip Pizło, creator of Fil-C ([post](https://x.com/filpizlo/status/2128330301906796618))
 
 ## Learn more
