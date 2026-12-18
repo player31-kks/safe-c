@@ -30,9 +30,32 @@ static struct task *_Nullable _In_pool_of(p) insert_after(struct pool *p,
 static void unlink_task(struct pool *p, struct task *_In_pool_of(p) t);
 ```
 
-It compiles as written: `main` builds a ring of five tasks, unlinks one, and destroys the pool, which frees the
-whole ring at once. The file also has three common mistakes, each turned on with `-DBUG=N`. Plain C compiles all
-three, and ASan catches them only if a run happens to reach them. Safe C refuses each at compile time.
+`main` builds a ring of five tasks, unlinks one, and destroys the pool, which frees the whole ring at once (null
+checks left out here; ring.c has them):
+
+```c
+int main(void) {
+  struct pool *_Owned _Nullable p = pool_create();
+  struct task *_Nullable head = pool_alloc(p, sizeof *head);
+  head->id = 0;
+  head->next = head;  // a ring of one: the node points at itself
+  head->prev = head;
+
+  struct task *_Nullable at = head;
+  for (int id = 1; at && id <= 4; id++)
+    at = insert_after(p, at, id);
+  print_ring(head, 10);  // twice around: 0 1 2 3 4 0 1 2 3 4
+
+  unlink_task(p, head->next->next);
+  print_ring(head, 8);   // 0 1 3 4 0 1 3 4
+
+  pool_destroy(p);       // every task, the whole ring, freed at once
+}
+```
+
+ring.c compiles as written with `safecc`. It also has three common mistakes, each turned on with `-DBUG=N` in place of the last
+line. Plain C compiles all three, and ASan catches them only if a run happens to reach them. Safe C refuses each at
+compile time.
 
 **1. Use after free: reading the ring after its pool is gone.**
 
@@ -46,7 +69,7 @@ ring.c:144:3: error: 'head' is passed to 'print_ring' after it was passed to 'po
 ```
 
 **2. A pointer into a shorter-lived pool.** A task from a scratch pool is linked into the ring. When `scratch` is
-destroyed, the ring still points at it. (Null checks left out here; ring.c has them.)
+destroyed, the ring still points at it.
 
 ```c
 struct pool *_Owned _Nullable scratch = pool_create();
