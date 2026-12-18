@@ -3349,3 +3349,41 @@ note: or an atomic, a monitor or a std::shared_ptr<const T>
 
 - pass an owned value (by value)
 - an atomic, a monitor or a std::shared_ptr<const T>
+
+## SCX0211: a std::pmr container may only use the default memory resource
+
+```
+error: a std::pmr container may only use the default memory resource; this resource may be an arena the container would outlive [SCX0211]
+note: leave the resource out (std::pmr::vector<int> v;)
+note: or pass std::pmr::get_default_resource() or std::pmr::new_delete_resource() directly
+```
+
+**Why:** this resource may be an arena the container would outlive. Every std::pmr container in checked code uses the default resource, which lives as long as the program, so it owns its memory like the std:: container of the same name. An arena (monotonic_buffer_resource, a pool resource) would be a resource the container borrows; those are refused for now.
+
+**Fixes:**
+
+- leave the resource out (std::pmr::vector<int> v;)
+- pass std::pmr::get_default_resource() or std::pmr::new_delete_resource() directly
+
+Refused:
+
+```cpp
+#include <memory_resource>
+#include <vector>
+// A resource from a library: it may be an arena destroyed before the vector.
+std::pmr::memory_resource *arena_of();
+std::pmr::vector<int> make() { return std::pmr::vector<int>(arena_of()); }
+```
+
+Accepted:
+
+```cpp
+#include <memory_resource>
+#include <string>
+#include <vector>
+std::pmr::vector<std::pmr::string> make() {
+  std::pmr::vector<std::pmr::string> v;
+  v.emplace_back("on the default resource");
+  return v;
+}
+```
