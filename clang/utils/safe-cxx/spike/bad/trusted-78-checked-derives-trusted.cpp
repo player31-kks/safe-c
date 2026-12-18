@@ -1,4 +1,4 @@
-// expect: a class derived from an __unsafe class
+// expect: 'Plain' derives from the __unsafe class 'Cursor' and is checked; it would reach the fields that the base's unchecked code relies on [SCX0201]
 // A checked class may still not derive from an __unsafe one: it would reach
 // the base's fields and be converted to it without the rules.
 #include <string>

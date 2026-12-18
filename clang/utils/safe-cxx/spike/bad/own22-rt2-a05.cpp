@@ -1,4 +1,4 @@
-// expect: an explicit specialization of a [[gsl::Owner]] class's member
+// expect: 'clear_count' is an explicit specialization of a member of the [[gsl::Owner]] class 'mv'; it is not the class's own code, but it would reach the fields that code keeps right [SCX0204]
 // Red team 2 a05: A user explicit specialization of a plain member of a class template owner.
 // explicit specialization of a checked non-template member of a class template
 #include <cstddef>

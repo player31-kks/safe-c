@@ -1,4 +1,4 @@
-// expect: an explicit specialization of a [[gsl::Owner]] class's member
+// expect: 'with_count' is an explicit specialization of a member of the [[gsl::Owner]] class 'ibuf'; it is not the class's own code, but it would reach the fields that code keeps right [SCX0204]
 // Red team 2 a21b: A user explicit specialization of a member template of a non-template owner.
 // same, without const_cast: a non-const member template
 #include <cstddef>

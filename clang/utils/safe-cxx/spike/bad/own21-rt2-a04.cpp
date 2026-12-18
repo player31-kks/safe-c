@@ -1,4 +1,4 @@
-// expect: an explicit specialization of a [[gsl::Owner]] class's member
+// expect: 'note' is an explicit specialization of a member of the [[gsl::Owner]] class 'mv'; it is not the class's own code, but it would reach the fields that code keeps right [SCX0204]
 // Red team 2 a04: A user explicit specialization of a member template of a class template owner.
 // explicit specialization of a checked member function template
 // A [[gsl::Owner]] container with inline storage in an anonymous union.

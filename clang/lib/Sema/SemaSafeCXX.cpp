@@ -4265,10 +4265,7 @@ public:
     if (!isCodeOf(RD))
       refuse(S, Loc, Rule::Field_UnsafeClassReachedOutsideClass);
     else if (VD || isRawTrustedField(cast<FieldDecl>(D)))
-      ban(S, Loc,
-          "a raw pointer, view, mutable or union field of an __unsafe class "
-          "in a checked member",
-          "move this use into a member marked __unsafe");
+      refuse(S, Loc, Rule::UnsafeClassRawFieldInCheckedMember, {nameOf(D)});
   }
 
   bool VisitExpr(Expr *E) {
@@ -4360,8 +4357,8 @@ public:
     // pointer would be freed twice).
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl())) {
       if (isOwnerStorageField(F))
-        ban(S, ME->getMemberLoc(), "the raw storage of a [[gsl::Owner]] class",
-            "touch it only in methods marked '__unsafe'");
+        refuse(S, ME->getMemberLoc(), Rule::OwnerRawStorageInCheckedCode,
+               {nameOf(F)});
       // Its other fields (the count, say) are what its '__unsafe' methods
       // trust, so only the class itself may set them, as in a Rust module.
       else if (const CXXRecordDecl *O = ownerOfField(F); O && !isMemberOf(O))
@@ -8820,14 +8817,11 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
       MD && MD->isUserProvided() && isMonitorClass(MD->getParent())) {
     if (MD->isStatic())
-      ban(S, MD->getLocation(), "a static method in a monitor",
-          "it reaches the fields of a monitor without its lock");
+      refuse(S, MD->getLocation(), Rule::MonitorStaticMethod, {nameOf(MD)});
     for (const ParmVarDecl *P : MD->parameters())
       if (!isSendType(P->getType().getUnqualifiedType()))
-        ban(S, P->getLocation(),
-            "a monitor method parameter another thread may still reach",
-            "pass owned values (by value), an atomic, a monitor or "
-            "std::shared_ptr<const T>");
+        refuse(S, P->getLocation(), Rule::MonitorParamSharedAcrossThreads,
+               {nameOf(P), P->getType().getAsString(S.getPrintingPolicy())});
   }
   if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
       MD && MD->isInstance() && MD->isUserProvided() &&
@@ -8934,8 +8928,8 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
              {nameOf(FD)});
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
         Ctor && lifetimes::isSafeCXXViewClass(Ctor->getParent()))
-      ban(S, FD->getLocation(), "an __unsafe constructor of a view class",
-          "the constructor says what the view borrows, so it is checked");
+      refuse(S, FD->getLocation(), Rule::UnsafeViewClassConstructor,
+             {nameOf(Ctor->getParent())});
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     if (FD->isVariadic())
@@ -9029,9 +9023,8 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
       MD && lifetimes::isSafeCXXOwnerClass(MD->getParent()) &&
       MD->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
-    ban(S, MD->getLocation(),
-        "an explicit specialization of a [[gsl::Owner]] class's member",
-        "mark it '__unsafe', or add the case to the class itself");
+    refuse(S, MD->getLocation(), Rule::OwnerMemberExplicitSpecialization,
+           {nameOf(MD), nameOf(MD->getParent())});
   BanVisitor V(S);
   V.Fn = dyn_cast<FunctionDecl>(D);
   V.TraverseStmt(const_cast<Stmt *>(D->getBody()));
@@ -9042,14 +9035,11 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     for (const CXXCtorInitializer *I : Ctor->inits())
       if (I->isWritten()) {
         if (const FieldDecl *F = I->getMember(); F && isOwnerStorageField(F))
-          ban(S, I->getSourceLocation(),
-              "the raw storage of a [[gsl::Owner]] class",
-              "touch it only in methods marked '__unsafe'");
+          refuse(S, I->getSourceLocation(), Rule::OwnerRawStorageInCheckedCode,
+                 {nameOf(F)});
         if (const FieldDecl *F = I->getMember(); F && isRawTrustedField(F))
-          ban(S, I->getSourceLocation(),
-              "a raw pointer, view, mutable or union field of an __unsafe "
-              "class in a checked member",
-              "move this use into a member marked __unsafe");
+          refuse(S, I->getSourceLocation(),
+                 Rule::UnsafeClassRawFieldInCheckedMember, {nameOf(F)});
         V.TraverseStmt(I->getInit());
         checkInitUsesOnlyBuiltMembers(S, I->getMember(), I->getInit());
         // A view class's initializers (base and delegating ones too) may not
@@ -9149,17 +9139,15 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       for (const FieldDecl *F : RD->fields()) {
         Mutexes += stdRecordName(F->getType()) == "mutex";
         if (F->getAccess() != AS_private)
-          ban(S, F->getLocation(), "a monitor field that is not private",
-              "other code would reach it without the lock");
+          refuse(S, F->getLocation(), Rule::MonitorFieldNotPrivate,
+                 {nameOf(F)});
       }
       if (Mutexes > 1)
         refuse(S, RD->getLocation(), Rule::MonitorMoreOneMutex);
       if (RD->getNumBases())
-        ban(S, RD->getLocation(), "a monitor with a base class",
-            "the base's members are not guarded by the monitor's lock");
+        refuse(S, RD->getLocation(), Rule::MonitorWithBase, {nameOf(RD)});
       if (RD->friend_begin() != RD->friend_end())
-        ban(S, RD->getLocation(), "a monitor with friends",
-            "a friend reaches the fields without the lock");
+        refuse(S, RD->getLocation(), Rule::MonitorWithFriends, {nameOf(RD)});
       for (const Decl *M : RD->decls())
         if (const auto *Nested = dyn_cast<CXXRecordDecl>(M);
             Nested && !Nested->isImplicit())
@@ -9179,8 +9167,8 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
       !RD->isLambda() && !isSuppressed(RD))
     for (const CXXBaseSpecifier &B : RD->bases())
       if (isTrustedClass(B.getType()->getAsCXXRecordDecl()))
-        ban(S, B.getBeginLoc(), "a class derived from an __unsafe class",
-            "mark it __unsafe too, or hold the base as a member");
+        refuse(S, B.getBeginLoc(), Rule::CheckedClassDerivesUnsafe,
+               {nameOf(RD), B.getType().getAsString(S.getPrintingPolicy())});
   // __unsafe on a class lets it declare what a checked class may not (its
   // raw fields); its other fields are held to the usual rules.
   if (isTrustedClass(RD) && !isTrusted(S, RD->getLocation()) &&
@@ -9191,11 +9179,15 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
     // relies on. Dependent bases are checked when the template is
     // instantiated.
     for (const CXXBaseSpecifier &B : RD->bases())
-      if (!isTrustedClass(B.getType()->getAsCXXRecordDecl()))
-        ban(S, B.getBeginLoc(),
-            "a base of an __unsafe class that is not __unsafe",
-            "an __unsafe class may only derive from __unsafe classes; mark the "
-            "base __unsafe or hold it as a field");
+      if (!isTrustedClass(B.getType()->getAsCXXRecordDecl())) {
+        // A library base cannot be marked __unsafe, so that fix is offered
+        // only for a base of our own.
+        const CXXRecordDecl *BD = B.getType()->getAsCXXRecordDecl();
+        bool Ours = BD && !isTrusted(S, BD->getLocation());
+        refuse(S, B.getBeginLoc(), Rule::UnsafeClassCheckedBase,
+               {nameOf(RD), B.getType().getAsString(S.getPrintingPolicy()),
+                Ours ? "1" : ""});
+      }
     // The compiler's copy or move of a raw pointer leaves two objects whose
     // destructors both free it. Requiring all four to be declared (written,
     // = default or = delete) makes the author decide each one. A template is

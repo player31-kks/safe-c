@@ -230,6 +230,17 @@ curl -fsSL https://raw.githubusercontent.com/safe-c-project/safe-c/main/clang/ut
 download `safe-c-<platform>.tar.gz` from
 [releases](https://github.com/safe-c-project/safe-c/releases) and run `bin/safecc`.
 
+**With a coding agent.** The [Safe C skills](https://github.com/safe-c-project/safe-c-skill) teach Claude Code, Codex
+and other agents the annotations, the common rewrites and the fix loop. In Claude Code:
+
+```
+/plugin marketplace add safe-c-project/safe-c-skill
+/plugin install safe-c@safe-c-project
+```
+
+The agent first asks what you want: an error count for your project, one module ported, the whole project, or only new
+code built with Safe C.
+
 **Note: You can do analysis only and not compile object files.**  This allows you to keep your existing toolchain. 
 
 For example

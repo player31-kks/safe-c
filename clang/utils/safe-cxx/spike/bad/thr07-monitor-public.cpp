@@ -1,4 +1,4 @@
-// expect: a monitor field that is not private
+// expect: monitor field 'v_' is not private; other code would reach it without the lock [SCX0208]
 #include <atomic>
 #include <condition_variable>
 #include <memory>

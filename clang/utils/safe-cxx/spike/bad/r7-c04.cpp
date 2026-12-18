@@ -1,4 +1,4 @@
-// expect: an __unsafe constructor of a view class
+// expect: the constructor of the view class 'SP' is __unsafe; the constructor says what the view borrows, so it must be checked [SCX0205]
 #include <cstdio>
 #include <memory>
 #include <span>

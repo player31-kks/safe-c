@@ -3192,3 +3192,160 @@ note: or a static inside the function that needs it
 
 - make it constexpr
 - a static inside the function that needs it
+
+## SCX0200: '…' is __unsafe but its base '…' is not
+
+```
+error: '…' is __unsafe but its base '…' is not; a conversion to '…' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on [SCX0200]
+note: hold '…' as a field instead of a base
+note: or mark '…' __unsafe too
+```
+
+**Why:** a conversion to '…' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on.
+
+**Fixes:**
+
+- hold '…' as a field instead of a base
+- mark '…' __unsafe too
+
+## SCX0201: '…' derives from the __unsafe class '…' and is checked
+
+```
+error: '…' derives from the __unsafe class '…' and is checked; it would reach the fields that the base's unchecked code relies on [SCX0201]
+note: hold '…' as a field instead of a base
+note: or mark '…' __unsafe too
+```
+
+**Why:** it would reach the fields that the base's unchecked code relies on.
+
+**Fixes:**
+
+- hold '…' as a field instead of a base
+- mark '…' __unsafe too
+
+## SCX0202: '…' is a raw pointer, view, mutable or union field of an __unsafe class, used in a checked member
+
+```
+error: '…' is a raw pointer, view, mutable or union field of an __unsafe class, used in a checked member; the class's __unsafe members are what keep it valid, and the checker does not follow it [SCX0202]
+note: move this use into a member marked __unsafe
+note: or call a member marked __unsafe that does it
+```
+
+**Why:** the class's __unsafe members are what keep it valid, and the checker does not follow it.
+
+**Fixes:**
+
+- move this use into a member marked __unsafe
+- call a member marked __unsafe that does it
+
+## SCX0203: '…' is the raw storage of a [[gsl::Owner]] class, used in checked code
+
+```
+error: '…' is the raw storage of a [[gsl::Owner]] class, used in checked code; what is live in it is the class's own invariant, and a checked copy of the pointer could be freed twice [SCX0203]
+note: touch it only in methods marked __unsafe
+note: or call a method of the class that does
+```
+
+**Why:** what is live in it is the class's own invariant, and a checked copy of the pointer could be freed twice.
+
+**Fixes:**
+
+- touch it only in methods marked __unsafe
+- call a method of the class that does
+
+## SCX0204: '…' is an explicit specialization of a member of the [[gsl::Owner]] class '…'
+
+```
+error: '…' is an explicit specialization of a member of the [[gsl::Owner]] class '…'; it is not the class's own code, but it would reach the fields that code keeps right [SCX0204]
+note: add the case to the class itself
+note: or mark the specialization __unsafe
+```
+
+**Why:** it is not the class's own code, but it would reach the fields that code keeps right.
+
+**Fixes:**
+
+- add the case to the class itself
+- mark the specialization __unsafe
+
+## SCX0205: the constructor of the view class '…' is __unsafe
+
+```
+error: the constructor of the view class '…' is __unsafe; the constructor says what the view borrows, so it must be checked [SCX0205]
+note: remove __unsafe from the constructor
+```
+
+**Why:** the constructor says what the view borrows, so it must be checked.
+
+**Fixes:**
+
+- remove __unsafe from the constructor
+
+## SCX0206: monitor '…' has friends
+
+```
+error: monitor '…' has friends; a friend reaches its fields without the lock [SCX0206]
+note: remove the friend and add a method that takes the lock
+```
+
+**Why:** a friend reaches its fields without the lock.
+
+**Fixes:**
+
+- remove the friend and add a method that takes the lock
+
+## SCX0207: monitor '…' has a base class
+
+```
+error: monitor '…' has a base class; the base's members are not guarded by the monitor's lock [SCX0207]
+note: hold the base as a private field
+```
+
+**Why:** the base's members are not guarded by the monitor's lock.
+
+**Fixes:**
+
+- hold the base as a private field
+
+## SCX0208: monitor field '…' is not private
+
+```
+error: monitor field '…' is not private; other code would reach it without the lock [SCX0208]
+note: make it private and add a method that takes the lock
+```
+
+**Why:** other code would reach it without the lock.
+
+**Fixes:**
+
+- make it private and add a method that takes the lock
+
+## SCX0209: '…' is a static method in a monitor
+
+```
+error: '…' is a static method in a monitor; it reaches the monitor's fields without its lock [SCX0209]
+note: make it a method that takes the lock
+note: or move it out of the class
+```
+
+**Why:** it reaches the monitor's fields without its lock.
+
+**Fixes:**
+
+- make it a method that takes the lock
+- move it out of the class
+
+## SCX0210: monitor method parameter '…' of type '…' may still be reached by another thread
+
+```
+error: monitor method parameter '…' of type '…' may still be reached by another thread; the method would share it across threads [SCX0210]
+note: pass an owned value (by value)
+note: or an atomic, a monitor or a std::shared_ptr<const T>
+```
+
+**Why:** the method would share it across threads.
+
+**Fixes:**
+
+- pass an owned value (by value)
+- an atomic, a monitor or a std::shared_ptr<const T>
