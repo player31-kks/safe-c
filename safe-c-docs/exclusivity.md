@@ -59,8 +59,8 @@ closed:
 <!-- example: 1 -->
 ```cpp
 int counter;
-// error: a mutable global or static variable
-// is not allowed in Safe C++
+// error: 'counter' is a mutable global or
+// static [SCX0024]
 std::atomic<int> hits;   // ok
 
 // a view class: constructor and methods
@@ -127,9 +127,12 @@ void add(const std::string &n) { names.push_back(n); }
 ```
 
 ```text
-example.cpp:4:26: error: a mutable global or static variable is not allowed in Safe C++; pass it as a parameter, make it const, or for a number, bool or enum shared across threads use std::atomic<T>
+example.cpp:4:26: error: 'names' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
     4 | std::vector<std::string> names;
       |                          ^
+example.cpp:4:26: note: pass it as a parameter
+example.cpp:4:26: note: or make it const
+example.cpp:4:26: note: or, for a number, bool or enum shared across threads, use std::atomic<T>
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.TYxBCoMwFET3_xSDQkk2pWsjXqXEJGho_SnJjxvx7gUtxd284c20kd27-oC-SI48DdT-mzU4SXkgKuK77qT-yD8XbJdQDK0peljvlUtcBBcFN9bYTu_-qWV-jta9FGuDnSiyYLGRlcZGOB4uW9XYRmtDQA5SM-NhaKcv)
@@ -142,9 +145,12 @@ struct Cache { const std::string *last = nullptr; };
 ```
 
 ```text
-example.cpp:3:35: error: a field holding a raw pointer, reference or view is not allowed in Safe C++; store an owning type (std::string, std::vector, std::unique_ptr, std::shared_ptr) or an index, or to keep the borrow, mark the class [[gsl::Pointer]] ([[clang::lifetime_params]] for several borrows) and give it a constructor taking what it borrows
+example.cpp:3:35: error: field 'last' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
     3 | struct Cache { const std::string *last = nullptr; };
       |                                   ^
+example.cpp:3:35: note: keep the borrow as a reference: declare 'last' as [[clang::lifetime(src)]] const std::string &, mark 'Cache' [[clang::lifetime_params(src)]], and give it a constructor that takes what it borrows
+example.cpp:3:35: note: or store an owning type: std::string, std::vector, std::unique_ptr
+example.cpp:3:35: note: or store an index into the container it points into
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.JcoxDoMwEATA_l6xEg2horYhDS-xbCuxZC7R3bpC_D1Fpp6pae6jVGxOa_p6ijhtZOJI-V1xIX_UCWcJ4V-w9OTEDh29f2kRdxRpSpyp6fzABascplgjbvkB)
@@ -156,10 +162,11 @@ example.cpp:3:35: error: a field holding a raw pointer, reference or view is not
 void f(int &x, std::vector<int> &vec);
 
 f(vec[0], vec);
-// error: an argument that overlaps a mutable
-// reference argument is not allowed in
-// Safe C++; pass the object once, or copy
-// what the call needs first
+// error: 'vec' overlaps another argument the
+// call can write through [SCX0001]
+// note: pass the object once
+// note: or copy what the call needs into a
+// local first
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZY1BCoMwFAX3_xQPCqIgVbdqvYhI0fjFUE0kxmAR716C7rp8M_DmIZWYtp5ROhZWm4rIadljCKWyCPYYq-3z_JKlVLZC4FhEOAhwLJ7Lto7vrhWfcI8KIEkwt1_M2jHsyOi2YWCDHYuWyq6QymoCdryQFXQS-czcShVel381xwIvHNlZEDCEjkWdNrHHd46N0Sb3oE4baMdmapfVbwIM282oW_reDw)
@@ -204,10 +211,12 @@ bool cmp(std::span<int> a,
 }
 std::equal(vs.begin(), vs.end(),
            vs.begin(), vs.end(), cmp);
-// error: a function taking writable
-// references handed to a library function
-// is not allowed in Safe C++; the library
-// may pass the same object twice
+// error: std::equal may call 'cmp' with the
+// same element as both arguments, and 'cmp'
+// takes writable views [SCX0031]
+// note: make cmp's parameters read-only:
+// bool cmp(std::span<const int> a,
+//          std::span<const int> b)
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bZDdboMwDIXv8xRH6g1IqHS7BMaLoGpKglWiQsLyA52qvvvkMq3dtDv72Mf-7J2xekw9oZHjyXkTh6kVux8xzNI-5wvp6HwrRFkixL6q6CPJEZP8xCBtDz3NiAMhyInAZsTVaNoL5dzI1ezu4kpjbGwhC_xRVI6rAGR3OOINqjscawF4islbRJ-oFjchjI2YpLHZ1s3ppWPD9aXA640t97kbcPN7R4slcMcS9nMKw7uS-pxdcpbKEuS989V2ijxTwOpNlGokLIbWUCMFeoLWzobIAO0D8_GabAl7RScGLXgf2f47-kfV05zzdV8)
@@ -289,9 +298,11 @@ walk(views);
 ```
 
 ```text
-example.cpp:18:19: error: a view that overlaps one already in the container is not allowed in Safe C++; a function given the container may write through one view while it reads another; keep views that overlap in separate containers, or store indices
+example.cpp:18:19: error: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
    18 |   views.push_back(std::span<Node>(roots[0].children));
       |                   ^
+example.cpp:18:19: note: keep views that overlap in separate containers
+example.cpp:18:19: note: or store indices
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.jVHLbsIwELz7K0agSomEklD1RGg-of0AiioTb4rVxI78CKKIf69iA41aDvVp7Z2dmR3PpapbLwjr2johdcXmtxfbczW9D1Q7bSrGrDO-dnjRgnCCdWK1ir31-FSh3stWGFIlpHIYeOsJz3h6LHEuGctzvCoCNx--I-UW2HmHQdLBbpZb9FoqZ8dBjY46bY6XXrFFzRUaQ5SxQUuBA28_k6A-Ol3_VMFFFedSnBhuFJtim13dZYYsmYGSZVGkJa4nz9HxY9CB2xN2vmnI3DXIEJfvjVSuSWYP4k3NFjfoKDaMy0f2PIe3BN44MoGenRkbA-q4VEn0-TdLo7WzyTItGWL9ewX5RZf2dPh-GCMqFFnv7f59x-tpgAGZBJE0EP4LOvUTx8K_xPBLdmbf)
@@ -307,9 +318,11 @@ copy_into(s, s);
 ```
 
 ```text
-example.cpp:7:16: error: an argument that overlaps a mutable reference argument is not allowed in Safe C++; pass the object once, or copy what the call needs first
+example.cpp:7:16: error: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
     7 |   copy_into(s, s);
       |                ^
+example.cpp:7:16: note: pass the object once
+example.cpp:7:16: note: or copy what the call needs into a local first
 ```
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Vc7BCsIwEATQ-37FUEESKOK5VX-lpJtqg7opyUaQ0n8X9dIe5w0MswvCj-IHnLKmILcL0SsGD47Tuwui0WT1TfMvsY9Fa3CUrNh4EIsZ15hgeHQJjAZfi0UPU8lj1zu-G7YtFqIgiqcLYixmwmYo47zOpnI9V7YlrA_VyD9Kg5YkOLa00Ac)

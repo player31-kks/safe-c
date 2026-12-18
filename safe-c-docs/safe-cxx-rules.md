@@ -110,7 +110,8 @@ and the error names the wrapper:
 ```cpp
 std::vector<char> buf(4096);
 ssize_t n = recv(fd, buf.data(), buf.size(), 0);
-// error: raw pointer passed to 'recv' is not allowed in Safe C++; use safe::recv from <safe/fd.hpp> instead
+// error: raw pointer passed to 'recv'; it reads or writes through the pointer with no bounds check [SCX0029]
+// note: use safe::recv from <safe/fd.hpp> instead
 auto m = safe::recv(conn, buf); // safe::result<std::size_t>
 ```
 
