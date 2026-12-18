@@ -307,7 +307,7 @@ Every P3390 example, the claims of [Why Safety Profiles Failed](https://www.circ
   guarantees it. Stroustrup's [P1962](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2019/p1962r0.pdf)
   names two ways to handle uncertainty in a design: add "improvements" until everybody feels well served, or "cut until
   there is nothing left to cut and all there is left is principled and fundamental". `-fsafe-cxx` takes the second.
-  It adds no syntax and cuts C++ down to what can be checked.
+  It keeps C++'s syntax and cuts C++ down to what can be checked.
 - **Clang's lifetime analysis** (Google) is the engine under the Safe C++ borrow checker; Safe C++ runs it in a strict
   mode and adds invalidation, overlap and thread rules.
 - **Apple's `-fbounds-safety`** gives Safe C its bounds: `__counted_by`, `__sized_by` and the other bounds
@@ -511,8 +511,8 @@ A few parts have to live in the compiler:
   compiler that clang-tidy and plugins don't work on.
 - Bounds are checked at run time, so the checks have to be inserted when the code is generated.
 
-A plugin could do part of Safe C++, which adds no new syntax, but it has to be built for the exact Clang version it
-runs in.
+A plugin could do part of Safe C++, since it uses only C++ syntax, but it has to be built for the exact Clang version
+it runs in.
 
 ### How is this different from Fil-C?
 [Fil-C](https://fil-c.org) runs existing C and C++ unchanged and makes it safe at run time, with a garbage collector
