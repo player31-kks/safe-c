@@ -179,6 +179,13 @@ Namespaces:
           - {Name: 'find_first_of', SafeCXXMember: allowed}
           - {Name: 'rfind', SafeCXXMember: allowed}
           - {Name: 'substr', SafeCXXMember: allowed}
+          - {Name: 'starts_with', SafeCXXMember: allowed}
+          - {Name: 'ends_with', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'find_last_of', SafeCXXMember: allowed}
+          - {Name: 'find_first_not_of', SafeCXXMember: allowed}
+          - {Name: 'find_last_not_of', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: deque
         SafeCXXOwns: true
         Methods:
@@ -683,6 +690,18 @@ Namespaces:
           - {Name: 'substr', SafeCXXMember: allowed}
           - {Name: 'remove_prefix', SafeCXXMember: allowed}
           - {Name: 'compare', SafeCXXMember: allowed}
+          # remove_suffix only shrinks the view, as remove_prefix does.
+          - {Name: 'remove_suffix', SafeCXXMember: allowed}
+          - {Name: 'length', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'starts_with', SafeCXXMember: allowed}
+          - {Name: 'ends_with', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'rfind', SafeCXXMember: allowed}
+          - {Name: 'find_first_of', SafeCXXMember: allowed}
+          - {Name: 'find_last_of', SafeCXXMember: allowed}
+          - {Name: 'find_first_not_of', SafeCXXMember: allowed}
+          - {Name: 'find_last_not_of', SafeCXXMember: allowed}
       - Name: queue
         SafeCXXOwns: true
         Methods:
