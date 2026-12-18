@@ -83,6 +83,23 @@ theorem need_argTag :
     ubOf (run [fLink] cArg) = some .dangling ∧ ok Rules.full [fLink] cArg = false := by
   decide
 
+/-- `void set(T *b, T *_In_pool_of(b) x) { b->next = x; }`: `x` is in `b`'s pool, with no pool
+handle passed (in the model `b` is a block of a pool parameter the C code never names). Called as
+`set(x, y)` with `y` in another pool `q`; destroy `q`; `x->next->next`. -/
+def fSame : Fn := ⟨1, [0, 1], store 1 1 2, 0, .void⟩
+theorem need_sameTag :
+    ok { Rules.full with sameTag := false } [fSame] cArg = true ∧
+    ubOf (run [fSame] cArg) = some .dangling ∧ ok Rules.full [fSame] cArg = false := by
+  decide
+
+/-- A tag that names no parameter, or a cycle of tags (`a` in `b`'s pool and `b` in `a`'s), has
+no pool to end at and is refused. -/
+def fPastEnd : Fn := ⟨1, [0, 5], skip, 0, .void⟩
+def fCycle : Fn := ⟨1, [2, 1], skip, 0, .void⟩
+theorem same_needs_root :
+    chkFn Rules.full [fPastEnd] fPastEnd = false ∧ chkFn Rules.full [fCycle] fCycle = false := by
+  decide
+
 /-! ## H3: a tagged pointer leaves only through a result tagged with a pool parameter -/
 
 /-- `T *_In_pool_of(p) f(pool *p) { pool *_Owned q = pool_create(); T *x = pool_alloc(q);
@@ -248,5 +265,14 @@ def cView : Stmt :=
   seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tHdr, const 4 7, store 3 1 4, vload 5 2 tHdr 1,
         call 9 0 [0] [3, 2], destroy 0]
 theorem view_ok : ok Rules.full [fViewHelper] cView = true ∧ noUB (run [fViewHelper] cView) = true := by decide
+
+/-- nginx mp4: `void chain(T *f, T *_In_pool_of(f) t, T *_In_pool_of(t) b) { t->next = b;
+f->next = b; }`, a chain of blocks of one pool with no pool handle, called with three blocks of
+`p`, and the pool destroyed. -/
+def fChain : Fn := ⟨1, [0, 1, 2], seqs [store 2 1 3, store 1 1 3, load 4 1 1, load 5 4 1], 0, .void⟩
+def cChain : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, alloc 3 (.pv 0) 0, alloc 4 (.pv 0) 0, call 9 0 [0] [2, 3, 4],
+        load 5 2 1, load 6 5 1, destroy 0]
+theorem chain_ok : ok Rules.full [fChain] cChain = true ∧ noUB (run [fChain] cChain) = true := by decide
 
 end SafeC.Pool

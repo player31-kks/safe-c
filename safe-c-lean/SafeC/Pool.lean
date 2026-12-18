@@ -240,15 +240,27 @@ inductive RTy where
   deriving DecidableEq, Repr
 
 /-- A function's pool parameters are its locals `0 .. npool-1` (borrowed
-handles); its pointer parameters are `npool ..`, and `aps[k]` is the pool
-parameter that pointer parameter `k` is `_In_pool_of`. `res` is the local
-returned. -/
+handles); its pointer parameters are `npool ..`, and `aps[k]` is the
+parameter that pointer parameter `k` is `_In_pool_of`: a pool parameter
+(`aps[k] < npool`), or a pointer parameter `j` (`aps[k] = npool + j`), a
+block, whose pool `k` shares. `res` is the local returned. -/
 structure Fn where
   npool : Nat
   aps : List Nat
   body : Stmt
   res : Nat
   rty : RTy
+
+/-- Follow `_In_pool_of` names from parameter `a` through pointer parameters, at most `n` steps, to
+a pool parameter. A name past the parameters, or a cycle, stays at a local `≥ npool`. -/
+def Fn.rootF (fn : Fn) : Nat → Nat → Nat
+  | 0, a => a
+  | n + 1, a =>
+    if a < fn.npool then a
+    else if a - fn.npool < fn.aps.length then fn.rootF n (fn.aps.getD (a - fn.npool) 0) else a
+
+/-- The pool parameter that pointer parameter `k` is in, through any chain of blocks. -/
+def Fn.root (fn : Fn) (k : Nat) : Nat := fn.rootF fn.aps.length (fn.aps.getD k 0)
 
 /-! ## Semantics -/
 
@@ -375,8 +387,11 @@ structure Rules where
   viewNumbers : Bool
   /-- Cast: a view borrows from the same pool as its source, and is never an owner. -/
   viewBorrows : Bool
+  /-- H2: an argument for a parameter `_In_pool_of(b)`, with `b` a pointer parameter (a block), is
+  tagged with the pool of the argument passed for `b`. -/
+  sameTag : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true, true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true, true, true, true, true, true⟩
 
 /-! ## Checker
 
@@ -433,10 +448,22 @@ def argOk (R : Rules) : Ty → Nat → Bool
   | .ptr .stat, _ => !R.argTag
   | _, _ => false
 
+/-- An argument for `_In_pool_of(b)` with `b` a block: tagged as the argument for `b` is. -/
+def sameOk (R : Rules) : Ty → Ty → Bool
+  | .ptr t, .ptr t' => !R.sameTag || t == t'
+  | _, _ => false
+
+/-- The argument for pointer parameter `k`: in the pool passed for the pool parameter it names, or
+in the pool of the argument for the block it names. -/
+def Ctx.ptrArgOk (A : Ctx) (R : Rules) (fn : Fn) (qs xs : List Nat) (k : Nat) : Bool :=
+  let a := fn.aps.getD k 0
+  if a < fn.npool then argOk R (A.ty (xs.getD k 0)) (qs.getD a 0)
+  else sameOk R (A.ty (xs.getD k 0)) (A.ty (xs.getD (a - fn.npool) 0))
+
 /-- No exclusivity: the same pointer may be passed for several parameters. -/
 def Ctx.argsOk (A : Ctx) (R : Rules) (fn : Fn) (qs xs : List Nat) : Bool :=
   (List.range fn.npool).all (fun k => (A.ty (qs.getD k 0)).isPool) &&
-  (List.range fn.aps.length).all (fun k => argOk R (A.ty (xs.getD k 0)) (qs.getD (fn.aps.getD k 0) 0))
+  (List.range fn.aps.length).all (fun k => A.ptrArgOk R fn qs xs k)
 
 def resTy (r : RTy) (qs : List Nat) : Ty :=
   match r with
@@ -536,10 +563,11 @@ def chk (R : Rules) (P : List Fn) : Ctx → Stmt → Option Ctx
     | _ => none
   | A, .free x => if A.ty x == .own then some (A.set x .none) else none
 
-/-- A function's context at entry: borrowed pool parameters, tagged pointer parameters. -/
+/-- A function's context at entry: borrowed pool parameters, pointer parameters tagged with the
+pool parameter their chain of `_In_pool_of` names ends at. -/
 def Fn.ctx (fn : Fn) : Ctx :=
   ⟨fun v => if v < fn.npool then .bor
-    else if v < fn.npool + fn.aps.length then .ptr (.pv (fn.aps.getD (v - fn.npool) 0)) else .none, []⟩
+    else if v < fn.npool + fn.aps.length then .ptr (.pv (fn.root (v - fn.npool))) else .none, []⟩
 
 def resOk : RTy → Ty → Bool
   | .void, _ => true
@@ -549,7 +577,7 @@ def resOk : RTy → Ty → Bool
   | _, _ => false
 
 def chkFn (R : Rules) (P : List Fn) (fn : Fn) : Bool :=
-  (List.range fn.aps.length).all (fun k => decide (fn.aps.getD k 0 < fn.npool)) &&
+  (List.range fn.aps.length).all (fun k => decide (fn.root k < fn.npool)) &&
   (match fn.rty with
    | .pool i => decide (i < fn.npool)
    | _ => true) &&

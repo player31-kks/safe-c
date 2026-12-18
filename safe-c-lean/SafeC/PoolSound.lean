@@ -667,7 +667,7 @@ theorem post_reset (hf : FInv base A st) (hh : HInv st) (hp : A.ty p = .own) (h�
 /-! ### Calls -/
 
 theorem chkFn_spec (h : chkFn Rules.full P fn = true) :
-    (∀ k, k < fn.aps.length → fn.aps.getD k 0 < fn.npool) ∧ (∀ i, fn.rty = .pool i → i < fn.npool) ∧
+    (∀ k, k < fn.aps.length → fn.root k < fn.npool) ∧ (∀ i, fn.rty = .pool i → i < fn.npool) ∧
     ∃ Af, chk Rules.full P fn.ctx fn.body = some Af ∧ resOk fn.rty (Af.ty fn.res) = true := by
   simp only [chkFn, Bool.and_eq_true, List.all_eq_true, List.mem_range, decide_eq_true_eq] at h
   obtain ⟨⟨h1, h2⟩, h3⟩ := h
@@ -676,8 +676,50 @@ theorem chkFn_spec (h : chkFn Rules.full P fn = true) :
   | none => rw [hc] at h3; cases h3
   | some Af => rw [hc] at h3; exact ⟨Af, rfl, by simpa [Rules.full] using h3⟩
 
+theorem rootF_pool (fn : Fn) (n : Nat) (h : a < fn.npool) : fn.rootF n a = a := by
+  cases n <;> simp [Fn.rootF, h]
+
+theorem argOk_full (h : argOk Rules.full T q = true) : T = .ptr (.pv q) := by
+  cases T <;> simp [argOk] at h
+  rename_i t; cases t <;> simp_all [Rules.full]
+
+theorem sameOk_full (h : sameOk Rules.full T T' = true) : T = T' := by
+  cases T <;> cases T' <;> simp_all [sameOk, Rules.full]
+
+/-- The argument for a pointer parameter is tagged with the pool passed for the pool parameter its
+chain of `_In_pool_of` names ends at: each link is checked against the argument it names. -/
+theorem arg_root (hx : ∀ k, k < fn.aps.length → A.ptrArgOk Rules.full fn qs xs k = true) :
+    ∀ n k, k < fn.aps.length → fn.rootF n (fn.aps.getD k 0) < fn.npool →
+      A.ty (xs.getD k 0) = .ptr (.pv (qs.getD (fn.rootF n (fn.aps.getD k 0)) 0)) := by
+  intro n
+  induction n with
+  | zero =>
+    intro k hk hr
+    have h := hx k hk
+    simp only [Fn.rootF] at hr ⊢
+    simp only [Ctx.ptrArgOk, hr, ↓reduceIte] at h
+    exact argOk_full h
+  | succ n ih =>
+    intro k hk hr
+    have h := hx k hk
+    by_cases ha : fn.aps.getD k 0 < fn.npool
+    · rw [rootF_pool fn _ ha] at hr ⊢
+      simp only [Ctx.ptrArgOk, ha, ↓reduceIte] at h
+      exact argOk_full h
+    · by_cases hj : fn.aps.getD k 0 - fn.npool < fn.aps.length
+      · simp only [Fn.rootF, ha, hj, ↓reduceIte] at hr ⊢
+        simp only [Ctx.ptrArgOk, ha, ↓reduceIte] at h
+        rw [sameOk_full h]
+        exact ih _ hj hr
+      · simp only [Fn.rootF, ha, hj, ↓reduceIte] at hr
+
+theorem arg_root_full (hx : ∀ k, k < fn.aps.length → A.ptrArgOk Rules.full fn qs xs k = true)
+    (k : Nat) (hk : k < fn.aps.length) (hr : fn.root k < fn.npool) :
+    A.ty (xs.getD k 0) = .ptr (.pv (qs.getD (fn.root k) 0)) :=
+  arg_root hx _ k hk hr
+
 theorem finv_entry (hf : FInv base A st) (hh : HInv st) (hargs : A.argsOk Rules.full fn qs xs = true)
-    (haps : ∀ k, k < fn.aps.length → fn.aps.getD k 0 < fn.npool) :
+    (haps : ∀ k, k < fn.aps.length → fn.root k < fn.npool) :
     FInv st.np fn.ctx { st with ρ := entry fn st.ρ qs xs } := by
   simp only [Ctx.argsOk, Bool.and_eq_true, List.all_eq_true, List.mem_range] at hargs
   obtain ⟨hq, hx⟩ := hargs
@@ -700,24 +742,17 @@ theorem finv_entry (hf : FInv base A st) (hh : HInv st) (hargs : A.argsOk Rules.
       · simp [Fn.ctx, h1, Ty.isPool] at hv
       by_cases h2 : v < fn.npool + fn.aps.length
       · have hk : v - fn.npool < fn.aps.length := by omega
-        have hct : fn.ctx.ty v = .ptr (.pv (fn.aps.getD (v - fn.npool) 0)) := by simp [Fn.ctx, h1, h2]
+        have hct : fn.ctx.ty v = .ptr (.pv (fn.root (v - fn.npool))) := by simp [Fn.ctx, h1, h2]
         rw [hct]
         have ha := haps _ hk
         refine ⟨by simp only [Fn.ctx, ha, ↓reduceIte]; rfl, fun i hi => ?_⟩
         simp only [entry, ha, ↓reduceIte] at hi
         have hev : entry fn st.ρ qs xs v = st.ρ (xs.getD (v - fn.npool) 0) := by simp [entry, h1, h2]
         simp only [hev]
-        have harg := hx _ hk
-        obtain ⟨q, hA, hqe⟩ : ∃ q, A.ty (xs.getD (v - fn.npool) 0) = .ptr (.pv q) ∧
-            q = qs.getD (fn.aps.getD (v - fn.npool) 0) 0 := by
-          generalize hT : A.ty (xs.getD (v - fn.npool) 0) = T at harg
-          cases T <;> try (simp [argOk] at harg; done)
-          rename_i t; cases t
-          · simp [argOk, Rules.full] at harg
-          · rename_i q; exact ⟨q, rfl, by simpa [argOk, Rules.full] using harg⟩
+        have hA := arg_root_full hx _ hk ha
         have hval := hf.val _ (by rw [hA]; rfl)
         rw [hA] at hval
-        exact hval.2 i (by rw [hqe]; exact hi)
+        exact hval.2 i hi
       · rw [show fn.ctx.ty v = .none by simp [Fn.ctx, h1, h2]]; trivial }
 
 theorem post_ret (hf : FInv base A st) (hy : (A.ty y).isPool = false)
@@ -1171,71 +1206,134 @@ def AOp.ok (m : Nat) : AOp → Prop
   | .ld a b _ => a < m ∧ b < m
   | .vw a b vt => a < m ∧ b < m ∧ vt.numbersOnly = true
 
-def aliasFn (m : Nat) (ops : List AOp) : Fn :=
-  ⟨1, List.replicate m 0, ops.foldr (fun op s => .seq op.stmt s) .skip, 0, .void⟩
+/-- A helper whose pointer parameters are tagged by `aps`, each chain ending at its one pool
+parameter. -/
+def aliasFnOf (aps : List Nat) (ops : List AOp) : Fn :=
+  ⟨1, aps, ops.foldr (fun op s => .seq op.stmt s) .skip, 0, .void⟩
+
+/-- Every pointer parameter `_In_pool_of(p)`. -/
+def aliasFn (m : Nat) (ops : List AOp) : Fn := aliasFnOf (List.replicate m 0) ops
+
+/-- Pointer parameter 0 `_In_pool_of(p)`, and `m` more `_In_pool_of` that block. -/
+def aliasSameFn (m : Nat) (ops : List AOp) : Fn := aliasFnOf (0 :: List.replicate m 1) ops
 
 /-- `p = pool_create(); x = pool_alloc(p); h(p, x, x, ..., x);` -/
 def aliasMain (m : Nat) : Stmt :=
   .seq (.create 0) (.seq (.alloc 1 (.pv 0) 0) (.call 2 0 [0] (List.replicate m 1)))
 
-theorem alias_ty (m a : Nat) (ops : List AOp) (h : a < m) : (aliasFn m ops).ctx.ty (1 + a) = .ptr (.pv 0) := by
-  have h2 : 1 + a < 1 + m := by omega
-  simp [Fn.ctx, aliasFn, h2, List.getElem?_replicate, h]
+theorem getD_lt (l : List Nat) (h : k < l.length) : l.getD k d = l[k] := by
+  simp [List.getD_eq_getElem?_getD, h]
 
-theorem alias_op (m : Nat) (ops' : List AOp) (op : AOp) (h : op.ok m) :
-    chk Rules.full P (aliasFn m ops').ctx op.stmt = some (aliasFn m ops').ctx := by
+/-- Each chain of tags ends at pool parameter 0 through pointer parameters. -/
+def RootsAt0 (aps : List Nat) : Prop :=
+  ∀ ops a, a < aps.length → (aliasFnOf aps ops).root a = 0
+
+theorem alias_ty (aps : List Nat) (a : Nat) (ops : List AOp) (hr : RootsAt0 aps) (h : a < aps.length) :
+    (aliasFnOf aps ops).ctx.ty (1 + a) = .ptr (.pv 0) := by
+  have h2 : 1 + a < 1 + aps.length := by omega
+  have e := hr ops a h
+  simp only [aliasFnOf] at e h2
+  simp [Fn.ctx, aliasFnOf, h2, e]
+
+theorem alias_op (aps : List Nat) (ops' : List AOp) (op : AOp) (hr : RootsAt0 aps) (h : op.ok aps.length) :
+    chk Rules.full P (aliasFnOf aps ops').ctx op.stmt = some (aliasFnOf aps ops').ctx := by
   cases op with
   | st a f b =>
     obtain ⟨ha, hb⟩ := h
-    simp [AOp.stmt, chk, alias_ty m a ops' ha, alias_ty m b ops' hb, Rules.full]
+    simp [AOp.stmt, chk, alias_ty aps a ops' hr ha, alias_ty aps b ops' hr hb, Rules.full]
   | ld a b f =>
     obtain ⟨ha, hb⟩ := h
-    have hset : (aliasFn m ops').ctx.set (1 + a) (.ptr (.pv 0)) = (aliasFn m ops').ctx := by
+    have hset : (aliasFnOf aps ops').ctx.set (1 + a) (.ptr (.pv 0)) = (aliasFnOf aps ops').ctx := by
       simp only [Ctx.set]
       congr 1
       funext z
       simp only [upd]
       split
-      · rename_i e; subst e; exact (alias_ty m a ops' ha).symm
+      · rename_i e; subst e; exact (alias_ty aps a ops' hr ha).symm
       · rfl
-    simp [AOp.stmt, chk, alias_ty m a ops' ha, alias_ty m b ops' hb, Ty.isPool, hset]
+    simp [AOp.stmt, chk, alias_ty aps a ops' hr ha, alias_ty aps b ops' hr hb, Ty.isPool, hset]
   | vw a b vt =>
     obtain ⟨ha, hb, hn⟩ := h
-    have hset : (aliasFn m ops').ctx.set (1 + a) (.ptr (.pv 0)) = (aliasFn m ops').ctx := by
+    have hset : (aliasFnOf aps ops').ctx.set (1 + a) (.ptr (.pv 0)) = (aliasFnOf aps ops').ctx := by
       simp only [Ctx.set]
       congr 1
       funext z
       simp only [upd]
       split
-      · rename_i e; subst e; exact (alias_ty m a ops' ha).symm
+      · rename_i e; subst e; exact (alias_ty aps a ops' hr ha).symm
       · rfl
-    simp [AOp.stmt, chk, alias_ty m a ops' ha, alias_ty m b ops' hb, Ty.isPool, hset, hn, Rules.full]
+    simp [AOp.stmt, chk, alias_ty aps a ops' hr ha, alias_ty aps b ops' hr hb, Ty.isPool, hset, hn, Rules.full]
 
-theorem alias_body (m : Nat) (ops ops' : List AOp) (h : ∀ op ∈ ops, op.ok m) :
-    chk Rules.full P (aliasFn m ops').ctx (ops.foldr (fun op s => .seq op.stmt s) .skip) =
-      some (aliasFn m ops').ctx := by
+theorem alias_body (aps : List Nat) (ops ops' : List AOp) (hr : RootsAt0 aps) (h : ∀ op ∈ ops, op.ok aps.length) :
+    chk Rules.full P (aliasFnOf aps ops').ctx (ops.foldr (fun op s => .seq op.stmt s) .skip) =
+      some (aliasFnOf aps ops').ctx := by
   induction ops with
   | nil => rfl
   | cons op ops ih =>
     have hrest := ih (fun o ho => h o (List.mem_cons_of_mem _ ho))
     rw [List.foldr_cons]
-    simp only [chk, alias_op m ops' op (h op List.mem_cons_self), Option.bind_some, hrest]
+    simp only [chk, alias_op aps ops' op hr (h op List.mem_cons_self), Option.bind_some, hrest]
 
-theorem alias_accepted (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) :
-    checkProg Rules.full [aliasFn m ops] (aliasMain m) = true := by
-  have hfn : chkFn Rules.full [aliasFn m ops] (aliasFn m ops) = true := by
-    have hb : chk Rules.full [aliasFn m ops] (aliasFn m ops).ctx (aliasFn m ops).body =
-        some (aliasFn m ops).ctx := alias_body m ops ops h
+/-- Accepted with the same pointer for every parameter, if each tag names pool parameter 0 or a
+pointer parameter. -/
+theorem alias_accepted (aps : List Nat) (ops : List AOp) (hr : RootsAt0 aps)
+    (hn : ∀ k, k < aps.length → aps.getD k 0 = 0 ∨ (1 ≤ aps.getD k 0 ∧ aps.getD k 0 - 1 < aps.length))
+    (h : ∀ op ∈ ops, op.ok aps.length) :
+    checkProg Rules.full [aliasFnOf aps ops] (aliasMain aps.length) = true := by
+  have hfn : chkFn Rules.full [aliasFnOf aps ops] (aliasFnOf aps ops) = true := by
+    have hb : chk Rules.full [aliasFnOf aps ops] (aliasFnOf aps ops).ctx (aliasFnOf aps ops).body =
+        some (aliasFnOf aps ops).ctx := alias_body aps ops ops hr h
     unfold chkFn; rw [hb]
-    simp [aliasFn, resOk, List.getElem?_replicate]
-    intro k hk; simp [hk]
+    simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range, decide_eq_true_eq]
+    refine ⟨⟨fun k hk => ?_, by simp [aliasFnOf]⟩, by simp [aliasFnOf, resOk]⟩
+    rw [hr ops k (by simpa [aliasFnOf] using hk)]; simp [aliasFnOf]
   simp only [checkProg, List.all_cons, List.all_nil, hfn, Bool.true_and, Bool.and_true]
-  simp [aliasMain, chk, Ctx.init, Ctx.kill, Ctx.set, Ctx.tagOk, upd, Ty.isPool, Ctx.argsOk, argOk,
-    Rules.full, aliasFn, List.getElem?_replicate]
-  intro k hk; simp [hk]
+  simp only [aliasMain, chk, Option.bind, List.getElem?_cons_zero, aliasFnOf]
+  simp [Ctx.init, Ctx.kill, Ctx.set, Ctx.tagOk, upd, Ty.isPool, Ctx.argsOk]
+  intro k hk
+  have hk' := hn k hk
+  rw [getD_lt _ hk] at hk'
+  rcases hk' with h0 | ⟨h1, h2⟩
+  · simp [Ctx.ptrArgOk, List.getElem?_replicate, hk, h0, argOk, Rules.full, upd]
+  · have : ¬ aps[k] < 1 := by omega
+    simp [Ctx.ptrArgOk, List.getElem?_replicate, hk, this, sameOk, upd, h2, Rules.full]
+
+theorem roots_replicate (m : Nat) : RootsAt0 (List.replicate m 0) := by
+  intro ops a ha
+  simp only [Fn.root, aliasFnOf]
+  have e : (List.replicate m 0).getD a 0 = 0 := by
+    simp at ha; simp [List.getD_eq_getElem?_getD, ha]
+  rw [e]
+  exact rootF_pool _ _ (by show 0 < 1; omega)
+
+theorem roots_same (m : Nat) : RootsAt0 (0 :: List.replicate m 1) := by
+  intro ops a ha
+  simp only [Fn.root, aliasFnOf, List.length_cons]
+  cases a with
+  | zero => simp [Fn.rootF]
+  | succ a =>
+    have ha' : a < m := by simpa using ha
+    simp [Fn.rootF, ha', rootF_pool]
 
 theorem pool_alias_sound (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok m) (n : Nat) (k : UB) :
-    exec [aliasFn m ops] n St.init (aliasMain m) ≠ .ub k :=
-  pool_sound (alias_accepted m ops h) n k
+    exec [aliasFn m ops] n St.init (aliasMain m) ≠ .ub k := by
+  have := alias_accepted (List.replicate m 0) ops (roots_replicate m)
+    (fun k hk => Or.inl (by simp at hk; simp [List.getD_eq_getElem?_getD, hk])) (by simpa using h)
+  simpa [aliasFn] using pool_sound this n k
+
+/-- The same with no pool handle named: pointer parameter 0 is a block (in the model, of a pool
+parameter the C code never names), and the other `m` are `_In_pool_of` it, as nginx's mp4 helpers
+take `mp4` and blocks of its pool. Every argument is the same pointer. -/
+theorem pool_alias_same_sound (m : Nat) (ops : List AOp) (h : ∀ op ∈ ops, op.ok (m + 1)) (n : Nat) (k : UB) :
+    exec [aliasSameFn m ops] n St.init (aliasMain (m + 1)) ≠ .ub k := by
+  have := alias_accepted (0 :: List.replicate m 1) ops (roots_same m)
+    (fun k hk => by
+      cases k with
+      | zero => exact Or.inl rfl
+      | succ k =>
+        have hk' : k < m := by simpa using hk
+        exact Or.inr (by simp [List.getD_eq_getElem?_getD, hk']))
+    (by simpa using h)
+  simpa [aliasSameFn] using pool_sound this n k
 
 end SafeC.Pool

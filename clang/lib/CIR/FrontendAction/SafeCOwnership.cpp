@@ -823,6 +823,17 @@ private:
     }
     return false;
   }
+  /// V points into a pool's block: made from one, or a pointer to a struct
+  /// with '_In_pool' fields, which lives only in a pool's memory (F2).
+  bool blockPointer(Value V) {
+    Val *X = val(V);
+    if (!X || X->K != Val::Pointer)
+      return false;
+    if (inBlock(X->Of))
+      return true;
+    auto PT = mlir::dyn_cast<cir::PointerType>(V.getType());
+    return PT && poolStructType(PT.getPointee());
+  }
   /// A struct with '_In_pool' fields, or an array of them (F2).
   bool poolStructType(mlir::Type T) const {
     while (auto A = mlir::dyn_cast<cir::ArrayType>(T))
@@ -2745,9 +2756,10 @@ void FunctionCheck::store(cir::StoreOp Op) {
         bool Cap = N->Capable;
         S->N[A] = borrow(V, Cap);
         S->N[A].H = Home{V, {}};
-        // '_In_pool_of(p)': a block of the pool of parameter 'p'.
+        // '_In_pool_of(p)': a block of the pool of parameter 'p', or, when 'p' is
+        // a block, of the pool 'p' is in: the home the chain of tags ends at.
         if (const auto *P = dyn_cast_or_null<ParmVarDecl>(X.VD)) {
-          int K = poolParamOf(FD, int(P->getFunctionScopeIndex()));
+          int K = poolRootOf(FD, int(P->getFunctionScopeIndex()));
           if (K >= 0 && Fn.getNumArguments() != FD->getNumParams())
             return fail("this function's parameters have no ownership rule");
           if (K >= 0) {
@@ -3521,9 +3533,30 @@ void FunctionCheck::call(cir::CallOp Op) {
     Val *X = val(Args[I]);
     if (X && X->K == Val::Null)
       continue;
-    Home H = homeOf(Args[I]), PH = handleHome(Args[K]);
+    bool BlockK = poolBlockParam(Callee, K, [&](QualType T) { return R.poolStruct(T); });
+    // (A block names the pool it is in; an owner of a pool is in none.)
+    Home H = homeOf(Args[I]), PH = BlockK ? homeOf(Args[K]) : handleHome(Args[K]);
     std::string P = Callee->getParamDecl(K)->getNameAsString();
-    if (!X || X->K != Val::Pointer || !inBlock(X->Of) || !H || H != PH)
+    // 'P' is a block: this argument is in the pool the argument for 'P' is
+    // in, which that argument's own check (or its caller) vouches for.
+    bool InPool = H && (BlockK ? blockPointer(Args[I])
+                               : X && X->K == Val::Pointer && inBlock(X->Of));
+    if (BlockK && (!InPool || H != PH)) {
+      std::string Arg = written(Args[I]).empty() ? "this pointer" : "'" + written(Args[I]) + "'";
+      std::string Tag = "argument " + std::to_string(I + 1) + " of '" + Name.str() +
+                        "' is '_In_pool_of(" + P + ")', so it must be in the pool of the "
+                        "block passed as '" + P + "'";
+      if (!PH)
+        return fail(Tag + ", and argument " + std::to_string(K + 1) + " is not known to be in a "
+                    "pool; pass a block of a pool for '" + P + "'");
+      if (!InPool)
+        return fail(Arg + " is not known to be in a pool, but " + Tag + ", which is " +
+                    homeName(PH) + "; allocate it from " + homeName(PH));
+      return fail(Arg + " is in " + homeName(H) + ", but " + Tag + ", which is " +
+                  homeName(PH) + "; " + homeName(H) + " may be freed first, so allocate " +
+                  Arg + " from " + homeName(PH));
+    }
+    if (!InPool || H != PH)
       return fail("argument " + Twine(I + 1) + " of '" + Name + "' must be a block of the pool "
                   "passed as '" + P + "' (it is '_In_pool_of(" + P + ")'), and "
                   "this pointer is not known to be one; pass a pointer from that "
@@ -3822,12 +3855,15 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
         const Node *N = node(X->Of);
         Ok = N && N->K == Node::Static
                  ? OnlyNull()
-                 : inBlock(X->Of) && homeOf(V) == Home{Fn.getArgument(K), {}};
+                 : inBlock(X->Of) && homeOf(V) == Home{Fn.getArgument(poolRootOf(FD, -1)), {}};
       }
       if (!Ok)
         return fail("this function's result is '_In_pool_of(" + P + ")', so "
-                    "it returns null or a block of the pool '" + P + "', and this "
-                    "value is not known to be one");
+                    "it returns null or a block of the pool " +
+                    (poolBlockParam(FD, K, [&](QualType T) { return R.poolStruct(T); })
+                         ? "that '" + P + "' is in"
+                         : "'" + P + "'") +
+                    ", and this value is not known to be one");
     } else if (X->K != Val::Null && X->K != Val::Static) {
       // H3: a block of a pool this function is given as a pool leaves only
       // through a result '_In_pool_of' that pool.

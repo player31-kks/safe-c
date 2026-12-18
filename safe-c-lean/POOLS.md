@@ -23,7 +23,9 @@ and only the H4-off commands put them in a block.
 
 Calls run the callee's body in a fresh frame: pool parameters are locals
 `0 ..`, pointer parameters follow, and each is `_In_pool_of` one pool
-parameter. The checker never requires arguments to be distinct.
+parameter or one pointer parameter (a block, whose pool it shares). A chain
+of such tags must end at a pool parameter (`Fn.root`); one that names no
+parameter, or a cycle, is refused. The checker never requires arguments to be distinct.
 
 ## The theorem
 
@@ -49,6 +51,9 @@ a dead pool. The invariant has three parts:
 `pool_alias_sound`: a helper with `m` parameters `_In_pool_of(p)` whose body
 is any sequence of stores `a->f = b` and loads `a = b->f`, called with the same
 pointer for every parameter, is accepted and never reaches UB.
+`pool_alias_same_sound` is the same for a helper whose first pointer
+parameter is a block and the other `m` are `_In_pool_of` it, as nginx's mp4
+helpers take `mp4` and blocks of its pool.
 
 ## Each rule is needed
 
@@ -59,6 +64,7 @@ pointer for every parameter, is accepted and never reaches UB.
 | H1 ending ends the tags | `endKills` | destroy (or reset) `p`, read through `x` |
 | H2 store tag | `storeTag` | `x->next = y` across pools, destroy `y`'s pool |
 | H2 argument tag | `argTag` | `link(p, x, y)` with `y` from another pool |
+| H2 argument tag, block named | `sameTag` | `set(x, y)` with `set(T *b, T *_In_pool_of(b) y)`, `y` from another pool, stored into `x`, that pool destroyed |
 | H3 result tag | `resTag` | callee returns a pointer into its own pool, then destroys it |
 | H3 no globals | `noGlobal` | `g = x`, destroy, `g->next` |
 | H4 no owning fields | `scalarFields` | `free(a->obj); *b->obj` through `h(p, x, x)` (also a double free) |
@@ -88,7 +94,12 @@ value), alignment 1, and at least `sizeof(T)` bytes (checked by
   assigned. At a merge of two paths, a pointer whose pool variable is not a
   live pool on both paths dies. No counterexample is given for either.
 - H2 covers parameters: an argument for `_In_pool_of(p)` must be tagged with
-  the pool passed for `p`.
+  the pool passed for `p`. When `p` is a block (a pointer parameter), the
+  argument is tagged as the argument for `p` is (`sameTag`); by induction on
+  the chain it is then tagged with the pool its root names. In C a block
+  parameter with no tag (`struct file *f`) is its own pool name; the model
+  gives it a pool parameter the caller passes and the C code never names,
+  which is the pool of the block the caller passes.
 - H3 "into other pools' blocks" is the same check as H2. What is left in H3
   is the result tag and globals. If globals were blocks of the static pool,
   H2 would cover them too. The model keeps them as a separate check.

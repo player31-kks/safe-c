@@ -119,6 +119,31 @@ inline int poolParamOf(const FunctionDecl *FD, int I) {
     K = poolParamOf(FD, P->getTypeSourceInfo()->getType());
   return K;
 }
+/// The parameter that the chain of '_In_pool_of' tags from parameter I (-1:
+/// the result) ends at, one with no such tag: the pool handle, or the first
+/// block ('struct file *f, struct buf *_In_pool_of(f) b' ends at 'f'). -1: I
+/// has no tag; -2: a tag names no parameter; -3: the tags form a cycle.
+inline int poolRootOf(const FunctionDecl *FD, int I) {
+  int K = poolParamOf(FD, I);
+  for (unsigned N = 0; K >= 0 && N <= FD->getNumParams(); ++N) {
+    int Next = poolParamOf(FD, K);
+    if (Next == -1)
+      return K;
+    K = Next;
+  }
+  return K < 0 ? K : -3;
+}
+/// Parameter K, named by an '_In_pool_of(k)' tag, is a block rather than the
+/// pool handle: it is itself '_In_pool_of', or points to a struct with
+/// '_In_pool' fields (PoolStruct), which lives only in a pool's memory.
+template <typename PoolStructFn>
+inline bool poolBlockParam(const FunctionDecl *FD, int K, PoolStructFn PoolStruct) {
+  if (K < 0 || unsigned(K) >= FD->getNumParams())
+    return false;
+  QualType T = FD->getParamDecl(K)->getType();
+  return poolParamOf(FD, K) != -1 ||
+         (T->isPointerType() && PoolStruct(T->getPointeeType()));
+}
 /// Parameter I of FD is the pool that another parameter or the result is
 /// '_In_pool_of'.
 inline bool namedPool(const FunctionDecl *FD, unsigned I) {
@@ -878,6 +903,12 @@ public:
         Bad(FD->getLocation(),
             "an '_In_pool' allocator's first pointer parameter is the pool "
             "the block comes from");
+      // '_In_pool_of(f)' with 'f' a pointer to such a struct reads 'f' as a
+      // block (poolBlockParam), so a handle must never be one.
+      else if (poolStruct((*First)->getType()->getPointeeType()))
+        Bad((*First)->getLocation(),
+            "a pool handle is not a block of a pool, so its struct has no "
+            "'_In_pool' fields; keep those in a struct allocated from the pool");
       // Its body could hand back a block it gave out before, and nothing
       // checks that it does not; only a trusted body makes the promise.
       else if (FD->isThisDeclarationADefinition() && !trusted(FD))
@@ -898,12 +929,20 @@ public:
       if (K == -1)
         continue;
       QualType PT = K >= 0 ? FD->getParamDecl(K)->getType() : QualType();
+      // '_In_pool_of(t)' with 't' itself '_In_pool_of': a block of the pool
+      // 't' is in. The chain must end at a parameter with no tag.
+      bool Chain = K >= 0 && K != I && poolParamOf(FD, K) != -1;
       if (K < 0 || K == I)
         Bad(L, "'_In_pool_of(p)' must name another parameter of this function, "
                "the pool the pointer lives in, as in 'struct pool *p, struct "
                "node *_In_pool_of(p) n'");
-      else if (!PT->isPointerType() || PT->isFunctionPointerType() ||
-               !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType())
+      else if (Chain && poolRootOf(FD, I) == -3)
+        Bad(L, "these '_In_pool_of' tags name each other in a cycle, so no "
+               "parameter says which pool they are in; end the chain at the "
+               "pool handle or at a block with no tag, as in 'struct file *f, "
+               "struct buf *_In_pool_of(f) b'");
+      else if (!Chain && (!PT->isPointerType() || PT->isFunctionPointerType() ||
+                          !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType()))
         Bad(L, "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
                "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
                "function cannot free the pool its blocks live in");
