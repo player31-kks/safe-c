@@ -2,59 +2,47 @@
 
 _How Safe C and Safe C++ stop aliasing bugs without a new reference type._
 
-Exclusivity and aliasing are two of the most important topics in memory safety for languages without a garbage collector, like C, C++ and Rust. This page describes Safe C and Safe C++'s approach, and compares it with Rust and other languages.
+This page shows how Safe C++ and Safe C keep aliasing safe, and compares them with Rust and other languages.
 
 ### Aliasing
 
-Aliasing is when the same memory can be reached two ways, or "aliased".
+Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` are the same `int`.
+That alone is fine. `v[0] = 7` changes `r`'s value, and `r` still points to a valid `int`.
 
-For example, `int &r = v[0];` means `r` and `v[0]` refer to the same
-`int`; they are aliased. In and of itself, that is not a problem. Writing `v[0] = 7` changes `r`'s value, and `r` still points to a valid `int`.
-
-But this is not always the case. You can imagine a scenario when one path frees, moves or destroys the memory the alias points to, and the alias is left pointing at freed memory.
-
-For example, `v.push_back(3)` may move `v`'s elements to a bigger
-buffer and free the old one, so `r` now points at freed memory and `r = 5` corrupts the heap.
-
-Rust fixes this with global exclusivity guarantees through its type system.
+The bug comes when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
+and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the heap.
 
 ### Exclusivity
 
-Exclusivity is a way to rule this class of bugs out in the language itself: while a mutable reference to some memory exists, nothing else may read or write to that memory; it is *exclusively* owned by the single mutable reference. If nothing else can modify it, it can't be freed, and it's safe to read and write.
+Exclusivity rules this bug out. While a mutable reference to some memory exists, nothing else may read or write that
+memory. So nothing else can free it, and it is safe to use.
 
-Rust enforces exclusivity through its type system. `&mut T` is a reference type that is exclusive by definition, and the compiler refuses any use of the memory that overlaps it. Swift enforces it too using `inout`.
+Rust enforces exclusivity in its type system. `&mut T` is exclusive, and the compiler refuses any use that overlaps it.
+Swift enforces it on `inout`. Safe C++ adds no new reference type. It uses four rules and dataflow analysis, the same
+kind of analysis behind warnings such as uninitialized variables.
 
-But Safe C++ doesn't add a new reference type, so how can it be safe?
+Ownership is ordinary C++. Every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
+struct holding them) that frees it in its destructor. Raw owning pointers, `delete` and use after `std::move` are
+refused. These four rules cover borrows from those owners, and together they give temporal memory safety:
 
-It uses a combination of rules, along with program analysis to draw conclusions and invariants about facts of the code. Many compiler warnings, like uninitialized variable warnings, come from dataflow analysis such as this.
-
-Ownership is ordinary C++: every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
-struct holding them) that frees it in its destructor. Raw owning pointers and `delete` are refused, and so is using a
-value after `std::move`. The rules below cover borrows from those owners.
-
-The following four rules are enforced. When combined, they ensure temporal memory safety. Rule 1 keeps every access
-visible, rule 2 checks every recipient of two borrows, and rules 3 and 4 follow each borrow and its lifetime:
-
-1. **All memory access is explicit and analyzable.** A function can only reach memory through its arguments and globals whose memory
-   is never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
+1. **All memory access is explicit and analyzable.** A function reaches memory only through its arguments and through
+   globals that are never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
 2. **A recipient gets exclusive access to anything it can write.** Two borrows handed to the same call, constructor,
-   container or lambda can't overlap when one of them can write. The recipient never has to check whether its arguments
-   overlap, because every place that passes it borrowed values enforces this.
-3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis inside each function ends every borrow of memory that a call may free or move. For example, `push_back` invalidates every reference into the vector.
+   container or lambda can't overlap when one of them can write. The recipient never checks for overlap, because
+   every place that hands it borrows does.
+3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis in each function ends every
+   borrow of memory that a call may free or move. `push_back` ends every reference into the vector.
 4. **Borrows carry the lifetimes of what they borrow from.** The result of
    `std::string_view first_word(const std::string &s)` can't outlive `s`. A struct holding views is a borrow too:
-   `Entry e(a, b)` can't outlive `a` or `b`, and with lifetime annotations each field is tracked on its own. A change
-   that frees the memory ends the borrow (rule 3).
+   `Entry e(a, b)` can't outlive `a` or `b`.
 
-Below, each rule is shown in Safe C++ with the compiler's real output, and the equivalent Rust program is under
-"Rust equivalent". Each example links to the full program in the
-[Safe C++ playground](https://safe-c-project.github.io/playground/) or the [Rust Playground](https://play.rust-lang.org),
-so you can see the error and edit the code.
+Each rule below shows Safe C++ with the compiler's real output, with the Rust program folded under it. Every example
+opens in the [Safe C++ playground](https://safe-c-project.github.io/playground/) or the
+[Rust Playground](https://play.rust-lang.org).
 
 ## 1. All memory access is explicit and analyzable
 
-Rule 2 only works if a function can't reach your object some way other than its arguments. So the other ways are
-closed:
+Rule 2 works only if a function can reach your object through its arguments alone. So the other ways are closed:
 
 <!-- example: 1 -->
 ```cpp
@@ -86,10 +74,11 @@ struct Holder<'a> { s: &'a str }
 </details>
 
 - Mutable globals and statics are refused, except `std::atomic` numbers, bools and enums.
-- Raw pointer and reference fields are refused. A view class declares its lifetimes and is tracked as a borrow
-  itself, like a Rust struct with a lifetime parameter.
-- An object shared through `std::shared_ptr` can't be changed (use `std::shared_ptr<const T>`), where Rust needs
-  `Rc<RefCell<T>>`.
+- Raw pointer and reference fields are refused. A class whose fields borrow declares them with
+  `[[clang::lifetime_params]]` and `[[clang::lifetime]]` (rule 4). The object is then tracked as a borrow, like a
+  Rust struct with a lifetime parameter.
+- An object shared through `std::shared_ptr` can't be changed (use `std::shared_ptr<const T>`). Rust needs
+  `Rc<RefCell<T>>` for that.
 - A thread gets only what it owns, or one exclusive borrow each through `safe::join`.
 
 ### In C++
@@ -119,7 +108,7 @@ int main() {
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
 <!-- cpp-example: 1a -->
-**Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it, which then points at freed memory.
+**Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it.
 
 ```cpp
 std::vector<std::string> names;
@@ -138,7 +127,7 @@ example.cpp:4:26: note: or, for a number, bool or enum shared across threads, us
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.TYxBCoMwFET3_xSDQkk2pWsjXqXEJGho_SnJjxvx7gUtxd284c20kd27-oC-SI48DdT-mzU4SXkgKuK77qT-yD8XbJdQDK0peljvlUtcBBcFN9bYTu_-qWV-jta9FGuDnSiyYLGRlcZGOB4uW9XYRmtDQA5SM-NhaKcv)
 
 <!-- cpp-example: 1b -->
-**Pointer field.** `last` can outlive the string it points to with nothing at the use showing it, so a later `*last` reads freed memory.
+**Pointer field.** `last` can outlive the string it points to, and nothing at a later `*last` shows it.
 
 ```cpp
 struct Cache { const std::string *last = nullptr; };
@@ -185,9 +174,9 @@ f(&mut vec[0], &mut vec);
 
 </details>
 
-Each function is checked on its own, so inside `f` the compiler assumes `x` and `vec` are separate and lets `f` grow
-`vec` while using `x`. Every caller is then checked to keep that promise. Calls, and values that hold several
-borrows (below), are the only places Safe C++ enforces exclusivity, and at a call it gives the same answers as Rust:
+Each function is checked on its own. Inside `f`, `x` and `vec` are taken to be separate, so `f` may grow `vec` while
+it uses `x`. Every caller is checked to keep that promise. Safe C++ checks exclusivity only at calls and in values
+that hold several borrows (2b). At a call it gives the same answers as Rust:
 
 | Code | Safe C++ | Rust |
 |---|---|---|
@@ -234,9 +223,8 @@ vs.iter().zip(vs.iter())
 
 </details>
 
-When `std::sort` or `std::equal` calls your function, the library is the recipient of the two borrows, out of
-sight. Instead,
-a lambda or function passed to an algorithm, and operators like `<`, `==` and `=`, follow one contract:
+When `std::sort` or `std::equal` calls your function, the library hands it the two borrows out of sight. So a lambda
+or function passed to an algorithm, and operators like `<`, `==` and `=`, follow one contract:
 - its reference and view parameters may be the same object;
 - where the library stores its result back over an argument (`std::transform` in place, `std::accumulate`), the
   result can't borrow from the arguments;
@@ -247,7 +235,7 @@ With `std::span<const int>` parameters, `cmp` compiles.
 ### In C++
 
 <!-- cpp-ok: 2ok -->
-**Accepted: one argument, overlapping read-only views.** The same nested views as 2b, read-only: they still overlap, but nothing can write through them, so nothing can free.
+**Accepted: one argument, overlapping read-only views.** The nested views of 2b, read-only. They overlap, but nothing writes through them, so nothing frees.
 
 ```cpp
 #include <cstdio>
@@ -278,7 +266,7 @@ int main() {
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
 
 <!-- cpp-example: 2b -->
-**One argument aliases itself.** `walk` receives one argument, so checking arguments against each other can't catch that `reserve` frees the buffer `views[1]` points into. Safe C++ refuses the overlap where the second view enters the container, which is the recipient of both views.
+**One argument aliases itself.** `walk` gets one argument, so no check between arguments sees `reserve` free the buffer `views[1]` points into. Safe C++ refuses the overlap where the second view enters the container, the recipient of both views.
 
 ```cpp
 struct Node { std::vector<Node> children; int value = 42; };
@@ -359,14 +347,14 @@ v.push(3);
 
 </details>
 
-Rust ends the borrow at any other use of `v`. Safe C++ ends it only at an operation that may free, move or destroy
-what it points into: a non-const method on the object, or passing the object by non-const reference or pointer. A
-const call ends nothing, and a field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a
-reference, pointer, iterator or view, tracked by path: a variable, then fields, then elements (`s.v[0]`).
+Rust ends the borrow at any other use of `v`. Safe C++ ends it only where the memory may be freed, moved or
+destroyed: a non-const method on the object, or passing the object by non-const reference or pointer. A const call
+ends nothing. A field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a reference,
+pointer, iterator or view, tracked by path: a variable, then fields, then elements (`s.v[0]`).
 
-A few container calls end only iterators, because the standard says they move and free no element: inserting into
+Some container calls end only iterators, because the standard says they move and free no element: inserting into
 `std::list`, `std::map`, `std::set` and the unordered containers, pushing at either end of a `std::deque`, and an
-unordered `rehash`. A reference, pointer, span or string_view into an element stays alive across them.
+unordered `rehash`. A reference, pointer, span or string_view into an element stays valid across them.
 
 ### In C++
 
@@ -477,53 +465,27 @@ fn dangles(kept: &str) -> &str {
 </details>
 
 Without `<'a>`, Rust refuses `pick` itself (`error[E0106]: missing lifetime specifier`): with two reference
-parameters it can't tell which one the result borrows from. In Safe C++, a function whose body is in the same file
-has that worked out from the body, so `pick` needs no annotation, and `pick(kept, tmp)` returning a borrow of `kept`
-compiles in both. For a declaration with no body, the result is assumed to borrow from every reference argument, which
-can refuse valid code but never accepts a dangling one. `[[clang::lifetimebound]]` narrows it, like `'a` does.
+parameters it can't tell which one the result borrows from. Safe C++ infers lifetimes from function bodies in the same
+file, so `pick` needs no annotation, and `pick(kept, tmp)` compiles in both. A declaration with no body borrows from
+all its reference arguments unless it is marked. That can refuse valid code, but it never accepts a dangling borrow.
 
 <!-- example: 4b -->
 
 ### Writing lifetimes yourself
 
-Most code needs no annotations, because lifetimes are worked out from function bodies. When a body is in another file,
-or a class holds several borrows that should be tracked separately, Safe C++ has lifetime annotations that say the
-same thing as Rust's lifetime parameters. Rust writes a struct holding two borrows, and a function that fills it, with lifetime parameters:
+When a body is in another file, or a class holds borrows that die at different times, these annotations say what
+Rust's lifetime parameters say:
 
-<details><summary>Rust</summary>
+| Annotation | Says | Rust | Needed when |
+|---|---|---|---|
+| `[[clang::lifetimebound]]` on a parameter: `std::string_view first(const std::string &s [[clang::lifetimebound]]);` | the result borrows from this parameter | `fn first<'a>(s: &'a String) -> &'a str` | a declaration with no body returns a borrow of only some of its arguments |
+| `[[clang::lifetime_capture_by(out)]]` on a parameter (4d) | the parameter is stored in `out`, so it must outlive `out` | `fn push<'out, 's>(out: &mut Vec<&'out str>, s: &'s str) where 's: 'out` | a function stores a borrow into a container of views it is passed; without it, a non-const reference to a container of views is not allowed as a parameter |
+| `[[clang::lifetime_params(key, val)]]` on a class, `[[clang::lifetime(key)]]` on each field (4c) | the class holds borrows with these lifetimes, and which one each field has | `struct Entry<'k, 'v> { k: &'k str, v: &'v str }` | a class holds a borrow; each field is then tracked on its own |
+| `[[clang::lifetimes(key = a, val = b)]]` on a function (4c) | which argument fills which lifetime of the result | `fn make<'a, 'b>(a: &'a str, b: &'b str) -> Entry<'a, 'b>` | a declaration with no body returns a class with lifetime parameters |
 
-```rust
-struct Entry<'k, 'v> { k: &'k str, v: &'v str }
-
-fn make<'a, 'b>(a: &'a str, b: &'b str) -> Entry<'a, 'b>;
-```
-
-</details>
-
-In Safe C++ the struct names its lifetimes with `[[clang::lifetime_params(key, val)]]`, each field says which one it
-has with `[[clang::lifetime(key)]]`, and `[[clang::lifetimes(key = a, val = b)]]` on `make` says which argument fills
-which. Each field is then tracked on its own: example 4c below returns one field and is refused for the other.
-`[[clang::lifetimebound]]` is the shorter form for a single parameter:
-`std::string_view first(const std::string &s [[clang::lifetimebound]]);`.
-
-A function that stores a borrow from one argument into another needs an outlives bound in Rust:
-
-<details><summary>Rust</summary>
-
-```rust
-fn push<'out, 's>(out: &mut Vec<&'out str>, s: &'s str) where 's: 'out {
-    out.push(s);
-}
-```
-
-</details>
-
-In Safe C++ that is `[[clang::lifetime_capture_by(out)]]` on the parameter being stored, as in example 4d below.
-
-The body may store into `out` only borrows of the parameters marked for it (or of statics); storing anything else is
-an error, as is a missing bound in Rust. After `push(v, a)`, `v` borrows `a`, so `a` going out of scope, `a.clear()`
-or `a = ...` before `v` is used again is an error. Without the attribute a non-const reference to a container of views
-is not allowed as a parameter.
+With `lifetime_capture_by(out)`, the body may store into `out` only borrows of the marked parameters or of statics.
+Storing anything else is an error, as a missing bound is in Rust. After `keep(names, kept)`, `names` borrows `kept`, so
+`kept` going out of scope, `kept.clear()` or `kept = ...` before `names` is used again is an error.
 
 ### In C++
 
@@ -619,7 +581,7 @@ example.cpp:23:18: error: stack memory associated with local variable 'key' is r
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.xZFBasMwFET3OsXQQLGoafZyk11PEUxQ5O_ESJaKJNuE4LsXOSF1a--7HT3mz4w2jVWmqwgfKsSqcXu2eSoh-sael8qxb2jYMxai71TE4aCMtGchTFNTbFo6fkkv25BpuubopeFliU8b_RU3hiWeuISEWAkxuwBdrOIPxwXeJ3y6k3HsUFEtOxN_xKV_vmLCIaAzzXP0Wc9xG9lYMLZIMbXDDnJqiB1OvCzZvWUrNWXK2RDn_niVOVbUEy_SlH9zSNPR0dVrPla2xKct5_I9z0zJXrR44XhD4p8zgLC7J5y-xyav9Ogpdt6C3vsCwHYLpwV6nJz3bgiovWsnOMdwadQF8UJQ0hjycIMNbFwpoen6LxX0owJ577yA_t0iJTdOSZPusZF9Aw)
 
 <!-- cpp-example: 4d -->
-**A parameter stored in another.** The annotation says `s` is stored in `out`, so every call is checked to make sure what it stores outlives the vector.
+**A parameter stored in another.** The annotation says `s` is stored in `out`, so every call is checked to store only what outlives the vector.
 
 ```cpp
 // s is stored in out, so s must outlive out.
@@ -648,24 +610,36 @@ example.cpp:18:17: error: local variable 'tmp' does not live long enough [-Werro
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.dVDbbsIwDH3PV1hFm1Kpou-F8SMMVaE1LGpzUex0gol_n5oOKGzzS-Kjo3PxQtumjy3CuiFutduIxQ0hDtoefyP1oPFzDg_YsAsbIcoSCDQBsQvYgrbgIhdADghMJB7XXg84vksxON1Ch-glcVtVk8o6_edG8DqKCLjNMwMIttumV_ZYVb0-IGuDdaM8x4D1_iRd5Hy3y-FLQDL2kT7qvWo6SflKXITQlsEobeXEmelDh57hbQ7JLGFWGczy1ZX-b3irDNJIS0XTViTVfHVvdJ2yBNdVk-nPqWhSEJCiPYZj45-zMRrvggqnWcBHbzb-D-uyBAzBhWqyu7uz8QLgcu3pg7Z8kNnLOb7brJjYS9JnlHk65jc)
 
-## Summary
+## Compared with Rust
 
-Each rule covers a gap the others leave: memory reached outside the arguments, overlap at every recipient,
-borrows within a function, and borrows across returns.
+Each rule covers a gap the others leave: memory reached outside the arguments, overlap at every recipient, borrows
+within a function, and borrows across returns. When the checker can't prove a program safe, it refuses it, so some
+safe programs are refused. Rust asks for lifetimes up front. Safe C++ infers them and refuses when inference isn't
+enough.
 
-| Rule | Same in both | Where Safe C++ accepts more | Where Rust accepts more |
-|---|---|---|---|
-| 1. All memory access is explicit and analyzable | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs a view class with a constructor and a method |
-| 2. A recipient gets exclusive access to anything it can write | same answers for every case in the table; a callback can't write through what it's handed | | |
-| 3. Borrows are invalidated when their memory may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | |
-| 4. Borrows carry the lifetimes of what they borrow from | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked `[[clang::lifetimebound]]` |
+| Rule | Same in both | Safe C++ accepts more | Rust accepts more | The fix when refused |
+|---|---|---|---|---|
+| 1. All memory access is explicit and analyzable | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs `[[clang::lifetime_params]]`, `[[clang::lifetime]]` and a constructor | pass the global as a parameter, or make it const; mark the field that borrows, or store an owning value or an index |
+| 2. A recipient gets exclusive access to anything it can write | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
+| 3. Borrows are invalidated when their memory may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | | take the borrow again after the call |
+| 4. Borrows carry the lifetimes of what they borrow from | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked | `[[clang::lifetimebound]]` on the declaration; `[[clang::lifetime_params]]` on a class holding two borrows that die at different times |
+
+Every refusal names a rewrite. The ones we know of are listed in
+[known over-strict refusals](safe-cxx-rules.md#known-over-strict-refusals). The generated library-member tests count
+the rest, so a change that loosens a rule shows up as a number.
+
+Two mutable references to the same `int` (`int &a = v[0]; int &b = v[0];`) are allowed, since writing an `int` can't
+free anything. It can still be a logic bug, as in any C++. Clang doesn't assume C++ references don't alias, so it
+can't miscompile it.
 
 ## Irregular library APIs
 
-The standard library does not follow one convention. Some iterator pairs must come from the same container, a returned
-reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. A checker
-that assumes one convention needs annotations wherever an API breaks it. Safe C++ handles each kind without
-annotations in your code:
+The standard library follows no one convention. Some iterator pairs must come from one container, a returned
+reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. Safe C++
+handles each kind without annotations in your code. Which standard library calls may free or move memory is built into
+the compiler, as Rust's standard library marks it with `&mut self`. Facts about other libraries' types, such as which
+are views or may cross threads, go in an [API notes](https://clang.llvm.org/docs/APINotes.html) file next to the
+library's headers, written once per library.
 
 | Code | Safe C++ | How |
 |---|---|---|
@@ -677,103 +651,69 @@ annotations in your code:
 | `auto it = m.find(k);` | refused | map iterators are not bounds checked; use `at()`, `contains()` or a range-for loop |
 | `f(vec[0], vec[1])` with `const int &` parameters | accepted | the mutable `operator[]` is chosen, but it frees nothing, and both parameters are `const` |
 
-Which standard library calls may free or move memory is known to the compiler, the way Rust's standard library says
-it with `&mut self`. Facts about other library types, such as which ones are views or may cross threads, live in an
-[API notes](https://clang.llvm.org/docs/APINotes.html) file next to the library's headers, written once for the library.
-Code that calls it is not annotated. A declaration whose body the compiler cannot see is assumed to return a borrow of
-every argument, unless it is marked `[[clang::lifetimebound]]`.
-
 ## What this relies on
 
-These rules hold because Safe C++ is a subset of C++. Each construct it refuses is either a way for a borrow to hide
-from the analysis or a way to break a promise the rules depend on:
+These rules hold because Safe C++ is a subset of C++. Each construct below is refused because it would let a borrow
+hide from the analysis, or break a promise the rules depend on:
 
-- **References or pointers stored in fields.** The analysis follows borrows held in variables. One stored inside an
-  object could outlive what it points into without any variable showing it. Use a view class, which is itself tracked
-  as a borrow.
-- **Mutable globals.** Any function can reach a global without it being passed in, so a call could free what the caller
-  borrowed from it, and rule 2 would never see the overlap. `std::atomic` and `thread_local` numbers are allowed: a write changes the number but never frees or moves its memory.
+- **References or pointers stored in fields.** The analysis follows borrows held in variables. A borrow stored in an
+  object could outlive what it points into with no variable showing it. A field that borrows is declared with
+  `[[clang::lifetime_params]]` and `[[clang::lifetime]]`, and the object is then tracked as a borrow.
 - **`const_cast` and `mutable`.** Rule 2 lets two `const` arguments overlap, and a `const` method call never ends a
-  borrow. Both depend on `const` really meaning nothing is written.
-- **Unions, `reinterpret_cast` and C casts.** They let the same bytes be read as another type, for example an integer
-  as a pointer, which no borrow tracking can follow. This is also why C++'s strict aliasing rule, about reading an
-  object through a pointer of another type, never comes up.
-- **Hand-written copy and move assignment.** The standard library may assign an object to itself, and a hand-written
-  operator that frees before it copies then reads freed memory. `= default` is always correct.
+  borrow. Both need `const` to mean nothing is written.
+- **Unions, `reinterpret_cast` and C casts.** They let the same bytes be read as another type, such as an integer as a
+  pointer, which no borrow tracking can follow. So C++'s strict aliasing rule never comes up.
+- **Hand-written copy and move assignment.** The standard library may assign an object to itself, and an operator
+  that frees before it copies then reads freed memory. `= default` is always correct.
 
-C++ is mutable by default and Rust is immutable by default: a Rust reference can only write if it says `&mut`, while a
-C++ reference can write unless it says `const`. Rule 2 depends on `const`: two `const` arguments may overlap,
-and library callbacks must take `const` parameters. A missing `const` makes Safe C++ treat an argument as writing, so
-it causes a refusal, never a hole. `const` is also shallow on views: a `const std::span<Node>` still gives a writable
-`Node &`. What counts is the element type, as in `std::span<const Node>`, which behaves like Rust's `&[Node]`.
+A Rust reference writes only if it says `&mut`. A C++ reference writes unless it says `const`. A missing `const`
+makes Safe C++ treat an argument as writing, so it causes a refusal, never a hole. `const` is shallow on views: a
+`const std::span<Node>` still gives a writable `Node &`. What counts is the element type: `std::span<const Node>` is
+like Rust's `&[Node]`.
 
-Each function is checked on its own, using what is known about the functions it calls, the same way Rust checks against
-signatures. Bounds checks come from hardened libc++, and data races are ruled out by the
-[thread rules](safe-cxx-rules.md#threads). The full list is in [Safe C++ rules](safe-cxx-rules.md).
+Each function is checked on its own against what is known about the functions it calls, as Rust checks against
+signatures. Bounds checks come from hardened libc++, and the [thread rules](safe-cxx-rules.md#threads) rule out data
+races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
 
 ## Why the rules add up
 
-The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx), and the theorem `program_sound` proves
-them sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The
-proof is by induction on call depth. Each function is proved sound assuming its caller kept its promises (an argument
-that can write overlaps no other argument, and borrows stay alive for the call), and every call the checker accepts
-is proved to keep those promises for the callee. So soundness holds function by function, and the induction carries
-it across every call.
+The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem `program_sound` proves them
+sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The proof is
+by induction on call depth. Each function is proved sound assuming its caller kept its promises: an argument that can
+write overlaps no other argument, and borrows stay alive for the call. Every call the checker accepts is proved to
+keep those promises for the callee.
 
-The proof covers rules 2 and 3, the rule for values holding several views, range-for loops, and a lambda passed
-straight to an algorithm. These are checked by tests instead (thousands of generated programs, with ASan
-deciding which ones are real bugs):
+The proof covers rules 2 and 3, values holding several views, range-for loops, and a lambda passed straight to an
+algorithm. The rest is checked by tests, thousands of generated programs with ASan deciding which are real bugs:
+returned borrows (rule 4) and view classes; rule 1 (globals, `shared_ptr`, threads); the callback contract (rule 2);
+and branches and loops other than range-for.
 
-- returned borrows (rule 4) and view classes,
-- the explicit-access rules (rule 1): globals, `shared_ptr`, threads,
-- the callback contract (rule 2),
-- branches and loops other than range-for.
-
-The model was also written from the rules, not from the compiler source, so it proves the rules are sound,
-not that the compiler implements them exactly. It assumes the standard library does what its specification says.
-
-## What it refuses
-
-When the checker can't prove a program safe, it refuses it, so some safe programs are refused. That comes with
-soundness without lifetime annotations: Rust asks you to write lifetimes up front and accepts more, while Safe C++
-infers them and refuses when inference isn't enough. Common cases:
-
-- a class holding two borrows that die at different times (needs `[[clang::lifetime_params]]` or a rewrite),
-- a function declared in another file that returns a borrow from one of two arguments (needs
-  `[[clang::lifetimebound]]`),
-- a writable reference parameter in a function the standard library calls (take it by value or by const reference).
-
-Every refusal names a rewrite. The ones we know of are listed in
-[known over-strict refusals](safe-cxx-rules.md#known-over-strict-refusals), and the generated tests count the rest
-(349 of the 2,840 library-member programs today), so each change that loosens a rule shows up as a number.
-
-Two mutable references to the same `int` (`int &a = v[0]; int &b = v[0];`) are allowed, since writing an `int` can't
-free anything. It can still be a logic bug, as in any C++. Clang doesn't assume C++ references don't alias, so it
-can't miscompile it.
+The model was written from the rules, not from the compiler source. It proves the rules sound, not that the compiler
+implements them exactly. It assumes the standard library does what its specification says.
 
 ## Other languages that work this way
 
-Safe C++ doesn't make exclusivity a property of a reference type, as Rust's `&mut` does. It ends borrows at
-operations that may free memory and checks exclusivity at calls. Other languages do the same:
+Safe C++ doesn't make exclusivity part of a reference type, as Rust's `&mut` does. It ends borrows at operations that
+may free memory and checks exclusivity at calls. So do these:
 
-- **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md))
-  on accesses, mostly at `inout` arguments, with no lifetime annotations in ordinary code. `swap(&a[0], &a[1])` is
-  refused at the call, as rule 2 refuses `g(v[0], v[1])`.
-- **Hylo** (formerly Val) uses mutable value semantics: references aren't first-class values, a borrow is tied to a call or a scope,
-  and `inout` arguments must not overlap. There are no lifetime annotations.
-- **SPARK** (Ada) checks at every call that a parameter that can be written doesn't alias another parameter, and its
-  pointer ownership rules borrow by scope without lifetime annotations.
-- **Fortran** has forbidden a call from passing the same memory to two dummy arguments when one is written, since
-  Fortran 77, but compilers don't check it. Rule 2 is that rule, checked.
+- **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
+  mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
+  call, as rule 2 refuses `g(v[0], v[1])`.
+- **Hylo** (formerly Val) has no first-class references. A borrow is tied to a call or a scope, `inout` arguments
+  must not overlap, and there are no lifetime annotations.
+- **SPARK** (Ada) checks at every call that a parameter that can be written doesn't alias another one. Its pointer
+  ownership rules borrow by scope, without lifetime annotations.
+- **Fortran** has forbidden passing the same memory to two arguments when one is written since Fortran 77, but
+  compilers don't check it. Rule 2 is that rule, checked.
 
-C++ differs from these in having references, pointers, iterators and views as ordinary values. That's why Safe C++
-adds dataflow tracking inside each function (rule 3), and why it restricts where a borrow can be stored (rule 1).
+C++ differs in having references, pointers, iterators and views as ordinary values. So Safe C++ adds dataflow tracking
+inside each function (rule 3) and limits where a borrow can be stored (rule 1).
 
 ## Safe C
 
-Safe C uses the same idea, written in terms of owners. Any pointer that isn't `_Owned` is a borrow, and freeing or
-replacing what an object owns ends every borrow into it. At a call, two arguments can't reach the same owner if the
-call may change one:
+Safe C uses the same idea in terms of owners. A pointer that isn't `_Owned` is a borrow, and freeing or replacing what
+an object owns ends every borrow into it. At a call, two arguments can't reach the same owner if the call may change
+one:
 
 <!-- c-example: grow -->
 ```c
@@ -786,6 +726,7 @@ grow(b, b->data);
 
 [Open in the Safe C playground](https://safe-c-project.github.io/playground/#lang=c&code=d.ZZDNSsQwFIX3eYoDgnZK7QwurZ2FD6Ag7kRK0tw4wUwy5McpDvPuktZqxWXIuff7zr3QtjdJEu5ClEaLerdlLESf-oj7pHCCthFl93i0JNE9JGO4MATJI29wbhhbr_FEB8N7ChBXASIpRb5C3JGFJy4DhltohQEHp20MeaPL33BGLuI8jnHoAI4UCFxF8lCeqGYfTku8eXcsFnKlqCa9YYUTwxgtumf-ToW43mbF1aphwPcDLfbcGNcXNygR9Cc5VWgbp5BW-JmaJ142r2hRDg07M5ZJe65tkV0m4MJFJIUWp5mw3J7P9CdbCrS4FEn9444NRTXzR7Flq6Tq31qeYvIWm2z3BQ)
 
-Safe C also refuses `restrict`, since it declares that nothing else reaches the memory and nothing checks it.
+Safe C also refuses `restrict`, which declares that nothing else reaches the memory, and nothing checks it.
 
-Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written from the rules, not from the compiler source.
+Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written
+from the rules, not from the compiler source.
