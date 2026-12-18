@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: 'std::ref(v[0])' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // Checked code misusing a trusted [[gsl::Owner]] container (include/ownvec.h): element ref.
 #include <ownvec.h>
 #include <functional>

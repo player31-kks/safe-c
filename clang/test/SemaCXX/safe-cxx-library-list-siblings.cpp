@@ -105,8 +105,14 @@ void wrap() { std::throw_with_nested(failure()); }
 void unwrap(const std::exception &e) { std::rethrow_if_nested(e); }
 
 std::exception_ptr bad_make(std::string_view sv) {
-  return std::make_exception_ptr(sv); // expected-error {{storing a reference, pointer, view or iterator in an exception is not allowed in Safe C++}}
+  return std::make_exception_ptr(sv); // expected-error {{storing a reference, pointer, view or iterator in an exception is not allowed; the}}
 }
 void bad_nested(std::string_view sv) {
-  std::throw_with_nested(sv); // expected-error {{storing a reference, pointer, view or iterator in an exception is not allowed in Safe C++}}
+  std::throw_with_nested(sv); // expected-error {{storing a reference, pointer, view or iterator in an exception is not allowed; the}}
 }
+
+// Safe C++ fix notes.
+// expected-note@9 {{write to std::back_inserter(out)}}
+// expected-note@9 {{or use the container's assign}}
+// expected-note@39 {{store a value that owns its data}}
+// expected-note@42 {{store a value that owns its data}}

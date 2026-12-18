@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'accept' is not allowed in Safe C++
+// expect: raw pointer passed to 'accept'; it reads or writes through the pointer with no bounds check [SCX0029]
 // accept stores the peer's full address length in len; an IPv6 peer's (28) is
 // more than a sockaddr_in holds, and the next accept writes that many bytes.
 #include <netinet/in.h>

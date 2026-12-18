@@ -31,11 +31,15 @@ template <class T> auto grow(std::vector<T> &v) { // expected-error {{'r' points
 void caller(std::vector<int> &v, int n) {
   grow(v); // expected-note {{in instantiation of}}
   int a[2] = {1, 2};
-  a[n] = 0; // expected-error {{indexing a C array or raw pointer is not allowed in Safe C++}}
+  a[n] = 0; // expected-error {{'a[n]' indexes a C array or raw pointer; nothing checks that the index is in bounds}}
 }
 
 // The same lines in a function with no such call are refused too.
 void alone(int n) {
   int a[2] = {1, 2};
-  a[n] = 0; // expected-error {{indexing a C array or raw pointer is not allowed in Safe C++}}
+  a[n] = 0; // expected-error {{'a[n]' indexes a C array or raw pointer; nothing checks that the index is in bounds}}
 }
+
+// Safe C++ fix notes.
+// expected-note@12 {{use std::array, std::vector or std::span, whose operator[] is checked}}
+// expected-note@18 {{use std::array, std::vector or std::span, whose operator[] is checked}}

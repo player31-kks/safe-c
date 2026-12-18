@@ -73,14 +73,14 @@ public:
 
 int iterators() {
   std::vector<Node> d1(2);
-  Two<std::vector<Node>::iterator> o{d1.begin(), d1.begin()}; // expected-error {{an argument that overlaps a mutable reference argument}}
+  Two<std::vector<Node>::iterator> o{d1.begin(), d1.begin()}; // expected-error {{'d1.begin()' overlaps another argument the call can write through; the write could change}}
   return o.first();
 }
 
 int spans() {
   std::vector<Node> d1(2);
   std::span<Node> s(d1);
-  TwoSpans<std::span<Node>> o{s, s}; // expected-error {{an argument that overlaps a mutable reference argument}}
+  TwoSpans<std::span<Node>> o{s, s}; // expected-error {{'s' overlaps another argument the call can write through; the write could change or free}}
   return o.first();
 }
 
@@ -110,10 +110,18 @@ int libraryRanges() {
 }
 
 template <class It> int forward(It a, It b) {
-  Two<It> t(a, b); // expected-error {{an argument that overlaps a mutable reference argument}}
+  Two<It> t(a, b); // expected-error {{'b' overlaps another argument the call can write through; the write could change or free}}
   return t.first();
 }
 int callForward() {
   std::vector<Node> d1(2);
   return forward(d1.begin(), d1.end()); // expected-note {{in instantiation of}}
 }
+
+// Safe C++ fix notes.
+// expected-note@26 {{pass the object once}}
+// expected-note@26 {{or copy what the call needs into a local first}}
+// expected-note@33 {{pass the object once}}
+// expected-note@33 {{or copy what the call needs into a local first}}
+// expected-note@63 {{pass the object once}}
+// expected-note@63 {{or copy what the call needs into a local first}}

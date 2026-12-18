@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: this argument is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // An exception_ptr shares the thrown object with every copy, and what that
 // object reaches is not checked: it stays on its thread (#177).
 #include <exception>

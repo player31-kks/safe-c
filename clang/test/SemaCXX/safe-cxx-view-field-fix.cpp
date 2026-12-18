@@ -5,5 +5,10 @@
 // so the field here is a raw pointer.)
 
 struct Cursor {
-  const int *p = nullptr; // expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++; store an owning type (std::string, std::vector, std::unique_ptr, std::shared_ptr) or an index, or to keep the borrow, mark the class [[gsl::Pointer]] ([[clang::lifetime_params]] for several borrows) and give it a constructor taking what it borrows}}
+  const int *p = nullptr; // expected-error {{field 'p' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
 };
+
+// Safe C++ fix notes.
+// expected-note@8 {{keep the borrow as a reference: declare 'p' as [[clang::lifetime(src)]] const int &, mark}}
+// expected-note@8 {{or store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@8 {{or store an index into the container it points into}}

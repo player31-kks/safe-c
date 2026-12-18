@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'cmp' overlaps another argument the call can write through; the write could change or free what 'cmp' refers to [SCX0001]
 #include <algorithm>
 #include <ranges>
 #include <vector>

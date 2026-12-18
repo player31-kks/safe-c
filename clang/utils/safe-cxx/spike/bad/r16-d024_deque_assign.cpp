@@ -1,4 +1,4 @@
-// expect: a destructor that can throw
+// expect: the destructor of 'E' can throw; a container would be left holding a destroyed element [SCX0017]
 #include <cstdio>
 #include <cstdlib>
 #include <deque>

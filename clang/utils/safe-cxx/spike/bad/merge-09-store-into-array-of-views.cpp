@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // Merge point: a store of a view into an element of a value that already
 // holds one.
 #include <array>

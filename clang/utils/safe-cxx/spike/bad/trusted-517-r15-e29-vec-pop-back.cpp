@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'v' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // vector<Dual>: reader inserted before the clearer; pop_back runs the clearer;
 // the reader is destroyed later
 #ifndef __SAFE_CXX__

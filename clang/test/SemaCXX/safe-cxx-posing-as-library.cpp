@@ -31,7 +31,7 @@ public:
 #include <vector>
 
 struct My {};
-template <> class std::vector<My> { // expected-error {{a specialization of a library class template is not allowed in Safe C++; it would be trusted as the library's own; write a class of our own (only hash, formatter, tuple_size and other customization templates may be specialized)}}
+template <> class std::vector<My> { // expected-error {{a specialization of a library class template is not allowed; it would be trusted as the}}
   int n = 0;
 };
 template <class T> class std::vector<const T> { // expected-error {{a specialization of a library class template}}
@@ -40,7 +40,7 @@ template <class T> class std::vector<const T> { // expected-error {{a specializa
 void usePartial() { std::vector<const My> v; }
 
 namespace __mine {
-struct Grower { // expected-error {{a declaration in a reserved-name namespace is not allowed in Safe C++; names starting with __ or _ and a capital are the library's; use a namespace of our own}}
+struct Grower { // expected-error {{a declaration in a reserved-name namespace is not allowed; names starting with __ or _}}
   int n = 0;
 };
 int twice(int x) { return 2 * x; } // expected-error {{a declaration in a reserved-name namespace}}
@@ -69,7 +69,7 @@ int twice(int x) { return 2 * x; }
 // class of our own, or a variable template specialization the library reads
 // (ranges::enable_borrowed_range), which library templates would then act on.
 namespace std {
-int twice(int x) { return 2 * x; } // expected-error {{a declaration in namespace std is not allowed in Safe C++; the checker would trust it as the library's own; declare it in a namespace of our own}}
+int twice(int x) { return 2 * x; } // expected-error {{a declaration in namespace std is not allowed; the checker would trust it as the}}
 struct Mine { // expected-error {{a declaration in namespace std}}
   int n = 0;
 };
@@ -77,3 +77,13 @@ namespace ranges {
 template <> inline constexpr bool enable_borrowed_range<My> = true; // expected-error {{a declaration in namespace std}}
 } // namespace ranges
 } // namespace std
+
+// Safe C++ fix notes.
+// expected-note@4 {{write a class of our own (only hash, formatter, tuple_size and other customization}}
+// expected-note@7 {{write a class of our own (only hash, formatter, tuple_size and other customization}}
+// expected-note@13 {{use a namespace of our own}}
+// expected-note@16 {{use a namespace of our own}}
+// expected-note@19 {{use a namespace of our own}}
+// expected-note@42 {{declare it in a namespace of our own}}
+// expected-note@43 {{declare it in a namespace of our own}}
+// expected-note@47 {{declare it in a namespace of our own}}

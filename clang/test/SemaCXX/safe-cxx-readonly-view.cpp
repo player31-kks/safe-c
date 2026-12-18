@@ -46,17 +46,25 @@ void takeConst(std::span<const Node> s, const Node &n);
 
 void opt(std::vector<Node> &v) {
   std::optional<const std::span<Node>> o{std::span<Node>(v)};
-  takeOpt(o, v[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  takeOpt(o, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
 }
 void arr(std::vector<Node> &v) {
   std::array<const std::span<Node>, 1> a{std::span<Node>(v)};
-  takeArr(a, v[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  takeArr(a, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
 }
 void span(std::vector<Node> &v) {
   std::span<Node> s(v);
-  takeSpan(s, v[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  takeSpan(s, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
 }
 void constSpan(std::vector<Node> &v) {
   std::span<const Node> s(v);
   takeConst(s, v[0]);
 }
+
+// Safe C++ fix notes.
+// expected-note@14 {{pass the object once}}
+// expected-note@14 {{or copy what the call needs into a local first}}
+// expected-note@18 {{pass the object once}}
+// expected-note@18 {{or copy what the call needs into a local first}}
+// expected-note@22 {{pass the object once}}
+// expected-note@22 {{or copy what the call needs into a local first}}

@@ -1,4 +1,4 @@
-// expect: a result of accumulate that holds a reference, view or iterator
+// expect: the result of std::accumulate holds a reference, view or iterator; the library assigns over the running value, which may point into a gone element [SCX0035]
 // accumulate op returns a view of a const-ref capture
 #ifndef __SAFE_CXX__
 #define __unsafe

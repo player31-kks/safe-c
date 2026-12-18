@@ -1,4 +1,4 @@
-// expect: holding a borrow of a variable declared after it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // The object in a std::unique_ptr field reads, in its destructor, what a
 // checked member gave it. The holder is declared before the int it borrows,
 // so it is destroyed after it, and the destructor reads a dead int (T14).

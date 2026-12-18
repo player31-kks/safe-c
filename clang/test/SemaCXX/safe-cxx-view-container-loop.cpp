@@ -129,33 +129,33 @@ void twice_one_pass(std::vector<std::vector<Node>> &g) {
   Views views;
   for (auto &x : g) {
     views.push_back(std::span<Node>(x));
-    views.push_back(std::span<Node>(x)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<Node>(x)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
   }
 }
 // Refused: a view of the container itself, not of the element.
 void whole_container(std::vector<std::vector<Node>> &g) {
   std::vector<std::span<std::vector<Node>>> views;
   for (auto &x : g)
-    views.push_back(std::span<std::vector<Node>>(g)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<std::vector<Node>>(g)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 void whole_container_and_element(std::vector<Node> &nodes) {
   Views views;
   views.push_back(std::span<Node>(nodes));
   for (auto &n : nodes)
-    views.push_back(std::span<Node>(n.children)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<Node>(n.children)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Refused: one fixed element, the same on every pass.
 void fixed_element(std::vector<std::vector<Node>> &g) {
   Views views;
   for (auto &x : g)
-    views.push_back(std::span<Node>(g[0])); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<Node>(g[0])); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Refused: the body changes the container, so the loop is judged as before
 // (the change also moves the elements the views point into).
 void grows(std::vector<std::vector<Node>> &g) { // expected-error {{'views' points into 'g'}} expected-error {{'x' points into 'g'}}
   Views views;
   for (auto &x : g) {
-    views.push_back(std::span<Node>(x)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-note 2 {{is used here}}
+    views.push_back(std::span<Node>(x)); // expected-error {{this view overlaps one already in the container; a function given the container could}} expected-note 2 {{is used here}}
     g.push_back(std::vector<Node>()); // expected-note 2 {{this call may move or free what 'g' holds}}
   }
 }
@@ -163,9 +163,9 @@ void grows(std::vector<std::vector<Node>> &g) { // expected-error {{'views' poin
 void nested(std::vector<std::vector<Node>> &g) {
   Views views;
   for (auto &a : g) {
-    views.push_back(std::span<Node>(a)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<Node>(a)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
     for (auto &b : g)
-      views.push_back(std::span<Node>(b)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+      views.push_back(std::span<Node>(b)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
   }
 }
 // Refused: a second loop over the container revisits the first's elements.
@@ -174,21 +174,21 @@ void two_loops(std::vector<std::vector<Node>> &g) {
   for (auto &a : g)
     views.push_back(std::span<Node>(a));
   for (auto &b : g)
-    views.push_back(std::span<Node>(b)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(std::span<Node>(b)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Refused: the same loop run again by an outer loop revisits its elements.
 void rerun(std::vector<std::vector<Node>> &g, int n) {
   Views views;
   for (int i = 0; i < n; ++i)
     for (auto &a : g)
-      views.push_back(std::span<Node>(a)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+      views.push_back(std::span<Node>(a)); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Refused: a view kept from an earlier pass, added again.
 void kept(std::vector<std::vector<Node>> &g) {
   Views views;
   std::span<Node> last;
   for (auto &x : g) {
-    views.push_back(last); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(last); // expected-error {{this view overlaps one already in the container; a function given the container could}}
     last = std::span<Node>(x);
   }
 }
@@ -196,12 +196,38 @@ void kept(std::vector<std::vector<Node>> &g) {
 void of_views(std::vector<std::span<Node>> c) {
   Views views;
   for (const auto &v : c)
-    views.push_back(v); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+    views.push_back(v); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 // Refused: a copy of the element is a new local each pass, not an element of
 // the container, and is gone by the next pass.
 void by_copy(std::vector<std::vector<Node>> &g) {
   Views views;
   for (auto x : g) // expected-note {{destroyed here}}
-    views.push_back(std::span<Node>(x)); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-error {{'x' does not live long enough}} expected-note {{later used here}}
+    views.push_back(std::span<Node>(x)); // expected-error {{this view overlaps one already in the container; a function given the container could}} expected-error {{'x' does not live long enough}} expected-note {{later used here}}
 }
+
+// Safe C++ fix notes.
+// expected-note@92 {{keep views that overlap in separate containers}}
+// expected-note@92 {{or store indices}}
+// expected-note@99 {{keep views that overlap in separate containers}}
+// expected-note@99 {{or store indices}}
+// expected-note@105 {{keep views that overlap in separate containers}}
+// expected-note@105 {{or store indices}}
+// expected-note@111 {{keep views that overlap in separate containers}}
+// expected-note@111 {{or store indices}}
+// expected-note@118 {{keep views that overlap in separate containers}}
+// expected-note@118 {{or store indices}}
+// expected-note@126 {{keep views that overlap in separate containers}}
+// expected-note@126 {{or store indices}}
+// expected-note@128 {{keep views that overlap in separate containers}}
+// expected-note@128 {{or store indices}}
+// expected-note@137 {{keep views that overlap in separate containers}}
+// expected-note@137 {{or store indices}}
+// expected-note@144 {{keep views that overlap in separate containers}}
+// expected-note@144 {{or store indices}}
+// expected-note@151 {{keep views that overlap in separate containers}}
+// expected-note@151 {{or store indices}}
+// expected-note@159 {{keep views that overlap in separate containers}}
+// expected-note@159 {{or store indices}}
+// expected-note@166 {{keep views that overlap in separate containers}}
+// expected-note@166 {{or store indices}}

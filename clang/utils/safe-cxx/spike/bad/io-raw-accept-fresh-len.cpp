@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'accept' is not allowed in Safe C++; use safe::accept from <safe/fd.hpp>
+// expect: raw pointer passed to 'accept'; it reads or writes through the pointer with no bounds check [SCX0029]
 // accept with a fresh socklen_t len = sizeof peer was once accepted.
 #include <netinet/in.h>
 #include <sys/socket.h>

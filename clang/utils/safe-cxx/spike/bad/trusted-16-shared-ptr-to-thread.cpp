@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its move constructor, move assignment
+// expect: 'Cache' has a raw pointer field and its own destructor but no move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // A std::shared_ptr<const T> of an __unsafe class is not shared with a
 // thread: its const methods are not known to be safe to run at once.
 #include <memory>

@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // A loop over a container of views: its elements are not places of their
 // own (views of views may share memory), and the checker holds all their
 // borrows as one, so a pass's view is not apart from an earlier pass's.

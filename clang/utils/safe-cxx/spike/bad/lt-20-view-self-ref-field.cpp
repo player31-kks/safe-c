@@ -1,4 +1,4 @@
-// expect: a view class field that points into the object itself
+// expect: this view class field points into the object itself; a view class is copied freely, and a copy would point into the old object [SCX0007]
 // A view class whose reference field points at its own scalar field: a view method hands it out as if it were borrowed.
 #include <cstddef>
 #include <string>

@@ -1,4 +1,4 @@
-// expect: a raw pointer, view, mutable or union field of an __unsafe class in a checked member
+// expect: 'p_' is a raw pointer, view, mutable or union field of an __unsafe class, used in a checked member; the class's __unsafe members are what keep it valid, and the checker does not follow it [SCX0202]
 // A checked constructor may not set a raw field.
 #include <memory>
 class __unsafe Ref {

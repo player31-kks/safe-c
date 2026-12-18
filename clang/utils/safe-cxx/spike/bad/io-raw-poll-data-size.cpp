@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'poll' is not allowed in Safe C++; use safe::poll with safe::pollfd_entry from <safe/fd.hpp>
+// expect: raw pointer passed to 'poll'; it reads or writes through the pointer with no bounds check [SCX0029]
 // poll(fds.data(), fds.size(), ms) over pollfd records was once accepted.
 #include <poll.h>
 #include <sys/socket.h>

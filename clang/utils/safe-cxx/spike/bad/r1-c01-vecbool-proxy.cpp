@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'r' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 #include <vector>
 int main() {
   std::vector<bool> vb(8);

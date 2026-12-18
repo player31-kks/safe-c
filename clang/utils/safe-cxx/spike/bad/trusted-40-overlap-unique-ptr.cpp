@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its move constructor, move assignment
+// expect: 'Buf' has a raw pointer field and its own destructor but no move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // u->Test(*u): the same object reached twice through a std::unique_ptr.
 #include <cstring>
 #include <string_view>

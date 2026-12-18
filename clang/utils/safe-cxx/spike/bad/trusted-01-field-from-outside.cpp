@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'basic_string_view'; only a str
+// expect: raw pointer passed to unchecked library function 'basic_string_view'; it may read or write past the end of the buffer [SCX0030]
 // Checked code may not read a field of an __unsafe class: the copy of the
 // pointer is not tied to what the object borrows.
 #include <string>

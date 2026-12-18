@@ -7,3 +7,6 @@ template <class T> struct vector {
   T &operator[](unsigned long i) { return p[i]; }
 };
 }
+
+// Safe C++ fix notes.
+// other-note@4 {{build with -stdlib=libc++ (safec++ does)}}

@@ -116,12 +116,12 @@ public:
 
 // A view, like an owner, may not hand checked code a raw pointer.
 int raw(const RawView &v) {
-  return *v.ptr(); // expected-error {{a raw pointer from a [[gsl::Pointer]] class's method is not allowed in Safe C++}}
+  return *v.ptr(); // expected-error {{a raw pointer from a [[gsl::Pointer]] class's method is not allowed; it may point one}}
 }
 
 // A method re-exported with 'using Base::m;' is held to the owner's rules.
 int raw_using(const OwnedRaw &o) {
-  return *o.ptr(); // expected-error {{a raw pointer from a [[gsl::Owner]] class's method is not allowed in Safe C++}}
+  return *o.ptr(); // expected-error {{a raw pointer from a [[gsl::Owner]] class's method is not allowed; it may point one past}}
 }
 int clear_using(OwnedRaw &o) { // expected-error {{'r' points into 'o', which a later call may move or free before 'r' is used}}
   int &r = o[0];
@@ -130,8 +130,18 @@ int clear_using(OwnedRaw &o) { // expected-error {{'r' points into 'o', which a 
 }
 
 int unmarked(const lib::Unmarked &u, const lib::UnmarkedUsing &w) {
-  return lib::unmarked_fn(1) + // expected-error {{'unmarked_fn' is not allowed in Safe C++; it is not on the Safe C++ library list}}
-         u.get() +             // expected-error {{'get' is not allowed in Safe C++; it is not on the Safe C++ library list}}
-         lib::Unmarked::make() + // expected-error {{'make' is not allowed in Safe C++; it is not on the Safe C++ library list}}
-         w.get(); // expected-error {{'get' is not allowed in Safe C++; it is not on the Safe C++ library list}}
+  return lib::unmarked_fn(1) + // expected-error {{'unmarked_fn' is not on the Safe C++ library list; the checker does not know what it}}
+         u.get() +             // expected-error {{'get' is not on the Safe C++ library list; the checker does not know what it keeps,}}
+         lib::Unmarked::make() + // expected-error {{'make' is not on the Safe C++ library list; the checker does not know what it keeps,}}
+         w.get(); // expected-error {{'get' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
+
+// Safe C++ fix notes.
+// expected-note@20 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@21 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@22 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@23 {{use a standard container, algorithm or other listed alternative}}
+
+// Safe C++ fix notes.
+// expected-note@6 {{use a range-for loop, an index or a method that returns a reference}}
+// expected-note@11 {{use a range-for loop, an index or a method that returns a reference}}

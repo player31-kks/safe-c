@@ -16,14 +16,14 @@ struct A {
 
 struct B {
   int v = 0;
-  bool operator==(const B &o) { return v == o.v; } // expected-error {{a comparison operator that can write is not allowed in Safe C++}}
-  bool operator<(B &o) const { return v < o.v; } // expected-error {{a comparison operator that can write is not allowed in Safe C++}}
+  bool operator==(const B &o) { return v == o.v; } // expected-error {{a comparison operator that can write is not allowed; the library compares an object with}}
+  bool operator<(B &o) const { return v < o.v; } // expected-error {{a comparison operator that can write is not allowed; the library compares an object with}}
 };
 
 struct C {
   int v = 0;
 };
-bool operator==(C &a, const C &b) { return a.v == b.v; } // expected-error {{a comparison operator that can write is not allowed in Safe C++}}
+bool operator==(C &a, const C &b) { return a.v == b.v; } // expected-error {{a comparison operator that can write is not allowed; the library compares an object with}}
 bool operator<(const C &a, const C &b) { return a.v < b.v; }
 bool operator==(const C &a, nullptr_t) { return a.v == 0; }
 
@@ -31,3 +31,8 @@ bool use(const A &a, const C &c) {
   return a == nullptr || !(a != nullptr) || a == a || a < a || c < c ||
          c == nullptr;
 }
+
+// Safe C++ fix notes.
+// expected-note@19 {{make it const and take const references}}
+// expected-note@20 {{make it const and take const references}}
+// expected-note@26 {{make it const and take const references}}

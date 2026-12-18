@@ -1,4 +1,4 @@
-// expect: a base of an __unsafe class that is not __unsafe
+// expect: 'Wrap' is __unsafe but its base 'std::optional<std::string_view>' is not; a conversion to 'std::optional<std::string_view>' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on [SCX0200]
 // A dependent base of an __unsafe class template is checked when the
 // template is instantiated.
 #include <optional>

@@ -11214,6 +11214,10 @@ def warn_dangling_reference_captured_by_unknown : Warning<
 // Safe C++ (-fsafe-cxx)
 def err_safe_cxx_banned : Error<
   "%0 is not allowed in Safe C++; %1">;
+// A refusal rule from clang/include/clang/Sema/SafeCXXErrors.def: the text
+// (what is wrong; why) and its code, then one note per fix.
+def err_safe_cxx_rule : Error<"%0 [%1]">;
+def note_safe_cxx_fix : Note<"%0">;
 def err_safe_cxx_unannotated_member : Error<
   "'%0' is not allowed in Safe C++: it has no Safe C++ annotations, so the "
   "checker cannot tell what it borrows, changes or frees; use an annotated "
@@ -11226,15 +11230,6 @@ def err_safe_cxx_use_after_move : Error<
 def note_safe_cxx_moved_here : Note<"moved from here">;
 def note_safe_cxx_inferred_view_class : Note<
   "%0 is a view class because field %1 holds a reference or view">;
-def err_safe_cxx_unchecked_pointer_arg : Error<
-  "raw pointer passed to unchecked library function %0; %select{only a string "
-  "literal or a std::string's c_str() can be passed|only a string literal or a "
-  "std::string's c_str() can be passed, and not with a length; a byte buffer "
-  "goes as x.data(), x.size() of one variable x, with no cast|pass the literal "
-  "as std::string_view(\"...\")}1">;
-def err_safe_cxx_posix_pointer_arg : Error<
-  "raw pointer passed to %0 is not allowed in Safe C++; use %1 from <%2> "
-  "instead">;
 def err_lifetime_params_duplicate : Error<
   "duplicate lifetime parameter %0">;
 def err_lifetime_field_no_params : Error<

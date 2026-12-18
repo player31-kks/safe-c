@@ -1,4 +1,4 @@
-// expect: a condition variable wait past the start of a method is not allowed
+// expect: condition variable wait after the start of the method; waiting unlocks the monitor, so a borrow taken before it could dangle [SCX0039]
 // The wait's result is used, but a borrow of a field is taken before it: the
 // wait unlocks, another thread may clear v_, and r dangles.
 #include <chrono>

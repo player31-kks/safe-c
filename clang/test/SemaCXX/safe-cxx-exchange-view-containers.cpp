@@ -94,7 +94,7 @@ void overlapping(std::vector<Node> &a) {
   d.push_back(V(a));
   C c;
   c.push_back(V(a));
-  (void)std::exchange(c, d); // expected-error 2 {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}}
 }
 
 void overlapping_swap(std::vector<Node> &a) {
@@ -102,7 +102,7 @@ void overlapping_swap(std::vector<Node> &a) {
   d.push_back(V(a));
   C c;
   c.push_back(V(a));
-  std::swap(c, d); // expected-error 2 {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  std::swap(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}}
 }
 
 void overlapping_child(std::vector<Node> &a) { // expected-error {{'d' points into 'a', which a later call may move or free before 'd' is used}}
@@ -110,6 +110,26 @@ void overlapping_child(std::vector<Node> &a) { // expected-error {{'d' points in
   d.push_back(V(a[0].children));
   C c;
   c.push_back(V(a));
-  (void)std::exchange(c, d); // expected-error 2 {{a view that overlaps one already in the container is not allowed in Safe C++}} expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} \
+  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}} \
                              // expected-note {{this call may move or free what 'a' holds}} expected-note {{'d' is used here}}
 }
+
+// Safe C++ fix notes.
+// expected-note@47 {{pass the object once}}
+// expected-note@47 {{or copy what the call needs into a local first}}
+// expected-note@47 {{keep views that overlap in separate containers}}
+// expected-note@47 {{or store indices}}
+// expected-note@47 {{keep views that overlap in separate containers}}
+// expected-note@47 {{or store indices}}
+// expected-note@55 {{pass the object once}}
+// expected-note@55 {{or copy what the call needs into a local first}}
+// expected-note@55 {{keep views that overlap in separate containers}}
+// expected-note@55 {{or store indices}}
+// expected-note@55 {{keep views that overlap in separate containers}}
+// expected-note@55 {{or store indices}}
+// expected-note@63 {{pass the object once}}
+// expected-note@63 {{or copy what the call needs into a local first}}
+// expected-note@63 {{keep views that overlap in separate containers}}
+// expected-note@63 {{or store indices}}
+// expected-note@63 {{keep views that overlap in separate containers}}
+// expected-note@63 {{or store indices}}

@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: this argument is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // A const unique_ptr<int> still gives int&: two readers of this synchronized
 // could both write *p under the shared lock, so it may not be shared.
 #include <safe/synchronized.hpp>

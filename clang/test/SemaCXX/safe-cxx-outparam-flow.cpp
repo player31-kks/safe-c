@@ -159,7 +159,7 @@ unsigned long member(std::vector<std::string_view> *out) {
 // Refused: push_back of a view into a vector taken by reference (a
 // parameter type refused on its own), used by the caller after the local
 // dies.
-void add(std::vector<std::string_view> &v, // expected-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++}}
+void add(std::vector<std::string_view> &v, // expected-error {{parameter 'v' lets the function re-point the caller's reference, pointer, view or}}
          const std::string &s) {
   v.push_back(s);
 }
@@ -185,6 +185,14 @@ unsigned long span_var() {
   std::vector<std::string_view> v(1);
   std::span<std::string_view> s = v;
   std::string l = "x";
-  keep_decl(s, l); // expected-error {{handing a span or iterator that can write views to a function, other than one made from a container variable or a parameter is not allowed in Safe C++}}
+  keep_decl(s, l); // expected-error {{handing a span or iterator that can write views to a function, other than one made from a}}
   return v[0].size();
 }
+
+// Safe C++ fix notes.
+// expected-note@96 {{return the new view or iterator instead}}
+// expected-note@96 {{or mark the parameters it stores [[clang::lifetime_capture_by(v)]]}}
+
+// Safe C++ fix notes.
+// expected-note@122 {{pass the container's variable}}
+// expected-note@122 {{or return the views}}

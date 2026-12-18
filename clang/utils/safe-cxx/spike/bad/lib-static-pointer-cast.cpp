@@ -1,4 +1,4 @@
-// expect: 'static_pointer_cast' is not allowed in Safe C++
+// expect: 'static_pointer_cast' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 // An unchecked downcast: undefined behaviour when base is not a Derived.
 // dynamic_pointer_cast is the checked one (#175).
 #include <memory>

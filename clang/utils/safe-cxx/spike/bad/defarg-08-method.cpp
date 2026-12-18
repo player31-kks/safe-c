@@ -1,4 +1,4 @@
-// expect: indexing a C array or raw pointer
+// expect: 'kG[2][idx()]' indexes a C array or raw pointer; nothing checks that the index is in bounds [SCX0036]
 // Default argument of a member function, past a 2-D table.
 static constexpr short kG[3][2] = {{1, 2}, {3, 4}, {5, 6}};
 int idx() { return 3; }

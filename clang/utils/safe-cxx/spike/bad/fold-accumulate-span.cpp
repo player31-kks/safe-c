@@ -1,4 +1,4 @@
-// expect: a result of accumulate that holds a reference, view or iterator
+// expect: the result of std::accumulate holds a reference, view or iterator; the library assigns over the running value, which may point into a gone element [SCX0035]
 // A fold over a span of strings that returns one of them by view.
 #include <numeric>
 #include <span>

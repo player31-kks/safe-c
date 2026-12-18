@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'd' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // deque<CPT>: field is a pointer to a const trusted object that itself holds std::string*
 #ifndef __SAFE_CXX__
 #define __unsafe

@@ -1,4 +1,4 @@
-// expect: indexing a C array or raw pointer
+// expect: 'a[i]' indexes a C array or raw pointer; nothing checks that the index is in bounds [SCX0036]
 #include <algorithm>
 #include <cstring>
 #include <string>

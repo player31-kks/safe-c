@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: '[&out] { out << 1; }' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // Two threads write one ofstream: its buffer is not locked.
 #include <fstream>
 #include <thread>

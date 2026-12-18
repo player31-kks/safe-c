@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'basic_string'; only a strin
+// expect: raw pointer passed to unchecked library function 'basic_string'; it may read or write past the end of the buffer [SCX0030]
 // A constexpr char array not initialized from a literal need not end in NUL:
 // std::string reads past it.
 #include <string>

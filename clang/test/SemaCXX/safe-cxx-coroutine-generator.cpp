@@ -190,7 +190,7 @@ safe::generator<char> chars_ref(const std::string &s) {
 }
 
 int temporary_argument() {
-  auto g = chars_ref("abc"); // expected-error {{temporary object does not live long enough}} expected-error {{a variable whose destructor may read what it borrows}} expected-note {{destroyed here}}
+  auto g = chars_ref("abc"); // expected-error {{temporary object does not live long enough}} expected-error {{this variable's destructor may read a borrow of a variable declared after it; on every}} expected-note {{destroyed here}}
   int s = 0;
   for (char c : g) // expected-note {{later used here}}
     s += c;
@@ -199,7 +199,7 @@ int temporary_argument() {
 
 int capturing_lambda() {
   int k = 1;
-  auto f = [k]() -> safe::generator<int> { co_yield k; }; // expected-error {{a coroutine lambda with captures is not allowed in Safe C++; pass what it needs as parameters}}
+  auto f = [k]() -> safe::generator<int> { co_yield k; }; // expected-error {{a coroutine lambda with captures is not allowed; the captures live in the lambda object,}}
   int s = 0;
   for (int x : f())
     s += x;
@@ -226,8 +226,8 @@ int object_replaced_while_member_coroutine_lives() {
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}} expected-error {{a variable whose type holds a borrow inside a class}} expected-error {{a temporary of a class that holds a borrow}}
-  return h.address() ? 1 : 0; // expected-error {{'address' is not allowed in Safe C++}}
+  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
+  return h.address() ? 1 : 0; // expected-error {{'address' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 
 // What leaves through co_yield goes to the promise, which the borrow checker
@@ -256,10 +256,25 @@ struct Bag {
 struct Task {
   struct promise_type {
     Task get_return_object() { return Task(); }
-    std::suspend_always initial_suspend() { return {}; } // expected-error {{std::suspend_always is not allowed in Safe C++}}
-    std::suspend_always final_suspend() noexcept { return {}; } // expected-error {{std::suspend_always is not allowed in Safe C++}}
+    std::suspend_always initial_suspend() { return {}; } // expected-error {{'std::suspend_always' is not on the Safe C++ library list; the checker does not know what}}
+    std::suspend_always final_suspend() noexcept { return {}; } // expected-error {{'std::suspend_always' is not on the Safe C++ library list; the checker does not know what}}
     void return_void() {}
     void unhandled_exception() {}
   };
 };
-Task user_promise() { co_return; } // expected-error {{a coroutine whose promise type is not from a trusted header is not allowed in Safe C++}}
+Task user_promise() { co_return; } // expected-error {{a coroutine whose promise type is not from a trusted header is not allowed; another}}
+
+// Safe C++ fix notes.
+// expected-note@74 {{declare what it borrows before it}}
+// expected-note@110 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@110 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@110 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@111 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@140 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@141 {{use a standard container, algorithm or other listed alternative}}
+
+// Safe C++ fix notes.
+// expected-note@83 {{pass what it needs as parameters}}
+// expected-note@116 {{return the reference, view or iterator itself}}
+// expected-note@116 {{or an owning value}}
+// expected-note@146 {{return safe::generator<T> from <safe/generator.hpp>}}

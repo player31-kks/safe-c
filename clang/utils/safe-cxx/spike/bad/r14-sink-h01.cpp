@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: this argument overlaps another argument the call can write through; the write could change or free what this argument refers to [SCX0001]
 #include <algorithm>
 #include <cstdio>
 #include <iterator>

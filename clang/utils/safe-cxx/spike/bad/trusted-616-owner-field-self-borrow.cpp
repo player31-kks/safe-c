@@ -1,4 +1,4 @@
-// expect: a view class field that points into the object itself
+// expect: this view class field points into the object itself; a view class is copied freely, and a copy would point into the old object [SCX0007]
 // A checked member may not give the object in a std::unique_ptr field a
 // borrow of another field of the same object: a later member that changes
 // that field (here, growing the vector) leaves the borrow dangling, and no

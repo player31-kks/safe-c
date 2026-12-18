@@ -47,19 +47,32 @@ class BadSub : public OwnedByField {
 struct H1 { OwnedByField s; };
 struct H2 { OwnedByPrivateBase s; };
 struct H3 { OwnedByProtectedFinal s; };
-struct H4 { OwnedByProtectedBase s; }; // expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
-struct H5 { OwnedByPublicBase s; };    // expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
-struct H6 { BadSub s; };               // expected-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
+struct H4 { OwnedByProtectedBase s; }; // expected-error {{field 's' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
+struct H5 { OwnedByPublicBase s; };    // expected-error {{field 's' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
+struct H6 { BadSub s; };               // expected-error {{field 's' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
 
 unsigned long len(const OwnedByPrivateBase &s) { return s.length(); }
 
 // A friend defined in checked code is not the class's own code.
 void outsideFriend(OwnedByPrivateBase &s) {
-  s.size = 0; // expected-error {{converting a [[gsl::Owner]] class to its private base is not allowed in Safe C++}}
+  s.size = 0; // expected-error {{converting a [[gsl::Owner]] class to its private base is not allowed; the base's fields}}
 }
 void outsideFriendCast(OwnedByPrivateBase &s) {
-  // expected-error@+2 {{converting a [[gsl::Owner]] class to its private base is not allowed in Safe C++}}
-  // expected-error@+1 {{a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++}}
+  // expected-error@+2 {{a non-const reference to a reference, pointer, view or iterator is not allowed; a write}}
+  // expected-error@+1 {{converting a [[gsl::Owner]] class to its private base is not allowed; the base's fields}}
   RawView &r = s;
   (void)r;
 }
+
+// Safe C++ fix notes.
+// expected-note@6 {{store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@6 {{or store an index into the container it points into}}
+// expected-note@7 {{store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@7 {{or store an index into the container it points into}}
+// expected-note@8 {{store an owning type: std::string, std::vector, std::unique_ptr}}
+// expected-note@8 {{or store an index into the container it points into}}
+
+// Safe C++ fix notes.
+// expected-note@14 {{add a method to the class}}
+// expected-note@19 {{use the variable itself}}
+// expected-note@19 {{add a method to the class}}

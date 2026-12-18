@@ -1,4 +1,4 @@
-// expect: a variable whose destructor may read what it borrows, holding a borrow of a variable declared after it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // optional<Watch> declared before the string; reset on the normal path; an exception skips the reset; Watch dtor reads the freed string
 #ifndef __SAFE_CXX__
 #define __unsafe

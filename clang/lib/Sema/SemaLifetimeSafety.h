@@ -15,6 +15,7 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMALIFETIMESAFETY_H
 #define LLVM_CLANG_LIB_SEMA_SEMALIFETIMESAFETY_H
 
+#include "SemaSafeCXX.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeSafety.h"
 #include "clang/Basic/DiagnosticSema.h"
@@ -186,15 +187,32 @@ public:
   LifetimeSafetySemaHelperImpl(Sema &S) : S(S) {}
 
   void reportSafeCXXCall(const Expr *Arg, unsigned Which) override {
+    if (Which == 0)
+      return SafeCXXRefuse(S, Arg->getExprLoc(), SafeCXXRule::ArgumentOverlap,
+                           {argText(Arg), ""});
     reportSafeCXXAt(Arg->getExprLoc(), Which);
+  }
+
+  // The argument as written, quoted, or "this argument" when it is long or
+  // comes from a macro.
+  std::string argText(const Expr *E) {
+    const Expr *Src = E->IgnoreUnlessSpelledInSource();
+    if (Src->getBeginLoc().isMacroID() || Src->getEndLoc().isMacroID())
+      return "this argument";
+    StringRef T = Lexer::getSourceText(
+        CharSourceRange::getTokenRange(Src->getSourceRange()),
+        S.getSourceManager(), S.getLangOpts());
+    if (T.empty() || T.size() > 40 || T.contains('\n'))
+      return "this argument";
+    return ("'" + T + "'").str();
   }
 
   void reportSafeCXXOverlap(const Expr *Arg, const Expr *Other) override {
     std::string Hint = elementOverlapHint(Arg, Other);
     if (Hint.empty())
       return reportSafeCXXCall(Arg, 0);
-    S.Diag(Arg->getExprLoc(), diag::err_safe_cxx_banned)
-        << "an argument that overlaps a mutable reference argument" << Hint;
+    SafeCXXRefuse(S, Arg->getExprLoc(), SafeCXXRule::ArgumentOverlap,
+                  {argText(Arg), Hint});
   }
 
   // The container variable or field E names, if E is c[i], c.at(i),
@@ -274,52 +292,24 @@ public:
   }
 
   void reportSafeCXXAt(SourceLocation Loc, unsigned Which) override {
-    static const char *const What[][2] = {
-        {"an argument that overlaps a mutable reference argument",
-         "pass the object once, or copy what the call needs first"},
-        {"an iterator that may not come from this container",
-         "take the iterator from the same container, by name, in this call"},
-        {"an iterator range whose ends may come from different containers",
-         "take both ends from the same container"},
-        {"a call that may change memory a borrow still in use points into",
-         "take the borrow again after the call"},
-        {"a view class method returning by value a view of the object itself",
-         "a view class method returning a view may only return what the "
-         "class borrows; return a reference to borrow the object itself"},
-        {"handing out the view object a reference parameter refers to, "
-         "rather than what that view borrows",
-         "callers keep only what the view borrows alive; return a copy of "
-         "the value instead"},
-        {"a view class field that points into the object itself",
-         "a view class is copied and returned freely, so its fields may only "
-         "borrow what the constructor is given; store an index instead"},
-        {"storing in a [[clang::lifetime(p)]] field a borrow the "
-         "constructor's [[clang::lifetimes]] does not bind to p",
-         "bind the parameter it comes from to the field's lifetime "
-         "parameter, as in [[clang::lifetimes(p = arg)]]"},
-        {"returning a borrow the function's [[clang::lifetimes]] does not "
-         "bind to the result there",
-         "name where it comes from in the contract, as in "
-         "[[clang::lifetimes(return = arg)]] or (p = arg) for lifetime "
-         "parameter p of the result"},
-        {"a variable whose destructor may read what it borrows, holding a "
-         "borrow of a variable declared after it",
-         "on every exit from the scope, an exception's included, the later "
-         "variable is destroyed first; declare what it borrows before it"},
-        {"a view that overlaps one already in the container",
-         "a function given the container may write through one view while "
-         "it reads another; keep views that overlap in separate containers, "
-         "or store indices"},
-        {"filling a container of views that can write elements owning memory "
-         "other than one view at a time",
-         "one view could land in several elements; add each with push_back, "
-         "insert, emplace_back or v[i] = view"},
-        {"storing in a [[clang::lifetime_capture_by]] target a borrow of "
-         "something other than a parameter that names it",
-         "callers take the target to borrow only the arguments marked "
-         "[[clang::lifetime_capture_by(target)]]; mark this parameter, or "
-         "store a copy"}};
-    S.Diag(Loc, diag::err_safe_cxx_banned) << What[Which][0] << What[Which][1];
+    // Indexed by the analysis's report kind (reportSafeCXXCall's Which).
+    static const SafeCXXRule Rules[] = {
+        SafeCXXRule::ArgumentOverlap,
+        SafeCXXRule::IteratorFromOtherContainer,
+        SafeCXXRule::IteratorRangeSplit,
+        SafeCXXRule::CallChangesBorrowed,
+        SafeCXXRule::ViewMethodReturnsSelf,
+        SafeCXXRule::ViewParamObjectReturned,
+        SafeCXXRule::ViewFieldPointsIntoSelf,
+        SafeCXXRule::LifetimeFieldUnbound,
+        SafeCXXRule::ReturnUnbound,
+        SafeCXXRule::DropOrder,
+        SafeCXXRule::ViewOverlapsInContainer,
+        SafeCXXRule::ViewContainerBulkFill,
+        SafeCXXRule::CaptureByUnnamedBorrow};
+    if (Rules[Which] == SafeCXXRule::ArgumentOverlap)
+      return SafeCXXRefuse(S, Loc, Rules[Which], {"this argument", ""});
+    SafeCXXRefuse(S, Loc, Rules[Which]);
   }
 
   void reportUseAfterScope(const Expr *IssueExpr, const UseSite &Use,

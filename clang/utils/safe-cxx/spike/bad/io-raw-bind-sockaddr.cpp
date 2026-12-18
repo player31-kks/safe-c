@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'bind' is not allowed in Safe C++; use safe::bind with a safe::address from <safe/fd.hpp>
+// expect: raw pointer passed to 'bind'; it reads or writes through the pointer with no bounds check [SCX0029]
 // bind(reinterpret_cast<sockaddr *>(&addr), sizeof addr) was once accepted.
 #include <netinet/in.h>
 #include <sys/socket.h>

@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own is not allowed in Safe C++
+// expect: this argument is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // A guarded is shared by threads only when what it holds may move between
 // them: a std::function may hold state shared with this thread.
 #include <safe/guarded.hpp>

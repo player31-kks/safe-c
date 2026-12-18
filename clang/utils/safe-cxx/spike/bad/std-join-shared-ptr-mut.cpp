@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own is not allowed in Safe C++
+// expect: 'p' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // Both threads hold a shared_ptr<int> to one int and write it.
 #include <safe/join.hpp>
 #include <memory>

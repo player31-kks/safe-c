@@ -1,4 +1,4 @@
-// expect: a variable whose destructor may read what it borrows, holding a borrow of a variable declared after it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // Watch declared before a handler borrows the caught string; handler ends with
 // throw
 #ifndef __SAFE_CXX__

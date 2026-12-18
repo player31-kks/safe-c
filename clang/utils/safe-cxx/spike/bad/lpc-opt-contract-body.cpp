@@ -1,4 +1,4 @@
-// expect: returning a borrow the function's [[clang::lifetimes]] does not bind to the result there
+// expect: this returns a borrow the function's [[clang::lifetimes]] does not bind to the result; callers would not keep what it points into alive [SCX0009]
 #include <cstdio>
 #include <optional>
 #include <string>

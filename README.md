@@ -38,7 +38,7 @@ brew install safe-c-project/tap/safe-c    # macOS arm64, Linux
 
 Or the [installer script](https://safe-c-project.github.io/docs/install/), or a package from [releases](https://github.com/safe-c-project/safe-c/releases) (macOS, Linux, and a check-only Windows package for Safe C++).
 
-For coding agents (Claude Code, Codex, Cursor and others), the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) teach the agent to compile with `safecc` or `safec++` and apply the safe rewrite each error suggests. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
+For coding agents (Claude Code, Codex, Cursor and others), the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) teach the agent to compile with `safecc` or `safec++` and apply the safe rewrite each error suggests. Before changing any code, the agent asks what you want: an assessment of the work (the default), one file ported as a pilot, the whole project, or only new code checked. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
 
 ## What people say
 

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'accept' is not allowed in Safe C++
+// expect: raw pointer passed to 'accept'; it reads or writes through the pointer with no bounds check [SCX0029]
 // len is set larger than the address object before the call.
 #include <netinet/in.h>
 #include <sys/socket.h>

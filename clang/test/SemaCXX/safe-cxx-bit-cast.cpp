@@ -20,7 +20,7 @@ int from_chars(std::array<char, 4> a) { return std::bit_cast<int>(a); }
 int pop(u32 x) { return std::popcount(x); }
 
 u32 via_reinterpret(u32 x) {
-  return reinterpret_cast<u32>(x); // expected-error {{reinterpret_cast is not allowed in Safe C++; use std::bit_cast between integers (not bool), std::byte, float, double and arrays of those}}
+  return reinterpret_cast<u32>(x); // expected-error {{reinterpret_cast is not allowed; it reads memory as a type it does not hold, which can}}
 }
 
 struct Padded {
@@ -47,3 +47,6 @@ long double to_ld(std::array<u8, sizeof(long double)> a) {
   return std::bit_cast<long double>(a); // expected-error {{std::bit_cast to or from a type other than integers}}
 }
 u64 from_fn(void (*f)()) { return std::bit_cast<u64>(f); } // expected-error {{std::bit_cast to or from a type other than integers}}
+
+// Safe C++ fix notes.
+// expected-note@23 {{use std::bit_cast between integers (not bool), std::byte, float, double and arrays of}}

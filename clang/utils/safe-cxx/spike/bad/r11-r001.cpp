@@ -1,4 +1,4 @@
-// expect: reading a member that is not built yet
+// expect: reading a member before it is built is not allowed; until then it is uninitialized memory [SCX0156]
 #include <string>
 #include <vector>
 struct D {

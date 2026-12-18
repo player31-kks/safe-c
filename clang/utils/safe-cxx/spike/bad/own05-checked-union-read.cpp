@@ -1,4 +1,4 @@
-// expect: the raw storage of a [[gsl::Owner]] class
+// expect: 'v_' is the raw storage of a [[gsl::Owner]] class, used in checked code; what is live in it is the class's own invariant, and a checked copy of the pointer could be freed twice [SCX0203]
 // A checked method reads an owner's inline storage, which may hold no live element.
 #include <cstddef>
 #include <new>

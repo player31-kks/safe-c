@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'd' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // deque<Dual> clearer, then a plain SV view used after the deque is cleared
 // (control)
 #ifndef __SAFE_CXX__

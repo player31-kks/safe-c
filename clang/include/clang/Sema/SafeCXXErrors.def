@@ -1,0 +1,1059 @@
+//===--- SafeCXXErrors.def - Safe C++ refusal rules and their codes -*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Every Safe C++ refusal rule, once, with its error code. A refusal prints
+//   error: <Error> [SCXnnnn]
+//   note: <one line of Notes>      (one note per line, most common fix first)
+// SemaSafeCXX.cpp reports a rule with refuse(S, Loc, Rule::Name, {args}); %0
+// to %9 in either text are those arguments. safe-c-docs/errors.md is
+// generated from this file (clang/utils/safe-cxx/gen-errors.ts), so the
+// format below is parsed: one SCX( per entry, string literals only, and
+// "// doc:" lines just above an entry add to its section of the doc.
+//
+// SCX(Num, Name, Error, Notes)
+//   Num    the code's number. Codes are stable: never renumber or reuse one.
+//   Error  what is wrong, naming the user's declaration where the call site
+//          has it; then "; " and why it is unsafe, as one plain clause.
+//   Notes  the fixes, separated by \n. A fix never suggests __unsafe, a file
+//          built without Safe C++, or turning a check off. The one exception:
+//          an entry whose rule is about code that is already __unsafe has a
+//          "// unsafe-subject" line just above it, and its fixes may name
+//          __unsafe. The docs gate refuses __unsafe in every other entry.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef SCX
+#define SCX(Num, Name, Error, Notes)
+#endif
+
+// A note starting "?N " is shown only when argument N is given, "!N " only
+// when it is empty: a fix built from the code, then its generic form.
+
+// The lifetime analysis's call checks (SemaLifetimeSafety.h).
+SCX(1, ArgumentOverlap,
+    "%0 overlaps another argument the call can write through; the write could "
+    "change or free what %0 refers to",
+    "?1 %1\n"
+    "!1 pass the object once\n"
+    "!1 or copy what the call needs into a local first")
+SCX(2, IteratorFromOtherContainer,
+    "this iterator may not come from the container the call works on; the "
+    "call could walk past that container's end",
+    "take the iterator from the same container, by name, in this call")
+SCX(3, IteratorRangeSplit,
+    "this range's two iterators may come from different containers; a loop "
+    "from one to the other could run off the end",
+    "take both ends from the same container: v.begin(), v.end()")
+SCX(4, CallChangesBorrowed,
+    "this call may change or free memory that a borrow still in use points "
+    "into; the borrow would dangle after it",
+    "take the borrow again after the call")
+SCX(5, ViewMethodReturnsSelf,
+    "this view class method returns a view of the object itself by value; "
+    "the object can die before the view does",
+    "return a reference, to borrow the object itself\n"
+    "or return only what the class borrows")
+SCX(6, ViewParamObjectReturned,
+    "this returns the view object a reference parameter refers to, not what "
+    "the view borrows; callers keep only the borrowed data alive",
+    "return a copy of the value instead")
+SCX(7, ViewFieldPointsIntoSelf,
+    "this view class field points into the object itself; a view class is "
+    "copied freely, and a copy would point into the old object",
+    "store an index instead")
+SCX(8, LifetimeFieldUnbound,
+    "this stores in a [[clang::lifetime(p)]] field a borrow the constructor's "
+    "[[clang::lifetimes]] does not bind to p; callers would not keep it alive",
+    "bind the parameter it comes from to p: [[clang::lifetimes(p = arg)]]")
+SCX(9, ReturnUnbound,
+    "this returns a borrow the function's [[clang::lifetimes]] does not bind "
+    "to the result; callers would not keep what it points into alive",
+    "name where it comes from: [[clang::lifetimes(return = arg)]], or "
+    "(p = arg) for a lifetime parameter p of the result")
+SCX(10, DropOrder,
+    "this variable's destructor may read a borrow of a variable declared "
+    "after it; on every exit the later variable is destroyed first",
+    "declare what it borrows before it")
+SCX(11, ViewOverlapsInContainer,
+    "this view overlaps one already in the container; a function given the "
+    "container could write through one while it reads the other",
+    "keep views that overlap in separate containers\n"
+    "or store indices")
+SCX(12, ViewContainerBulkFill,
+    "this fills a container of writable views other than one view at a time; "
+    "one view could land in several elements",
+    "add each view with push_back, insert, emplace_back or v[i] = view")
+SCX(13, CaptureByUnnamedBorrow,
+    "this stores in a [[clang::lifetime_capture_by]] target a borrow of "
+    "something no parameter names; callers would not keep it alive",
+    "mark the parameter it comes from [[clang::lifetime_capture_by(target)]]\n"
+    "or store a copy")
+
+// Classes.
+// doc: The borrow can be kept when the field is a raw pointer and the class
+// doc: holds nothing else but borrows and plain values: the class then has a
+// doc: lifetime parameter, and callers keep what it borrows alive. An older form
+// doc: marks the whole class [[gsl::Pointer]]; code outside the class can then
+// doc: not read the field. A container of views as a field cannot be kept.
+SCX(14, FieldBorrow,
+    "field '%0' borrows memory the %1 doesn't own; Safe C++ needs to know how "
+    "long it lives",
+    "?3 keep the borrow as a reference: declare '%0' as "
+    "[[clang::lifetime(src)]] %3, mark '%2' [[clang::lifetime_params(src)]], "
+    "and give it a constructor that takes what it borrows\n"
+    "or store an owning type: std::string, std::vector, std::unique_ptr\n"
+    "or store an index into the container it points into")
+SCX(15, UnsafeClassCopiesPointer,
+    "'%0' has a raw pointer field and its own destructor but no %1; the "
+    "compiler's copy copies the pointer, and both destructors free it",
+    "write each of them\n"
+    "or = delete them\n"
+    "or = default them, if the pointer does not own what it points to")
+SCX(16, FieldWithoutDefault,
+    "field '%0' has no default value; a constructor that forgets it leaves "
+    "garbage there",
+    "give it one: %1")
+SCX(17, ThrowingDestructor,
+    "the destructor of '%0' can throw; a container would be left holding a "
+    "destroyed element",
+    "remove noexcept(false) and report the error another way")
+SCX(18, HandWrittenAssignment,
+    "'%0' is a hand-written copy or move assignment; the library assigns an "
+    "object to itself, which it may not handle",
+    "write = default and let each member assign itself")
+SCX(19, ViewClassMember,
+    "%0 in view class '%1'; a view class is copied freely, so it holds only "
+    "borrows and plain values and runs no code of its own",
+    "keep '%1' a plain bundle of references, views, iterators and scalars")
+SCX(20, WritableComparatorType,
+    "'%0' names a comparator whose parameters are writable references; the "
+    "library may pass it the same object twice",
+    "take the comparator's parameters by value or const reference")
+
+// Functions and parameters.
+SCX(21, UnsafeParamByValue,
+    "parameter '%0' holds an __unsafe object whose destructor runs code; the "
+    "caller destroys it after the callee's locals",
+    "take '%0' by reference")
+SCX(22, ParamRepointsCallerView,
+    "parameter '%0' lets the function re-point the caller's reference, "
+    "pointer, view or iterator; it could point it at something that dies "
+    "first",
+    "return the new view or iterator instead\n"
+    "or mark the parameters it stores [[clang::lifetime_capture_by(%0)]]")
+SCX(23, UnsafeFunctionReturnsBorrow,
+    "'%0' is __unsafe and returns a borrow without saying from what; its "
+    "body is not checked, so callers go by its declaration",
+    "mark the parameters (or this) it borrows from [[clang::lifetimebound]]")
+
+// Variables.
+SCX(24, MutableGlobal,
+    "'%0' is a mutable global or static; any function could change it while "
+    "a caller holds a borrow into it",
+    "pass it as a parameter\n"
+    "or make it const\n"
+    "or, for a number, bool or enum shared across threads, use "
+    "std::atomic<T>")
+SCX(25, StaticWithDestructor,
+    "static '%0' has a destructor that may run user code; at exit it may "
+    "read a static that is already destroyed",
+    "hold trivially destructible values, strings or library containers of "
+    "those\n"
+    "or make it a local of main")
+SCX(26, BorrowInsideClassVariable,
+    "'%0' holds a borrow inside a class; the checker cannot follow a borrow "
+    "kept inside a class",
+    "?1 %1\n"
+    "!1 keep the reference, view or iterator in a variable of its own")
+SCX(27, ContainerOfUnsafeDestructors,
+    "%0 holds several __unsafe objects whose destructors run code; one's "
+    "destructor may free what another still borrows",
+    "hold each object in its own std::optional or std::unique_ptr")
+
+// Calls.
+SCX(28, NotOnLibraryList,
+    "%0 is not on the Safe C++ library list; the checker does not know what "
+    "it keeps, changes or frees",
+    "?1 %1\n"
+    "!1 use a standard container, algorithm or other listed alternative")
+SCX(29, PosixRawPointer,
+    "raw pointer passed to '%0'; it reads or writes through the pointer with "
+    "no bounds check",
+    "use %1 from <%2> instead")
+SCX(30, UncheckedRawPointer,
+    "raw pointer passed to unchecked library function '%0'; it may read or "
+    "write past the end of the buffer",
+    "?1 pass a string literal or a std::string's c_str()\n"
+    "?2 pass a string literal or a std::string's c_str(), with no length\n"
+    "?2 or pass a byte buffer as x.data(), x.size() of one variable x, with "
+    "no cast\n"
+    "?3 pass the literal as std::string_view(\"...\")")
+SCX(31, WritableCallback,
+    "%0 may call %1 with the same element as both arguments, and %1 takes "
+    "writable %2; two writable views of one element are not allowed",
+    "?3 make %4's parameters read-only: %3\n"
+    "!3 make %4's parameters read-only: std::span<const T> for views, const "
+    "references or values for the rest")
+SCX(32, ForwardedToConstructor,
+    "%0 is forwarded to a constructor as a pointer, string literal or "
+    "iterator; the checker cannot see what the new object keeps of it",
+    "build the object first and pass it: v.push_back(std::string(\"ab\")), "
+    "not v.emplace_back(\"ab\")")
+SCX(33, ThreadGivenBorrow,
+    "%0 is handed to a thread that does not own it; the thread may outlive "
+    "what it points to",
+    "move owned data in, and capture by value\n"
+    "or share a std::shared_ptr<const T>, an atomic or a monitor class")
+SCX(34, ViewPassedToBeChanged,
+    "%0 is passed to be changed, and it holds a reference, view or iterator; "
+    "the callee could re-point it at something that dies first",
+    "assign the new value where it is declared")
+SCX(35, FoldResultBorrows,
+    "the result of %0 holds a reference, view or iterator; the library "
+    "assigns over the running value, which may point into a gone element",
+    "fold into an owning value (std::string, a number)\n"
+    "or loop by hand")
+SCX(36, IndexRawArray,
+    "%0 indexes a C array or raw pointer; nothing checks that the index is "
+    "in bounds",
+    "use std::array, std::vector or std::span, whose operator[] is checked")
+SCX(37, RangeMembersSplit,
+    "this class's begin() and end() may come from different containers; a "
+    "loop from one to the other could run off the end",
+    "forward begin() and end() (and size() or data(), if any) to one member\n"
+    "or use that member as the range")
+
+// Monitors.
+SCX(38, MonitorFieldOfOther,
+    "'%0' is a monitor field of another object; that object's lock is not "
+    "held here",
+    "call a method on that object, so its own lock is taken")
+SCX(39, WaitAfterMethodStart,
+    "condition variable wait after the start of the method; waiting unlocks "
+    "the monitor, so a borrow taken before it could dangle",
+    "wait right after the lock: while (!ready_) cv_.wait(l);")
+
+// Converted from the older one-line messages: the what, then the why.
+SCX(40, DeclarationNamespaceStd,
+    "a declaration in namespace std is not allowed; the checker would "
+    "trust it as the library's own",
+    "declare it in a namespace of our own")
+SCX(41, DeclarationReservedNameNamespace,
+    "a declaration in a reserved-name namespace is not allowed; names "
+    "starting with __ or _ and a capital are the library's, and the "
+    "checker trusts them unchecked",
+    "use a namespace of our own")
+SCX(42, SpecializationLibraryClassTemplate,
+    "a specialization of a library class template is not allowed; it "
+    "would be trusted as the library's own",
+    "write a class of our own (only hash, formatter, tuple_size and "
+    "other customization templates may be specialized)")
+SCX(43, ContainerSeveralViewsCanWriteElements,
+    "a container of several views that can write elements owning memory "
+    "is not allowed; two of its views may overlap, and a write through "
+    "one can free what the other reads",
+    "keep each view in a variable of its own\n"
+    "or store indices")
+SCX(44, UsingMainSArgvArgvI,
+    "using main's argv other than as argv[i] is not allowed; argv is a "
+    "raw array, and a read past argc runs off its end",
+    "read argv[i], with i below argc, into a std::string or "
+    "std::string_view")
+SCX(45, StdCinStdGetlineIntoNumber,
+    "std::cin other than std::getline or >> into a number is not "
+    "allowed; every thread shares its settings (width, flags, locale) "
+    "unlocked",
+    "read a line with std::getline(std::cin, line)")
+SCX(46, GlobalStandardStream,
+    "a global standard stream is not allowed; every thread shares its "
+    "formatting state unlocked",
+    "use std::println, std::printf or std::puts")
+SCX(47, LibraryVariableNotConstant,
+    "a library variable that is not a constant is not allowed; every "
+    "thread shares it unlocked, and nothing tracks a reference into it",
+    "keep the state in a local and pass it by reference")
+SCX(48, New,
+    "'new' is not allowed; a raw owning pointer could be freed twice or "
+    "used after it is freed",
+    "use std::make_unique, std::make_shared or a container")
+SCX(49, Delete,
+    "'delete' is not allowed; the pointer could be freed twice or used "
+    "after it is freed",
+    "let a std::unique_ptr or a container free the object")
+SCX(50, ReinterpretCast,
+    "reinterpret_cast is not allowed; it reads memory as a type it does "
+    "not hold, which can forge a pointer",
+    "use std::bit_cast between integers (not bool), std::byte, float, "
+    "double and arrays of those")
+SCX(51, ConstCast,
+    "const_cast is not allowed; it lets code write an object that others "
+    "hold as const, or that sits in read-only memory",
+    "take a non-const reference in the first place")
+SCX(52, StaticCastDownClassHierarchy,
+    "a static_cast down a class hierarchy is not allowed; nothing checks "
+    "that the object really is the derived type",
+    "use dynamic_cast")
+SCX(53, StaticCastVoid,
+    "a static_cast from 'void *' is not allowed; nothing checks that the "
+    "memory holds that type",
+    "keep the pointer's real type")
+SCX(54, CStyleCastPointerReferenceType,
+    "a C-style cast to a pointer or reference type is not allowed; it "
+    "can do a reinterpret_cast or const_cast without saying so",
+    "use a named cast (static_cast, dynamic_cast)")
+SCX(55, PointerArithmetic,
+    "pointer arithmetic is not allowed; the result can point outside the "
+    "object, and nothing checks it",
+    "use std::span, a container or an index")
+SCX(56, TakingAddressObject,
+    "taking the address of an object is not allowed; the checker follows "
+    "references, not raw pointers, so it would not see the pointer "
+    "outlive the object",
+    "use a reference")
+SCX(57, ChangingBindingReferenceArgvI,
+    "changing or binding a reference to argv[i] is not allowed; argv's "
+    "strings are raw memory the checker does not track",
+    "read it into a std::string or std::string_view")
+SCX(58, RangeOverMainSArgvMain,
+    "a range over main's argv in a main that changes argc or argv, or "
+    "takes a reference to either is not allowed; the range's length "
+    "comes from argc, which could then disagree with argv",
+    "only read them\n"
+    "or count with a copy of argc")
+SCX(59, UsingSpanMainSArgvReading,
+    "using a span of main's argv other than reading a[i], size(), "
+    "empty() or a range-for loop is not allowed; the checker follows a "
+    "span of argv only through these reads",
+    "copy the arguments into a std::vector<std::string>")
+SCX(60, NonConstReferenceElementMainS,
+    "a non-const reference to an element of main's argv is not allowed; "
+    "a write through it could point argv[i] at a string that is freed "
+    "first",
+    "take each argument by value or const reference")
+SCX(61, FcntlFcntlFdFGETFLFcntlFd,
+    "fcntl other than fcntl(fd, F_GETFL) and fcntl(fd, F_SETFL, flags) "
+    "is not allowed; other commands take pointers or make new descriptors",
+    "set O_NONBLOCK with fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | "
+    "O_NONBLOCK)")
+SCX(62, SignalStatementSignalSIGPIPESIGIGN,
+    "signal other than the statement signal(SIGPIPE, SIG_IGN) is not "
+    "allowed; a handler interrupts any code at any point",
+    "ignore SIGPIPE and check send's result for EPIPE")
+SCX(63, CloseRawDescriptor,
+    "close() on a raw descriptor is not allowed; a raw descriptor could "
+    "be closed twice, or used after its number goes to another file",
+    "hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once")
+SCX(64, FflushFflushStdoutFflushStderr,
+    "fflush other than fflush(stdout) and fflush(stderr) is not allowed; "
+    "any other FILE pointer may already be closed",
+    "flush a stream through its own object")
+SCX(65, CatchingNonConstReference,
+    "catching by non-const reference is not allowed; the exception "
+    "object may still be held elsewhere (a rethrow, a "
+    "std::exception_ptr), and a write would change it there",
+    "catch by const reference\n"
+    "or by value to change a copy")
+SCX(66, BuildingViewClassWithoutConstructor,
+    "building a view class without its constructor is not allowed; the "
+    "constructor is where the checker learns what the view borrows",
+    "give the class a constructor taking what it borrows")
+SCX(67, InitializerListReferencesViewsIterators,
+    "an initializer list of references, views or iterators is not "
+    "allowed; the checker does not follow borrows through a "
+    "std::initializer_list",
+    "pass them one by one\n"
+    "or put owned values in the list")
+SCX(68, VaArg,
+    "va_arg is not allowed; nothing checks the type or number of "
+    "arguments it reads",
+    "use a variadic template")
+SCX(69, InlineAssembly,
+    "inline assembly is not allowed; nothing checks what it reads or "
+    "writes",
+    "use a library function or a compiler builtin instead")
+SCX(70, CoroutineWhosePromiseTypeNotTrusted,
+    "a coroutine whose promise type is not from a trusted header is not "
+    "allowed; another promise type could keep or resume the frame in "
+    "ways the checker does not see",
+    "return safe::generator<T> from <safe/generator.hpp>")
+SCX(71, CoAwaitAwaitableNotTrustedHeader,
+    "co_await of an awaitable that is not from a trusted header is not "
+    "allowed; another awaitable could resume the coroutine on another "
+    "thread or after its frame is gone",
+    "await a safe::task<T> from <safe/task.hpp>")
+SCX(72, CoroutineLambdaCaptures,
+    "a coroutine lambda with captures is not allowed; the captures live "
+    "in the lambda object, which may be gone before the coroutine resumes",
+    "pass what it needs as parameters")
+SCX(73, CapturingThisNonConstMethod,
+    "capturing 'this' in a non-const method is not allowed; the lambda "
+    "could change the object while other code still holds a reference "
+    "into it",
+    "capture the members you need\n"
+    "or make the method const")
+SCX(74, CapturingViewIteratorCanWrite,
+    "capturing a view or iterator that can write is not allowed; the "
+    "lambda could write through it while another view of the same "
+    "elements is in use",
+    "capture a view of const elements (span<const T>)")
+SCX(75, CapturingReferenceViewIteratorReference,
+    "capturing a reference, view or iterator by reference is not "
+    "allowed; the lambda would hold the variable, which may be gone or "
+    "re-pointed when it runs",
+    "capture it by copy, e.g. [sv]")
+SCX(76, CapturingNonConstObjectReference,
+    "capturing a non-const object by reference is not allowed; the "
+    "lambda could change it while code outside still holds a reference "
+    "into it",
+    "capture it as const, e.g. [&x = std::as_const(x)]\n"
+    "or by value")
+SCX(77, VariableHoldingStdBackInserterStdInserter,
+    "a variable holding std::back_inserter, std::inserter or a stream "
+    "iterator is not allowed; the call it is handed to must see what it "
+    "appends to",
+    "write std::back_inserter(out) directly as the argument")
+SCX(78, StructuredBindingViewClass,
+    "a structured binding of a view class is not allowed; the checker "
+    "follows a view class's borrows only through its methods",
+    "read it through its methods")
+SCX(79, StructuredBindingContainerViews,
+    "a structured binding of a container of views is not allowed; the "
+    "checker does not follow the elements' borrows into the bindings",
+    "index it: a[0]")
+SCX(80, StructuredBindingThroughGetOurOwn,
+    "a structured binding through a get<> of our own is not allowed; our "
+    "own get<> could return any reference, and the checker would not see "
+    "where it points",
+    "bind an aggregate's fields\n"
+    "or a std::pair or std::tuple")
+SCX(81, StructuredBindingGslOwnerClass,
+    "a structured binding of a [[gsl::Owner]] class is not allowed; "
+    "binding its fields would change them without the class's own methods",
+    "add a method")
+SCX(82, NonConstReferenceReferencePointerView,
+    "a non-const reference to a reference, pointer, view or iterator is "
+    "not allowed; a write through it could re-point the variable at "
+    "something that dies first, unseen by the checker",
+    "use the variable itself")
+SCX(83, ThrowingReferencePointerViewIterator,
+    "throwing a reference, pointer, view or iterator is not allowed; the "
+    "exception is caught after the stack unwinds, so it may outlive what "
+    "it refers to",
+    "throw a value that owns its data")
+SCX(84, BitCastTypePointers,
+    "a bit cast to or from a type with pointers is not allowed; it could "
+    "forge a pointer from bytes",
+    "bit cast only plain data")
+SCX(85, ChangingObjectSharedThroughStdSharedPtr,
+    "changing an object shared through std::shared_ptr is not allowed; "
+    "another copy of the pointer may hold a reference into the object, "
+    "and the change could free what it points to",
+    "give it one owner (std::unique_ptr)\n"
+    "or share it read-only with std::shared_ptr<const T>")
+SCX(86, ReachingNonConstObjectThroughConst,
+    "reaching a non-const object through a const std::unique_ptr is not "
+    "allowed; const on the pointer leaves the object writable, so code "
+    "sharing it as const could see it change",
+    "use std::unique_ptr<const T>\n"
+    "or a non-const unique_ptr")
+SCX(87, ConvertingGslOwnerClassPrivateBase,
+    "converting a [[gsl::Owner]] class to its private base is not "
+    "allowed; the base's fields could then change without the class's "
+    "own methods",
+    "add a method to the class")
+SCX(88, WritingStdStringThrough,
+    "writing a std::string through [] is not allowed; s[s.size()] is its "
+    "terminator, and overwriting it lets later reads run past the end",
+    "write with at(), which checks")
+SCX(89, RangeForLoopWhoseIteratorHolds,
+    "a range-for loop whose iterator holds a borrow inside a class is "
+    "not allowed; the checker cannot follow a borrow inside the iterator",
+    "copy the elements into a std::vector first")
+SCX(90, Field_UnsafeClassReachedOutsideClass,
+    "a field of an __unsafe class reached from outside the class is not "
+    "allowed; its unchecked code relies on its fields changing only "
+    "through its methods",
+    "call one of its methods")
+SCX(91, RawPointer_UnsafeClass,
+    "a raw pointer to an __unsafe class is not allowed; nothing would "
+    "track whether the object is still alive",
+    "hold it in a std::unique_ptr or std::shared_ptr\n"
+    "or by reference")
+SCX(92, PointerMemberGslOwnerClass,
+    "a pointer to a member of a [[gsl::Owner]] class is not allowed; it "
+    "reaches the class's fields without its methods",
+    "add a method to the class")
+SCX(93, StdUniquePtrStdVectorField_Unsafe,
+    "a std::unique_ptr or std::vector field of __unsafe objects named "
+    "through an object other than this in a checked member is not "
+    "allowed; the other object's elements could be freed while this "
+    "still uses them",
+    "call a member on that object")
+SCX(94, FieldGslOwnerClassReachedOutside,
+    "a field of a [[gsl::Owner]] class reached from outside the class is "
+    "not allowed; the class relies on its fields changing only through "
+    "its methods",
+    "add a method to the class")
+SCX(95, ReadingViewClassSBorrowOutside,
+    "reading a view class's borrow from outside is not allowed; the "
+    "checker ties a view class's borrows to callers only through its "
+    "methods",
+    "add a method that returns it")
+SCX(96, Giving_UnsafeClassObjectBorrowsThrough,
+    "giving an __unsafe class object borrows through a reference is not "
+    "allowed; the checker sees what it borrows only when it is named "
+    "through its own variable",
+    "name the variable that holds it\n"
+    "or the element (v[i], *o)")
+SCX(97, ChangingContainerViewsThroughVariable,
+    "changing a container of views other than through its variable is "
+    "not allowed; the checker follows a container of views only through "
+    "its own variable",
+    "call the method on the variable that holds the container")
+SCX(98, CallableMayGiveBorrows_UnsafeClass,
+    "a callable that may give borrows to the __unsafe class elements of "
+    "a span, a reference or an iterator range other than X.begin(), "
+    "X.end() on a container variable is not allowed; the checker follows "
+    "the elements' borrows only through the container's variable",
+    "pass the container's variable")
+SCX(99, InserterIntoContainerViews,
+    "an inserter into a container of views is not allowed; the checker "
+    "follows a container of views only through its own variable",
+    "add the elements with the container's own push_back or insert")
+SCX(100, HandingIteratorSpanCanWriteViews,
+    "handing an iterator or span that can write views to the library is "
+    "not allowed; the checker follows a container of views only through "
+    "its own variable",
+    "change the elements through the container's own variable (v[i] = t, "
+    "v.push_back(t))")
+SCX(101, Assigning_UnsafeClassObjectThroughReference,
+    "assigning an __unsafe class object through a reference is not "
+    "allowed; the checker sees what it borrows only when it is assigned "
+    "through its own variable",
+    "assign the variable that holds it\n"
+    "or the element (o = t, *o = t, v[i] = t)")
+SCX(102, AssigningReferencePointerViewIteratorThrough,
+    "assigning a reference, pointer, view or iterator through ?: is not "
+    "allowed; the checker cannot tell which variable is re-pointed",
+    "assign each variable in its own if branch")
+SCX(103, ChangingWhatViewClassBorrows,
+    "changing what a view class borrows is not allowed; the checker "
+    "checks its borrows only where its constructor sets them",
+    "build a new one; its borrows are set in its constructor's member "
+    "initializers")
+SCX(104, DetachingThread,
+    "detaching a thread is not allowed; a detached thread outlives what "
+    "it uses",
+    "let the jthread join")
+SCX(105, LockingUnlockingHand,
+    "locking or unlocking by hand is not allowed; a lock taken by hand "
+    "can stay held after an early return or exception",
+    "lock with std::scoped_lock at the start of a monitor method")
+SCX(106, ResizeAndOverwrite,
+    "resize_and_overwrite is not allowed; the size its operation returns "
+    "is not checked",
+    "use resize() and write the characters through s[i]")
+SCX(107, IosBaseIwordPword,
+    "ios_base::iword and pword is not allowed; their index is not range "
+    "checked",
+    "keep the state in your own object")
+SCX(108, UsingDirectoryIteratorRangeForRange,
+    "using a directory iterator other than as a range-for range is not "
+    "allowed; copies share one position, so advancing one changes the "
+    "other's entry",
+    "loop with for (const auto &e : directory_iterator(dir))")
+SCX(109, BuildingLibraryClassMayKeepBorrow,
+    "building a library class that may keep a borrow of its arguments "
+    "inside a standard library object is not allowed; nothing would "
+    "track that borrow",
+    "build it as a local variable (its borrows are then tracked)\n"
+    "or from owned values")
+SCX(110, StdInPlaceType,
+    "std::in_place_type is not allowed; it builds a type the arguments "
+    "do not show",
+    "assign a value instead")
+SCX(111, MovingSwappingPassingLock,
+    "moving, swapping or passing a lock is not allowed; a lock moved out "
+    "of its scope could outlive the references it guards",
+    "pass a std::unique_lock only to a condition variable's wait")
+SCX(112, ConstViewStdSharedPtrHasMutable,
+    "a const view of a std::shared_ptr that has a mutable owner is not "
+    "allowed; the mutable owner can still change the object while this "
+    "view reads it",
+    "make it std::make_shared<const T>(...) from the start")
+SCX(113, StdInserter,
+    "std::inserter is not allowed; its position is not checked",
+    "use std::back_inserter\n"
+    "or insert in a loop")
+SCX(114, LibraryFunctionReturnsReferenceViewTied,
+    "a library function that returns a reference or view tied to no "
+    "argument is not allowed; it may refer to a static every caller and "
+    "thread shares",
+    "mark what it borrows from [[clang::lifetimebound]]\n"
+    "or return a value")
+SCX(115, MethodGslPointerClassTakesReference,
+    "a method of a [[gsl::Pointer]] class that takes a reference or view "
+    "is not allowed; it may re-point the view at the argument, and "
+    "nothing tracks that borrow",
+    "build a new view instead")
+SCX(116, MethodLibraryClassTakesViewPointer,
+    "a method of a library class that takes a view or pointer is not "
+    "allowed; the class may keep it, and nothing tracks that borrow",
+    "pass an owned value\n"
+    "or note the parameter Lifetimebound")
+SCX(117, MethodGslOwnerClassTakesView,
+    "a method of a [[gsl::Owner]] class that takes a view or pointer is "
+    "not allowed; the class may keep it, and nothing tracks that borrow",
+    "pass an owned value\n"
+    "or mark the parameter [[clang::lifetimebound]]")
+SCX(118, HandingSpanIteratorCanWriteViews,
+    "handing a span or iterator that can write views to a function, "
+    "other than one made from a container variable or a parameter is not "
+    "allowed; the checker follows a container of views only through its "
+    "own variable",
+    "pass the container's variable\n"
+    "or return the views")
+SCX(119, CallingDestructorHand,
+    "calling a destructor by hand is not allowed; the object would be "
+    "destroyed again when it goes out of scope",
+    "let the object go out of scope")
+SCX(120, ExecutionPolicy,
+    "an execution policy is not allowed; a parallel algorithm runs the "
+    "callable on several threads at once",
+    "drop the policy\n"
+    "or use std::jthread with safe::synchronized<T> for the shared state")
+SCX(121, ThisLibraryFunction,
+    "this library function is not allowed; it creates or ends objects in "
+    "raw memory",
+    "use a container or a smart pointer")
+SCX(122, StdAsBytesSpanNotConstElements,
+    "std::as_bytes of a span that is not const, or of elements with "
+    "padding, pointers, bools or enums is not allowed; writing the bytes "
+    "could forge a pointer, bool or enum, and padding bytes hold garbage",
+    "view a std::span<const T> of bytes, integers or padding-free structs")
+SCX(123, RawPointerGslOwnerClassS,
+    "a raw pointer from a [[gsl::Owner]] class's method is not allowed; "
+    "it may point one past the last element",
+    "use a range-for loop, an index or a method that returns a reference")
+SCX(124, RawPointerGslPointerClassS,
+    "a raw pointer from a [[gsl::Pointer]] class's method is not "
+    "allowed; it may point one past the last element",
+    "use a range-for loop, an index or a method that returns a reference")
+SCX(125, RawPointerLibraryFunction,
+    "a raw pointer from a library function is not allowed; nothing "
+    "bounds it",
+    "use a function that returns a reference, a view or an index")
+SCX(126, RawPointerDataBeginEnd,
+    "a raw pointer from data(), begin() or end() is not allowed; nothing "
+    "bounds the pointer",
+    "index the container\n"
+    "or use std::span")
+SCX(127, ViewBuiltIteratorCountEnd,
+    "a view built from an iterator and a count or end is not allowed; "
+    "nothing checks they are a range of one container",
+    "take a span of the container and use subspan, first or last")
+SCX(128, BuildingViewIteratorsInitializerList,
+    "building a view from iterators or an initializer_list is not "
+    "allowed; nothing checks that the ends are a range of one container",
+    "view a container, then take subspan() or substr()")
+SCX(129, RegisteringExitHandler,
+    "registering an exit handler is not allowed; the handler runs after "
+    "main returns, when what it uses may be destroyed",
+    "do the work before main returns")
+SCX(130, ValarraySliceMaskIndexArray,
+    "a valarray slice, mask or index array is not allowed; they are not "
+    "bounds-checked",
+    "index the valarray element by element")
+SCX(131, AlgorithmReadsSecondRangeGivenOnly,
+    "an algorithm that reads a second range given only by its start is "
+    "not allowed; nothing checks that the second range is as long as the "
+    "first",
+    "use the std::ranges form, which takes both whole ranges")
+SCX(132, IteratorRangeNotXBeginX,
+    "an iterator range that is not X.begin(), X.end() is not allowed; "
+    "nothing checks that the two iterators are a range of one container",
+    "pass the whole container\n"
+    "or std::span(v).subspan(i, n), to a std::ranges algorithm")
+SCX(133, InsertEmplacePositionNotBeginEnd,
+    "an insert or emplace position that is not begin(), end() or a "
+    "clamped std::ranges::next is not allowed; the position is not "
+    "checked",
+    "write v.insert(std::ranges::next(v.begin(), i, v.end()), x)")
+SCX(134, InsertCount,
+    "insert with a count is not allowed; a huge count overflows",
+    "use resize, assign or a loop")
+SCX(135, StdStringMemberTakingIteratorPosition,
+    "a std::string member taking an iterator position is not allowed; "
+    "nothing checks that the iterator is in range of this string",
+    "use the index form: s.insert(i, 1, c), s.erase(i, n), s.replace(i, "
+    "n, t)")
+SCX(136, CallableReturningReferenceViewHandedLibrary,
+    "a callable returning a reference or view handed to a library "
+    "function is not allowed; the library may store the result over the "
+    "object it borrows from (an in-place std::transform, std::accumulate)",
+    "return by value")
+SCX(137, MutableCallableHoldingViewIteratorHanded,
+    "a mutable callable holding a view or iterator handed to a library "
+    "function is not allowed; the library calls it again after changing "
+    "or freeing what an earlier call borrowed",
+    "keep an index or an owned copy")
+SCX(138, FunctionTakingWritableReferencesHandedLibrary,
+    "a function taking writable references handed to a library function "
+    "is not allowed; the library may pass the same object twice",
+    "take views as views of const (std::span<const T>) and other "
+    "parameters by value or const reference")
+SCX(139, RemovingElementsContainerViewsCanWrite,
+    "removing elements from a container of views that can write "
+    "memory-owning elements is not allowed; the library copies a view "
+    "over another and keeps both",
+    "build a new container of the views to keep")
+SCX(140, AlgorithmWritingThroughPlainOutputIterator,
+    "an algorithm writing through a plain output iterator is not "
+    "allowed; nothing stops it at the end",
+    "write to std::back_inserter(out)\n"
+    "or use the container's assign")
+SCX(141, UniquePtrBaseClassWithoutVirtualDestructor,
+    "a unique_ptr to a base class without a virtual destructor is not "
+    "allowed; deleting through the base skips the derived destructor",
+    "give the base a virtual destructor\n"
+    "or keep the derived type")
+SCX(142, StdRefStdCref,
+    "std::ref and std::cref is not allowed; a std::reference_wrapper "
+    "hides the borrow from the checker",
+    "pass the reference itself\n"
+    "or capture it in a lambda")
+SCX(143, StoringReferencePointerViewIteratorException,
+    "storing a reference, pointer, view or iterator in an exception is "
+    "not allowed; the exception is caught after the stack unwinds, so it "
+    "may outlive what it refers to",
+    "store a value that owns its data")
+SCX(144, PassingMapSetListDequeIterator,
+    "passing a map, set, list or deque iterator is not allowed; its "
+    "bounds are not checked, so an end() or another container's iterator "
+    "goes unnoticed",
+    "erase or look up by key\n"
+    "or use a range-for loop or a std::ranges algorithm")
+SCX(145, UsingMapSetListDequeIterator,
+    "using a map, set, list or deque iterator directly is not allowed; "
+    "its bounds are not checked, so dereferencing end() goes unnoticed",
+    "use at(), contains(), a range-for loop or a standard algorithm")
+SCX(146, MovingMapSetListDequeIterator,
+    "moving a map, set, list or deque iterator by hand is not allowed; "
+    "its bounds are not checked, so stepping past end() goes unnoticed",
+    "use a range-for loop or a standard algorithm")
+SCX(147, IndexingSmartPointerArray,
+    "indexing a smart pointer to an array is not allowed; it does not "
+    "know its length, so the index is not checked",
+    "use std::vector")
+SCX(148, IteratorResultLibraryAlgorithmOverRange,
+    "an iterator result of a library algorithm over a range whose "
+    "iterator is a raw pointer is not allowed; nothing checks it against "
+    "the end",
+    "convert the range to std::span or std::vector\n"
+    "or use std::ranges::contains or an index loop")
+SCX(149, AssigningViewThroughReference,
+    "assigning a view through a reference is not allowed; the checker "
+    "sees what a view borrows only when it is assigned through its own "
+    "variable",
+    "assign the variable that holds it\n"
+    "or the element (o = t, *o = t, v[i] = t)")
+SCX(150, CallingLibraryOperatorNameThroughPointer,
+    "calling a library operator by name through a pointer is not "
+    "allowed; the checker follows library operators only when they are "
+    "written as operators",
+    "use the operator on the object: (*this)[i], *x, x->m")
+SCX(151, CallThroughMemberFunctionPointer,
+    "a call through a member function pointer is not allowed; the "
+    "checker cannot see which method it calls",
+    "call the method by name")
+SCX(152, CallThroughFunctionPointerPassesReturns,
+    "a call through a function pointer that passes or returns a borrow "
+    "is not allowed; the checker cannot see which function it calls, so "
+    "it cannot check what the result borrows",
+    "call it by name\n"
+    "or pass a lambda to a template")
+SCX(153, CallingMain,
+    "calling main is not allowed; C++ does not allow it, and main's argv "
+    "rules assume one call",
+    "move its body into a function main and you both call")
+SCX(154, StdGetenvIfConditionVariableUsed,
+    "std::getenv other than as an if condition variable used only in the "
+    "first branch is not allowed; the result may be null, and a later "
+    "setenv may free it",
+    "write if (const char *v = std::getenv(\"NAME\")) { std::string s = "
+    "v; }")
+SCX(155, CallingMethodMemberInitializer,
+    "calling a method from a member initializer is not allowed; the "
+    "members after this one are not built at that point",
+    "compute the value with a static function")
+SCX(156, ReadingMemberBeforeBuilt,
+    "reading a member before it is built is not allowed; until then it "
+    "is uninitialized memory",
+    "read only members declared before this one")
+SCX(157, DefaultMemberInitializerBorrowFieldView,
+    "a default member initializer on a borrow field of a view class is "
+    "not allowed; the checker ties each borrow field to a constructor "
+    "argument, and a default has none",
+    "set it from its own constructor parameter")
+SCX(158, BorrowFieldViewClassSetAnother,
+    "a borrow field of a view class set from another field is not "
+    "allowed; the checker ties each borrow field to its own constructor "
+    "argument",
+    "set each borrow field from its own constructor parameter")
+SCX(159, TwoFieldsViewClassBorrowingOne,
+    "two fields of a view class borrowing one argument is not allowed; "
+    "the checker ties each borrow field to its own constructor argument",
+    "take each borrow as its own parameter")
+SCX(160, _UnsafeLaterDeclarationOnly,
+    "__unsafe on a later declaration only is not allowed; calls checked "
+    "before here took the function as checked",
+    "mark the first declaration too")
+SCX(161, ClangLifetimeboundParameterPassedValue,
+    "[[clang::lifetimebound]] on a parameter passed by value is not "
+    "allowed; a copy dies when the call returns",
+    "take it by reference")
+SCX(162, DeclarationsDisagreeAboutClangLifetimebound,
+    "declarations that disagree about [[clang::lifetimebound]] is not "
+    "allowed; a caller between them would believe the earlier one",
+    "mark the same parameters on every declaration")
+SCX(163, OverrideBorrowsParametersMethodOverrides,
+    "an override that borrows from other parameters than the method it "
+    "overrides is not allowed; a call through the base believes the "
+    "base's [[clang::lifetimebound]]",
+    "mark the same ones")
+SCX(164, UsingMonitorSMutexLock,
+    "using a monitor's mutex other than to lock it is not allowed; the "
+    "monitor's fields are safe only if every method holds its mutex for "
+    "the whole body",
+    "lock it with std::scoped_lock at the start of the method")
+SCX(165, ConditionVariableWaitSTimeNot,
+    "a condition variable wait's time that is not a local or a temporary "
+    "is not allowed; the wait reads it again after unlocking the monitor",
+    "copy it into a local first")
+SCX(166, MonitorMethodCallingAnotherThis,
+    "a monitor method calling another on this is not allowed; the mutex "
+    "is already held, so locking it again would wait forever",
+    "move the shared code into a private function that takes the fields "
+    "it needs")
+SCX(167, OperatorNewOperatorDeleteOurOwn,
+    "an operator new or operator delete of our own is not allowed; the "
+    "library trusts it for memory",
+    "use the standard one")
+SCX(168, MonitorMethodReturnsBorrowSharedObject,
+    "a monitor method that returns a borrow or a shared object is not "
+    "allowed; the borrow would outlive the lock",
+    "return an owned copy")
+SCX(169, MonitorMethodDoesNotLockFirst,
+    "a monitor method that does not lock first is not allowed; its "
+    "fields would be read or written without the lock",
+    "begin it with std::scoped_lock g(m_); on the monitor's mutex")
+SCX(170, SwapIterSwapIterMoveOurOwn,
+    "a swap, iter_swap or iter_move of our own is not allowed; the "
+    "library calls it with an object and itself",
+    "use the standard one, which moves member by member\n"
+    "or a swap whose parameters cannot name one object (another type, by "
+    "non-const reference)")
+SCX(171, ComparisonOperatorCanWrite,
+    "a comparison operator that can write is not allowed; the library "
+    "compares an object with itself",
+    "make it const and take const references")
+SCX(172, ReturningStdBackInserterStdInserterStream,
+    "returning std::back_inserter, std::inserter or a stream iterator is "
+    "not allowed; it keeps a reference to its container, which the "
+    "checker does not follow out of the function",
+    "pass std::back_inserter(out) straight to the algorithm")
+SCX(173, CVariadicFunction,
+    "a C variadic function is not allowed; nothing checks the type or "
+    "number of its arguments",
+    "use a variadic template")
+SCX(174, FunctionTryBlockConstructorDestructor,
+    "a function-try-block on a constructor or destructor is not allowed; "
+    "its handler runs after the members are destroyed",
+    "catch inside the body")
+SCX(175, ConversionOperatorReferencePointerView,
+    "a conversion operator to a reference, pointer or view is not "
+    "allowed; the borrow checker does not see implicit conversions",
+    "write a named method")
+SCX(176, ClangLifetimeCaptureTargetParameterTaken,
+    "a [[clang::lifetime_capture_by]] target that is a parameter taken "
+    "by value is not allowed; the caller never sees what is stored in "
+    "its own copy",
+    "take it by non-const reference")
+SCX(177, ParameterWhoseTypeHoldsBorrowInside,
+    "a parameter whose type holds a borrow inside a class is not "
+    "allowed; the checker cannot follow a borrow inside a class",
+    "take the reference, view or iterator as a parameter of its own")
+SCX(178, ReturningNonConstReferenceReferencePointer,
+    "returning a non-const reference to a reference, pointer, view or "
+    "iterator is not allowed; a caller could re-point the view through "
+    "it at something that dies first",
+    "return the view or iterator by value")
+SCX(179, DefaultArgumentMakesTemporaryForBorrow,
+    "a default argument that makes a temporary for a borrow is not "
+    "allowed; the temporary is gone when the call returns",
+    "take an owning value\n"
+    "or default to a string literal")
+SCX(180, ReturningClassHoldsReferencePointerView,
+    "returning a class that holds a reference, pointer, view or iterator "
+    "is not allowed; the checker cannot follow a borrow inside a "
+    "returned class",
+    "return the reference, view or iterator itself\n"
+    "or an owning value")
+SCX(181, ViewClassInitializerMakesTemporary,
+    "a view class initializer that makes a temporary is not allowed; the "
+    "view would outlive it",
+    "take what it borrows as a parameter")
+SCX(182, ClassDerivedMonitor,
+    "a class derived from a monitor is not allowed; its fields would be "
+    "reached without the lock",
+    "hold the monitor as a field")
+SCX(183, MonitorMoreOneMutex,
+    "a monitor with more than one mutex is not allowed; a field could be "
+    "changed under one mutex while another thread holds the other",
+    "guard every field with one mutex")
+SCX(184, ClassNestedMonitor,
+    "a class nested in a monitor is not allowed; it reaches the fields "
+    "without the lock",
+    "declare it outside")
+SCX(185, CharTraitsAllocatorOurOwn,
+    "a char_traits or allocator of our own is not allowed; the library "
+    "trusts it for lengths and memory",
+    "use the standard one")
+SCX(186, Union,
+    "a union is not allowed; nothing records which member is live, so a "
+    "read could use another member's bytes",
+    "use std::variant")
+SCX(187, ViewClassBaseNotView,
+    "a view class with a base that is not a view is not allowed; code in "
+    "the base could run on a view class unseen by the checker",
+    "make the base a view class\n"
+    "or hold it as a field")
+SCX(188, MutableField,
+    "a 'mutable' field is not allowed; code sharing the object as const "
+    "(another thread, a reader) could see it change",
+    "change the object only in non-const methods")
+SCX(189, ViewClassFieldRefersView,
+    "a view class field that refers to a view is not allowed; a "
+    "reference to a view can be a reference to a temporary view",
+    "hold the view by value")
+SCX(190, OwningFieldViewClass,
+    "an owning field in a view class is not allowed; its own borrows "
+    "could point into the owner, which a copy breaks",
+    "keep only borrows and plain values")
+SCX(191, FieldHoldingReferencePointerViewIterator,
+    "a field holding a reference, pointer, view or iterator without "
+    "[[clang::lifetime(p)]] in a class with lifetime parameters is not "
+    "allowed; the checker cannot tell which borrow the field holds",
+    "name its lifetime parameter, as in [[clang::lifetime(a)]]")
+SCX(192, AggregateGslOwnerClass,
+    "an aggregate [[gsl::Owner]] class is not allowed; brace initialization "
+    "would set its fields from outside the class",
+    "give it a constructor")
+SCX(193, GslOwnerClassOwnDestructorRaw,
+    "a [[gsl::Owner]] class with its own destructor or raw pointer "
+    "storage, and a copy or move the compiler writes is not allowed; "
+    "both copies would free the same memory",
+    "delete it")
+SCX(194, StaticGlobalHoldsReferencePointerView,
+    "a static or global that holds a reference, pointer, view or "
+    "iterator is not allowed; a static outlives anything it could point "
+    "to except other statics",
+    "keep an owning value\n"
+    "or a constexpr std::string_view from a literal")
+SCX(195, StandardLibraryLibc,
+    "a standard library other than libc++ is not allowed; its bounds "
+    "checks come from libc++'s hardening, which this library lacks",
+    "build with -stdlib=libc++ (safec++ does)")
+SCX(196, DeclarationsDisagreeAboutClangLifetimes,
+    "declarations that disagree about [[clang::lifetimes]] is not "
+    "allowed; a caller would believe the one it sees",
+    "write the same contract on every declaration")
+SCX(197, DeclarationsClassDisagreeAboutClangLifetime,
+    "declarations of a class that disagree about "
+    "[[clang::lifetime_params]] is not allowed; a caller would believe "
+    "the declaration it sees",
+    "write the same lifetime parameters on every declaration")
+SCX(198, StaticHoldsPointerReferenceSomethingStatic,
+    "a static that holds a pointer or reference to something other than "
+    "a static const table, a string literal or null is not allowed; what "
+    "it points to may be destroyed or changed before the static is",
+    "point only at compile-time const statics\n"
+    "or store an index")
+SCX(199, GlobalBuiltAtRunTime,
+    "a global built at run time is not allowed; its constructor runs "
+    "before main, in an order the linker picks, and may use a global "
+    "that is not built at that point",
+    "make it constexpr\n"
+    "or a static inside the function that needs it")
+
+// __unsafe classes and the raw storage of owner classes: the code these rules
+// are about is already __unsafe, so their fixes may name it.
+// unsafe-subject
+SCX(200, UnsafeClassCheckedBase,
+    "'%0' is __unsafe but its base '%1' is not; a conversion to '%1' would "
+    "drop what the object borrows, and the base's public members would "
+    "reach state the class's unchecked code relies on",
+    "hold '%1' as a field instead of a base\n"
+    "?2 or mark '%1' __unsafe too")
+// unsafe-subject
+SCX(201, CheckedClassDerivesUnsafe,
+    "'%0' derives from the __unsafe class '%1' and is checked; it would "
+    "reach the fields that the base's unchecked code relies on",
+    "hold '%1' as a field instead of a base\n"
+    "or mark '%0' __unsafe too")
+// unsafe-subject
+SCX(202, UnsafeClassRawFieldInCheckedMember,
+    "'%0' is a raw pointer, view, mutable or union field of an __unsafe "
+    "class, used in a checked member; the class's __unsafe members are "
+    "what keep it valid, and the checker does not follow it",
+    "move this use into a member marked __unsafe\n"
+    "or call a member marked __unsafe that does it")
+// unsafe-subject
+SCX(203, OwnerRawStorageInCheckedCode,
+    "'%0' is the raw storage of a [[gsl::Owner]] class, used in checked "
+    "code; what is live in it is the class's own invariant, and a checked "
+    "copy of the pointer could be freed twice",
+    "touch it only in methods marked __unsafe\n"
+    "or call a method of the class that does")
+// unsafe-subject
+SCX(204, OwnerMemberExplicitSpecialization,
+    "'%0' is an explicit specialization of a member of the [[gsl::Owner]] "
+    "class '%1'; it is not the class's own code, but it would reach the "
+    "fields that code keeps right",
+    "add the case to the class itself\n"
+    "or mark the specialization __unsafe")
+// unsafe-subject
+SCX(205, UnsafeViewClassConstructor,
+    "the constructor of the view class '%0' is __unsafe; the constructor "
+    "says what the view borrows, so it must be checked",
+    "remove __unsafe from the constructor")
+
+// Monitors.
+SCX(206, MonitorWithFriends,
+    "monitor '%0' has friends; a friend reaches its fields without the lock",
+    "remove the friend and add a method that takes the lock")
+SCX(207, MonitorWithBase,
+    "monitor '%0' has a base class; the base's members are not guarded by "
+    "the monitor's lock",
+    "hold the base as a private field")
+SCX(208, MonitorFieldNotPrivate,
+    "monitor field '%0' is not private; other code would reach it without "
+    "the lock",
+    "make it private and add a method that takes the lock")
+SCX(209, MonitorStaticMethod,
+    "'%0' is a static method in a monitor; it reaches the monitor's fields "
+    "without its lock",
+    "make it a method that takes the lock\n"
+    "or move it out of the class")
+SCX(210, MonitorParamSharedAcrossThreads,
+    "monitor method parameter '%0' of type '%1' may still be reached by "
+    "another thread; the method would share it across threads",
+    "pass an owned value (by value)\n"
+    "or an atomic, a monitor or a std::shared_ptr<const T>")
+
+#undef SCX

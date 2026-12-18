@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'poll' is not allowed in Safe C++
+// expect: raw pointer passed to 'poll'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The count is another array's: poll reads past the one it is given.
 #include <poll.h>
 #include <array>

@@ -1,4 +1,4 @@
-// expect: a callable of two or more writable reference parameters handed to a library function
+// expect: std::nth_element may call 'P' with the same element as both arguments, and 'P' takes writable views; two writable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <cstdio>
 #include <vector>

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'read' is not allowed in Safe C++; use safe::read from <safe/fd.hpp>
+// expect: raw pointer passed to 'read'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The data(), size() shape of one buffer was once accepted; safe::read takes
 // the buffer itself.
 #include <string>

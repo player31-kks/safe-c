@@ -1,4 +1,4 @@
-// expect: an assignment operator in a view class
+// expect: an assignment operator in view class 'App'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
 #include <algorithm>
 #include <cstddef>
 #include <iterator>

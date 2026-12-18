@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'getsockopt' is not allowed in Safe C++
+// expect: raw pointer passed to 'getsockopt'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The kernel writes up to len bytes into a 4-byte int.
 #include <sys/socket.h>
 int main() {

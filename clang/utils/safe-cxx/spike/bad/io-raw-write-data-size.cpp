@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'write' is not allowed in Safe C++; use safe::write from <safe/fd.hpp>
+// expect: raw pointer passed to 'write'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The data(), size() shape of one buffer was once accepted; safe::write takes
 // the buffer itself.
 #include <sys/socket.h>

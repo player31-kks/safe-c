@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its copy assignment, move constructor, move assignment
+// expect: 'Tag' has a raw pointer field and its own destructor but no copy assignment, move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // A temporary of an __unsafe class is destroyed after the code that frees what it borrows (R4 B).
 #include <array>
 #include <cstddef>

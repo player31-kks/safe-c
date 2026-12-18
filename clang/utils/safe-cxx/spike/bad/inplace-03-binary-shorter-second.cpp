@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'a.begin()' overlaps another argument the call can write through; the write could change or free what 'a.begin()' refers to [SCX0001]
 // A binary transform over its own first input still reads a second range,
 // here shorter than the first.
 #include <algorithm>

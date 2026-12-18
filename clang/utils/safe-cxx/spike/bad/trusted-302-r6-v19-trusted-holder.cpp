@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'h' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // Round 6 follow-up: a by-value parameter of an __unsafe class's member is a copy that dies at return; what it lends to the object or the result ends there.
 #include <string>
 #include <string_view>

@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value optional<PW>; PW has a public raw field set by a free __unsafe
 // function
 #ifndef __SAFE_CXX__

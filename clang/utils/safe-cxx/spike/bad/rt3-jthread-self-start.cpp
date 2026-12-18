@@ -1,4 +1,4 @@
-// expect: a monitor method parameter another thread may still reach
+// expect: monitor method parameter 'me' of type 'std::shared_ptr<Holder>' may still be reached by another thread; the method would share it across threads [SCX0210]
 #include <thread>
 #include <cstdio>
 #include <vector>

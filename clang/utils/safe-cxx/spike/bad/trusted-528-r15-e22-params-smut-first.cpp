@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'a' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value params a (reader) then b (clearer); b gets its borrow first; caller
 // destroys b first
 #ifndef __SAFE_CXX__

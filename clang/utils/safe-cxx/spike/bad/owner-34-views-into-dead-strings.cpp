@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'v' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 // Checked code misusing a trusted [[gsl::Owner]] container (include/ownvec.h): views into dead strings.
 #include <ownvec.h>
 #include <string>

@@ -1,4 +1,4 @@
-// expect: a span or iterator over views as a field of a view class
+// expect: a span or iterator over views as a field in view class 'Toks'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
 #include <algorithm>
 #include <array>
 #include <cstdio>

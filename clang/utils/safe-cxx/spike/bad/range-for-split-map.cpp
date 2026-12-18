@@ -1,4 +1,4 @@
-// expect: a range whose begin() and end() may come from different containers
+// expect: this class's begin() and end() may come from different containers; a loop from one to the other could run off the end [SCX0037]
 // range-for over a class whose begin and end come from two maps
 #include <map>
 struct R {

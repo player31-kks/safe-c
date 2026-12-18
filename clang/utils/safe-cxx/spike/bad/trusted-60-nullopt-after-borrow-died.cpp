@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its copy constructor, copy assignment, move constructor, move assignment
+// expect: 'Tee' has a raw pointer field and its own destructor but no copy constructor, copy assignment, move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // o = std::nullopt runs the destructor, which may read what o borrows: after
 // s is gone it is refused, as o.reset() is.
 #include <optional>

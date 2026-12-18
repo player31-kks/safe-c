@@ -1,4 +1,4 @@
-// expect: a field without a default value ('flag')
+// expect: field 'flag' has no default value; a constructor that forgets it leaves garbage there [SCX0016]
 #include <array>
 #include <cstdio>
 #include <memory>
