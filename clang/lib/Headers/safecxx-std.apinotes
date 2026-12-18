@@ -1279,16 +1279,32 @@ Namespaces:
             SafeCXXOwns: true
           - Name: __pipeable
             SafeCXXOwns: true
-      # std::pmr. A polymorphic_allocator points at its memory resource.
-      # Checked code builds one only from get_default_resource() or
-      # new_delete_resource() (Sema refuses any other resource argument and
-      # every arena type), and those live as long as the program: it owns
-      # nothing that can end, like std::allocator. memory_resource and the
-      # arenas are not on the library list.
+      # std::pmr. A polymorphic_allocator points at its memory resource: a
+      # view of it. A std container whose allocator is a view borrows the
+      # resource it was built with (getSafeCXXContainedView), so it may not
+      # outlive an arena; on the default resource it borrows nothing.
+      # memory_resource has no member notes: allocate, deallocate and the
+      # do_ members are refused.
       - Name: pmr
         Tags:
           - Name: polymorphic_allocator
-            SafeCXXOwns: true
+            SafeCXXKind: view
+          # An arena borrows its upstream resource (Sema allows only the
+          # default one or another local arena). release() frees everything
+          # it handed out: it ends every borrow of the arena, so no container
+          # built on it may be used, or destroyed, after.
+          - Name: monotonic_buffer_resource
+            SafeCXXKind: view
+            Methods:
+              - {Name: 'release', SafeCXXEffect: invalidates}
+          - Name: unsynchronized_pool_resource
+            SafeCXXKind: view
+            Methods:
+              - {Name: 'release', SafeCXXEffect: invalidates}
+          - Name: synchronized_pool_resource
+            SafeCXXKind: view
+            Methods:
+              - {Name: 'release', SafeCXXEffect: invalidates}
       - Name: chrono
         Tags:
           - Name: duration
