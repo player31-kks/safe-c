@@ -1,4 +1,4 @@
-// expect: returning a class that holds a reference, pointer, view or iterator is not allowed
+// expect: stack memory associated with local variable 'cat' is returned
 // A std::error_code points at its category. Its name matches no borrow
 // pattern, so the checker took it as owning plain data and let one outlive the
 // category it points at: make().message() reads the freed string.
