@@ -576,6 +576,12 @@ public:
     case CK_ConstructorConversion:
       return Visit(subExpr, destType);
 
+    // -fbounds-safety: a constant pointer changing bounds kind ('__single' from
+    // an array) has no side effect; the evaluator does not fold it, so emit the
+    // operand at the destination type, as CGExprConstant.cpp does.
+    case CK_BoundsSafetyPointerCast:
+      return emitter.tryEmitPrivate(subExpr, destType);
+
     case CK_IntToOCLSampler:
       llvm_unreachable("global sampler variables are not generated");
 
@@ -597,7 +603,6 @@ public:
     // These don't need to be handled here because Evaluate knows how to
     // evaluate them in the cases where they can be folded.
     case CK_BitCast:
-    case CK_BoundsSafetyPointerCast:
     case CK_ToVoid:
     case CK_Dynamic:
     case CK_LValueBitCast:
@@ -675,11 +680,53 @@ public:
     return cgm.emitNullConstantAttr(t);
   }
 
+  mlir::Attribute emitBoundsSafetyArray(InitListExpr *ile, QualType t) {
+    const ConstantArrayType *cat =
+        cgm.getASTContext().getAsConstantArrayType(t);
+    if (!cat || ile->isStringLiteralInit())
+      return {};
+    QualType eltTy = cat->getElementType();
+    uint64_t numElements = cat->getZExtSize();
+    unsigned numInits = ile->getNumInits();
+    if (numInits > numElements)
+      return {};
+    CIRGenBuilderTy &builder = cgm.getBuilder();
+    llvm::SmallVector<mlir::Attribute> elts;
+    for (unsigned i = 0; i < numInits; ++i) {
+      mlir::Attribute elt =
+          emitter.tryEmitPrivateForMemory(ile->getInit(i), eltTy);
+      if (!elt)
+        return {};
+      elts.push_back(elt);
+    }
+    if (numInits < numElements && ile->hasArrayFiller()) {
+      auto filler = mlir::dyn_cast_if_present<mlir::TypedAttr>(
+          emitter.tryEmitPrivateForMemory(ile->getArrayFiller(), eltTy));
+      if (!filler)
+        return {};
+      if (!builder.isNullValue(filler))
+        elts.append(numElements - numInits, filler);
+    }
+    // Trailing zeroes are implied by the array type.
+    while (!elts.empty() && builder.isNullValue(elts.back()))
+      elts.pop_back();
+    auto arrTy = mlir::cast<cir::ArrayType>(cgm.convertType(t));
+    if (elts.empty())
+      return cir::ZeroAttr::get(arrTy);
+    return cir::ConstArrayAttr::get(
+        arrTy, mlir::ArrayAttr::get(builder.getContext(), elts));
+  }
+
   mlir::Attribute VisitInitListExpr(InitListExpr *ile, QualType t) {
     if (ile->isTransparent())
       return Visit(ile->getInit(0), t);
 
     if (ile->getType()->isArrayType()) {
+      // -fbounds-safety: the evaluator does not fold an element that holds a
+      // bounds cast (a table of '__counted_by' strings), so the array is built
+      // element by element. Elsewhere the evaluator handles arrays.
+      if (cgm.getLangOpts().BoundsSafety)
+        return emitBoundsSafetyArray(ile, t);
       // If we return null here, the non-constant initializer will take care of
       // it, but we would prefer to handle it here.
       assert(!cir::MissingFeatures::constEmitterArrayILE());
