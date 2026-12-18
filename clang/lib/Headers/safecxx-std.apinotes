@@ -654,8 +654,6 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
-          - {Name: 'crbegin', SafeCXXEffect: reads}
-          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
