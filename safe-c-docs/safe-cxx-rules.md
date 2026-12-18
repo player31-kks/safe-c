@@ -259,6 +259,25 @@ The code that uses it is:
 The library answers for its own code: a method with a const twin must not move the elements, and indexing must check
 its bounds.
 
+## Memory resources (std::pmr)
+
+`std::pmr::vector`, `string`, `deque`, `list`, `map`, `set`, `unordered_map` and `unordered_set` are allowed on the
+default memory resource, with the same member rules as their `std::` versions. The default resource lives as long as
+the program, so such a container owns its memory like a `std::vector`: it may be returned, kept in a field, copied,
+moved, swapped and nested (`std::pmr::vector<std::pmr::string>`).
+
+```cpp
+std::pmr::vector<std::pmr::string> names;                       // default resource
+std::pmr::vector<int> ids(std::pmr::get_default_resource());     // the same, spelled out
+```
+
+A resource argument must be a direct call of `std::pmr::get_default_resource()` or `std::pmr::new_delete_resource()`.
+Arenas are refused: `monotonic_buffer_resource`, `unsynchronized_pool_resource` and `synchronized_pool_resource`, and
+any other `memory_resource *`, since a container on an arena borrows it and could outlive it. So are a
+`polymorphic_allocator` on its own, `get_allocator()`, `allocate` and `deallocate`, a class deriving from
+`memory_resource`, and `set_default_resource`. Unchecked code that calls `set_default_resource` is outside the
+guarantee, like any unchecked code: the default resource is trusted to live as long as the program.
+
 ## Threads
 
 To let threads work on the caller's locals, use `safe::join` (`<safe/join.hpp>`): each thread gets a reference to one
