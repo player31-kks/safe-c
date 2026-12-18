@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CheckExprLifetime.h"
+#include "SafeCState.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Type.h"
@@ -1166,6 +1167,14 @@ checkExprLifetimeImpl(Sema &SemaRef, const InitializedEntity *InitEntity,
   // functions to a dedicated class.
   auto TemporaryVisitor = [&](const IndirectLocalPath &Path, Local L,
                               ReferenceKind RK) -> bool {
+    // Through a parameter Safe C++ made lifetimebound from its function's
+    // body, plain C++ would not have looked: give its verdict (issue 351).
+    if (SemaRef.getLangOpts().SafeCXX &&
+        llvm::any_of(Path, [&](const IndirectLocalPathEntry &E) {
+          return E.Kind == IndirectLocalPathEntry::LifetimeBoundCall && E.D &&
+                 SemaRef.safeC().SafeCXXInferredLifetimeBound.contains(E.D);
+        }))
+      return false;
     SourceRange DiagRange = nextPathEntryRange(Path, 0, L);
     SourceLocation DiagLoc = DiagRange.getBegin();
 

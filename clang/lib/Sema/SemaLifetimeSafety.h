@@ -15,6 +15,7 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMALIFETIMESAFETY_H
 #define LLVM_CLANG_LIB_SEMA_SEMALIFETIMESAFETY_H
 
+#include "SafeCState.h"
 #include "SemaSafeCXX.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeSafety.h"
@@ -185,6 +186,10 @@ class LifetimeSafetySemaHelperImpl final : public LifetimeSafetySemaHelper {
 
 public:
   LifetimeSafetySemaHelperImpl(Sema &S) : S(S) {}
+
+  void noteSafeCXXInferredLifetimeBound(const ParmVarDecl *PVD) override {
+    S.safeC().SafeCXXInferredLifetimeBound.insert(PVD);
+  }
 
   void reportSafeCXXCall(const Expr *Arg, unsigned Which) override {
     if (Which == 0)
