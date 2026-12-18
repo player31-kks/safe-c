@@ -30,6 +30,14 @@ Safe C and Safe C++ are a static analyzer you run next to the compiler you use t
 - **Or use it as your compiler.** It then adds run-time bounds checks where indexing can't be proven safe at compile time: 0% to 9% overhead in our ports. In C, hot functions can prove their bounds instead (`__bounds_proven`) or opt out with `__unsafe`.
 - **One file at a time.** Checked and unchecked files link together. Code you can't check yet goes in `__unsafe`.
 
+## Install
+
+```sh
+brew install safe-c-project/tap/safe-c    # macOS arm64, Linux
+```
+
+Or the [installer script](https://safe-c-project.github.io/docs/install/), or a package from [releases](https://github.com/safe-c-project/safe-c/releases) (macOS, Linux, and a check-only Windows package for Safe C++).
+
 **Coding agents** (Claude Code, Codex, Cursor): the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) have the agent ask what you want first (an assessment, a one-file pilot, the whole project, or new code only), then compile and apply the fix each error suggests. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
 
 ## Quotes and testimonials
