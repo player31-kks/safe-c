@@ -218,40 +218,95 @@ static bool elidedFromThisOnly(const FunctionDecl *FD) {
          !MD->getParent()->isLambda() && MD->getOverloadedOperator() != OO_Call;
 }
 // An immutable view (error_code) points at an object of a class one of its
-// constructors takes by reference (error_category). A parameter can hand it
-// one only if it is such an object (or derives from or holds one) or is
-// another immutable view; any other parameter (a socket, a path) gives the
-// result nothing to borrow.
-static bool canSupplyImmutableReferent(QualType View, QualType Source) {
-  QualType S = borrowedType(Source);
-  if (isSafeCXXImmutableView(S))
+// constructors takes by reference (error_category). Under elision its result
+// borrows every parameter except one whose type provably cannot reach such an
+// object at any depth: the walk covers fields, bases, every template argument
+// (a container's element, a map's key and value, a function signature),
+// pointee and element types. Anything it cannot see through (dependent,
+// incomplete, void *, a class others may derive from with virtual
+// functions) may reach one.
+static bool mayReachReferent(QualType T, ArrayRef<const CXXRecordDecl *> Refs,
+                             unsigned Depth,
+                             llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (Depth > 16 || T.isNull())
     return true;
-  const auto *SRD = S->getAsCXXRecordDecl();
-  const auto *VRD = View->getAsCXXRecordDecl();
-  if (!SRD)
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (T->isDependentType() || T->isIncompleteType() || T->isVoidType())
+    return !T->isVoidType() || Depth > 0;
+  if (!Seen.insert(T.getTypePtr()).second)
     return false;
-  if (!VRD || !VRD->hasDefinition() || !SRD->hasDefinition())
+  if (const auto *AT = T->getAs<AtomicType>())
+    return mayReachReferent(AT->getValueType(), Refs, Depth + 1, Seen);
+  if (T->isReferenceType() || T->isPointerType() || T->isMemberPointerType())
+    return mayReachReferent(T->getPointeeType(), Refs, Depth + 1, Seen);
+  if (T->isArrayType())
+    return mayReachReferent(QualType(T->getPointeeOrArrayElementType(), 0),
+                            Refs, Depth + 1, Seen);
+  if (const auto *FT = T->getAs<FunctionProtoType>()) {
+    if (mayReachReferent(FT->getReturnType(), Refs, Depth + 1, Seen))
+      return true;
+    for (QualType P : FT->getParamTypes())
+      if (mayReachReferent(P, Refs, Depth + 1, Seen))
+        return true;
+    return false;
+  }
+  if (T->isBuiltinType() || T->isEnumeralType())
+    return false;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
     return true;
-  SRD = SRD->getDefinition();
-  auto Is = [](const CXXRecordDecl *C, const CXXRecordDecl *Ref) {
-    return C->getCanonicalDecl() == Ref->getCanonicalDecl() ||
-           (C->hasDefinition() && C->isDerivedFrom(Ref));
-  };
+  if (isSafeCXXImmutableView(T))
+    return true;
+  const CXXRecordDecl *Def = RD->getDefinition();
+  if (!Def)
+    return true;
+  for (const CXXRecordDecl *Ref : Refs)
+    if (Def->getCanonicalDecl() == Ref->getCanonicalDecl() ||
+        Def->isDerivedFrom(Ref))
+      return true;
+  // A reference to it may name a derived object holding anything.
+  if (Def->isPolymorphic() && !Def->hasAttr<FinalAttr>())
+    return true;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(Def))
+    for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+      if (A.getKind() == TemplateArgument::Type &&
+          mayReachReferent(A.getAsType(), Refs, Depth + 1, Seen))
+        return true;
+      if (A.getKind() == TemplateArgument::Pack)
+        for (const TemplateArgument &P : A.pack_elements())
+          if (P.getKind() != TemplateArgument::Type ||
+              mayReachReferent(P.getAsType(), Refs, Depth + 1, Seen))
+            return true;
+      if (A.getKind() == TemplateArgument::Template ||
+          A.getKind() == TemplateArgument::TemplateExpansion)
+        return true;
+    }
+  for (const CXXBaseSpecifier &B : Def->bases())
+    if (mayReachReferent(B.getType(), Refs, Depth + 1, Seen))
+      return true;
+  for (const FieldDecl *F : Def->fields())
+    if (mayReachReferent(F->getType(), Refs, Depth + 1, Seen))
+      return true;
+  return false;
+}
+
+static bool canSupplyImmutableReferent(QualType View, QualType Source) {
+  const auto *VRD = View->getAsCXXRecordDecl();
+  if (!VRD || !VRD->hasDefinition())
+    return true;
+  llvm::SmallVector<const CXXRecordDecl *, 2> Refs;
   for (const CXXConstructorDecl *C : VRD->getDefinition()->ctors())
     for (const ParmVarDecl *P : C->parameters()) {
       QualType PT = P->getType();
       if (!PT->isReferenceType() && !PT->isPointerType())
         continue;
       const auto *Ref = PT->getPointeeType()->getAsCXXRecordDecl();
-      if (!Ref || Ref->getCanonicalDecl() == VRD->getCanonicalDecl())
-        continue;
-      if (Is(SRD, Ref))
-        return true;
-      for (const FieldDecl *F : SRD->fields())
-        if (const auto *FR = F->getType()->getAsCXXRecordDecl(); FR && Is(FR, Ref))
-          return true;
+      if (Ref && Ref->getCanonicalDecl() != VRD->getCanonicalDecl())
+        Refs.push_back(Ref);
     }
-  return false;
+  llvm::SmallPtrSet<const Type *, 16> Seen;
+  // The parameter itself is walked through its reference or pointer.
+  return mayReachReferent(Source.getNonReferenceType(), Refs, 0, Seen);
 }
 
 static bool elidedSourceMatches(const FunctionDecl *FD, QualType Source) {
