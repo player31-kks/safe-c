@@ -1,25 +1,23 @@
 # Exclusivity and aliasing
 
-_How Safe C and Safe C++ stop aliasing bugs without a new reference type._
-
-This page shows how Safe C++ and Safe C keep aliasing safe, and compares them with Rust and other languages.
+_How Safe C++ and Safe C prevent aliasing bugs, compared with Rust and other languages._
 
 ### Aliasing
 
 Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` are the same `int`.
-That alone is fine. `v[0] = 7` changes `r`'s value, and `r` still points to a valid `int`.
+Writing through either is safe: after `v[0] = 7`, `r` still points to a valid `int`.
 
-The bug comes when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
+It becomes a bug when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
 and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the heap.
 
 ### Exclusivity
 
-Exclusivity rules this bug out. While a mutable reference to some memory exists, nothing else may read or write that
-memory. So nothing else can free it, and it is safe to use.
+Exclusivity prevents it. While a mutable reference to some memory exists, nothing else may read or write that memory,
+so nothing else can free it.
 
 Rust enforces exclusivity in its type system. `&mut T` is exclusive, and the compiler refuses any use that overlaps it.
-Swift enforces it on `inout`. Safe C++ adds no new reference type. It uses four rules and dataflow analysis, the same
-kind of analysis behind warnings such as uninitialized variables.
+Swift enforces it on `inout` arguments. Safe C++ enforces it on ordinary C++ references, pointers, iterators and
+views, with four rules checked by dataflow analysis (the kind of analysis behind the uninitialized-variable warning).
 
 Ownership is ordinary C++. Every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
 struct holding them) that frees it in its destructor. Raw owning pointers, `delete` and use after `std::move` are
@@ -42,7 +40,7 @@ opens in the [Safe C++ playground](https://safe-c-project.github.io/playground/)
 
 ## 1. All memory access is explicit and analyzable
 
-Rule 2 works only if a function can reach your object through its arguments alone. So the other ways are closed.
+Rule 2 needs a function to reach your object only through its arguments, so the other ways are refused.
 
 <!-- example: 1 -->
 **Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it.
@@ -165,7 +163,7 @@ copy_into(&mut s, &s);
 </details>
 
 Each function is checked on its own. Inside `copy_into`, `out` and `in` are taken to be separate, so it may grow `out`
-while it reads `in`. Every caller is checked to keep that promise. At a call, Safe C++ gives the same answers as Rust:
+while it reads `in`. Every call is checked for that. At a call, Safe C++ gives the same answers as Rust:
 
 | Code | Safe C++ | Rust |
 |---|---|---|
@@ -435,8 +433,8 @@ example.cpp:8:29: error: temporary object does not live long enough [-Werror,-Wl
 
 ### Writing lifetimes yourself
 
-When a body is in another file, or a class holds borrows that die at different times, these annotations say what
-Rust's lifetime parameters say:
+When a body is in another file, or a class holds borrows that die at different times, use these annotations. They
+match Rust's lifetime parameters:
 
 | Annotation | Says | Rust | Needed when |
 |---|---|---|---|
@@ -481,7 +479,7 @@ example.cpp:23:18: error: stack memory associated with local variable 'key' is r
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.xZFBasMwFET3OsXQQLGoafZyk11PEUxQ5O_ESJaKJNuE4LsXOSF1a--7HT3mz4w2jVWmqwgfKsSqcXu2eSoh-sael8qxb2jYMxai71TE4aCMtGchTFNTbFo6fkkv25BpuubopeFliU8b_RU3hiWeuISEWAkxuwBdrOIPxwXeJ3y6k3HsUFEtOxN_xKV_vmLCIaAzzXP0Wc9xG9lYMLZIMbXDDnJqiB1OvCzZvWUrNWXK2RDn_niVOVbUEy_SlH9zSNPR0dVrPla2xKct5_I9z0zJXrR44XhD4p8zgLC7J5y-xyav9Ogpdt6C3vsCwHYLpwV6nJz3bgiovWsnOMdwadQF8UJQ0hjycIMNbFwpoen6LxX0owJ577yA_t0iJTdOSZPusZF9Aw)
 
 <!-- cpp-example: 4d -->
-**A parameter stored in another.** The annotation says `s` is stored in `out`, so every call is checked to store only what outlives the vector.
+**A parameter stored in another.** The annotation marks `s` as stored in `out`, so every call is checked to store only what outlives the vector.
 
 ```cpp
 void keep(std::vector<std::string_view> &out,
@@ -524,8 +522,8 @@ std::printf("%zu\n", w.size());      // s still alive
 
 ## Compared with Rust
 
-When the checker can't prove a program safe, it refuses it. Rust asks for lifetimes up front; Safe C++ infers them and
-refuses when inference isn't enough.
+When the checker can't prove a program safe, it refuses it. Rust requires lifetimes in signatures. Safe C++ infers
+them and refuses when inference isn't enough.
 
 | Rule | Same in both | Safe C++ accepts more | Rust accepts more | The fix when refused |
 |---|---|---|---|---|
@@ -564,7 +562,7 @@ library's headers, written once per library.
 ## What this relies on
 
 These rules hold because Safe C++ is a subset of C++. Each construct below is refused because it would let a borrow
-hide from the analysis, or break a promise the rules depend on:
+hide from the analysis, or break an assumption the rules rely on:
 
 - **`const_cast` and `mutable`.** Rule 2 lets two `const` arguments overlap, and a `const` method call never ends a
   borrow. Both need `const` to mean nothing is written.
@@ -573,7 +571,7 @@ hide from the analysis, or break a promise the rules depend on:
 - **Hand-written copy and move assignment.** The standard library may assign an object to itself, and an operator
   that frees before it copies then reads freed memory. `= default` is always correct.
 
-A Rust reference writes only if it says `&mut`. A C++ reference writes unless it says `const`. A missing `const`
+A Rust reference can write only if it is `&mut`. A C++ reference can write unless it is `const`. A missing `const`
 makes Safe C++ treat an argument as writing, so it causes a refusal, never a hole. `const` is shallow on views: a
 `const std::span<Node>` still gives a writable `Node &`. What counts is the element type: `std::span<const Node>` is
 like Rust's `&[Node]`.
@@ -581,13 +579,13 @@ like Rust's `&[Node]`.
 Bounds checks come from hardened libc++, and the [thread rules](safe-cxx-rules.md#threads) rule out data
 races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
 
-## Why the rules add up
+## Proof
 
 The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem `program_sound` proves them
 sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The proof is
-by induction on call depth. Each function is proved sound assuming its caller kept its promises: an argument that can
-write overlaps no other argument, and borrows stay alive for the call. Every call the checker accepts is proved to
-keep those promises for the callee.
+by induction on call depth. Each function is proved sound assuming two things of its caller: an argument that can write
+overlaps no other argument, and borrows stay alive for the call. Every call the checker accepts is proved to meet
+both for the callee.
 
 The proof covers rules 2 and 3, values holding several views, range-for loops, and a lambda passed straight to an
 algorithm. The rest is checked by tests, thousands of generated programs with ASan deciding which are real bugs:
@@ -599,8 +597,8 @@ implements them exactly. It assumes the standard library does what its specifica
 
 ## Other languages that work this way
 
-Safe C++ doesn't make exclusivity part of a reference type, as Rust's `&mut` does. It ends borrows at operations that
-may free memory and checks exclusivity at calls. So do these:
+Rust ties exclusivity to the type `&mut`. Safe C++ ends borrows at operations that may free memory and checks
+exclusivity at calls. So do these:
 
 - **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
   mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
@@ -632,7 +630,7 @@ grow(b, b->data);
 
 [Open in the Safe C playground](https://safe-c-project.github.io/playground/#lang=c&code=d.ZZDNSsQwFIX3eYoDgnZK7QwurZ2FD6Ag7kRK0tw4wUwy5McpDvPuktZqxWXIuff7zr3QtjdJEu5ClEaLerdlLESf-oj7pHCCthFl93i0JNE9JGO4MATJI29wbhhbr_FEB8N7ChBXASIpRb5C3JGFJy4DhltohQEHp20MeaPL33BGLuI8jnHoAI4UCFxF8lCeqGYfTku8eXcsFnKlqCa9YYUTwxgtumf-ToW43mbF1aphwPcDLfbcGNcXNygR9Cc5VWgbp5BW-JmaJ142r2hRDg07M5ZJe65tkV0m4MJFJIUWp5mw3J7P9CdbCrS4FEn9444NRTXzR7Flq6Tq31qeYvIWm2z3BQ)
 
-Safe C also refuses `restrict`, which declares that nothing else reaches the memory, and nothing checks it.
+Safe C also refuses `restrict`, because nothing checks its claim that no other pointer reaches the memory.
 
 Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written
 from the rules, not from the compiler source.
