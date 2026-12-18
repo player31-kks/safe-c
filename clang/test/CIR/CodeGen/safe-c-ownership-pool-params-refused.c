@@ -131,7 +131,7 @@ void trim_call(struct pool *p, struct node *_In_pool_of(p) n) {
 void two_handles(struct pool *p, struct pool *q, struct node *_In_pool_of(p) a) {
   struct node *_Nullable b = pool_alloc(q, sizeof *b);
   if (b)
-    b->parent = a; // expected-error {{'a' is in the pool of parameter 'p', but the struct holding 'parent' is in the pool of parameter 'q'; allocate it from the struct's pool}}
+    b->parent = a; // expected-error {{'a' is in the pool of parameter 'p', but the struct holding 'parent' is in the pool of parameter 'q'; the pool of parameter 'p' may be freed first and leave 'parent' pointing at freed memory; allocate it from the struct's pool}}
 }
 
 // A call through a pointer has no parameter names.
@@ -171,7 +171,7 @@ void local_handle(struct pool *a, struct pool *b) {
   h = b;
   struct node *_Nullable m = pool_alloc(h, sizeof *m);
   if (n && m)
-    m->parent = n; // expected-error {{'n' is in the pool of parameter 'a', but the struct holding 'parent' is in the pool of parameter 'b'; allocate it from the struct's pool}}
+    m->parent = n; // expected-error {{'n' is in the pool of parameter 'a', but the struct holding 'parent' is in the pool of parameter 'b'; the pool of parameter 'a' may be freed first and leave 'parent' pointing at freed memory; allocate it from the struct's pool}}
 }
 
 // At a merge, a block of a pool ended on one path is ended.

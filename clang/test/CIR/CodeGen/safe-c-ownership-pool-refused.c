@@ -43,7 +43,7 @@ void escapes(struct keep *k) {
   u_char *p = ngx_palloc(pool, 8);
   if (p) {
     free(_Take(k->kept));
-    k->kept = p; // expected-error {{stored: this is a borrow, not an owner}}
+    k->kept = p; // expected-error {{stored: this is a block of a pool, and other blocks may still point at it; a pool's blocks are freed together, by destroying the pool}}
   }
   ngx_destroy_pool(pool);
 }
@@ -65,7 +65,7 @@ void freed(void) {
   if (!pool)
     return;
   u_char *p = ngx_palloc(pool, 8);
-  free(p); // expected-error {{freed: this is a borrow, not an owner}}
+  free(p); // expected-error {{freed: this is a block of a pool, and other blocks may still point at it; a pool's blocks are freed together, by destroying the pool}}
   ngx_destroy_pool(pool);
 }
 
