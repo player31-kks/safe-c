@@ -1,4 +1,4 @@
-// expect: a by-value parameter holding an __unsafe object whose destructor runs code
+// expect: parameter 'w' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 // by-value DW parameter (no optional) reassigned through a base member to a
 // later temporary
 #ifndef __SAFE_CXX__

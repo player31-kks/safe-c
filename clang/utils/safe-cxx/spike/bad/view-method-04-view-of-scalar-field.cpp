@@ -1,4 +1,4 @@
-// expect: a view class method returning by value a view of the object itself
+// expect: this view class method returns a view of the object itself by value; the object can die before the view does [SCX0005]
 #include <cstddef>
 #include <string>
 #include <string_view>

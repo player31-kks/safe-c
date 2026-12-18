@@ -69,11 +69,27 @@ struct Holder {
   int get_star() const { return (*impl).inner.get(); }
   int scalar() const { return impl->count; }
 
-  void bad_call_arrow() const { impl->inner.bump(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_call_star() const { (*impl).inner.bump(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_arg_arrow() const { take_mut(impl->inner); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_arg_star() const { take_mut((*impl).inner); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_method() const { impl->mutate(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_assign_star() const { (*impl).inner = Inner(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
-  void bad_assign_arrow() const { impl->inner = Inner(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed in Safe C++}}
+  void bad_call_arrow() const { impl->inner.bump(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_call_star() const { (*impl).inner.bump(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_arg_arrow() const { take_mut(impl->inner); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_arg_star() const { take_mut((*impl).inner); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_method() const { impl->mutate(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_assign_star() const { (*impl).inner = Inner(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
+  void bad_assign_arrow() const { impl->inner = Inner(); } // expected-error {{reaching a non-const object through a const std::unique_ptr is not allowed; const on the}}
 };
+
+// Safe C++ fix notes.
+// expected-note@47 {{use std::unique_ptr<const T>}}
+// expected-note@47 {{or a non-const unique_ptr}}
+// expected-note@48 {{use std::unique_ptr<const T>}}
+// expected-note@48 {{or a non-const unique_ptr}}
+// expected-note@49 {{use std::unique_ptr<const T>}}
+// expected-note@49 {{or a non-const unique_ptr}}
+// expected-note@50 {{use std::unique_ptr<const T>}}
+// expected-note@50 {{or a non-const unique_ptr}}
+// expected-note@51 {{use std::unique_ptr<const T>}}
+// expected-note@51 {{or a non-const unique_ptr}}
+// expected-note@52 {{use std::unique_ptr<const T>}}
+// expected-note@52 {{or a non-const unique_ptr}}
+// expected-note@53 {{use std::unique_ptr<const T>}}
+// expected-note@53 {{or a non-const unique_ptr}}

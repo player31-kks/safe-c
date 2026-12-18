@@ -183,7 +183,7 @@ int use(lib::mutex &m) {
   lib::task t = work();
   t.resume(); // expected-error {{'resume', marked [[clang::unsafe_buffer_usage]], is not allowed in Safe C++}}
   (void)t.done();
-  (void)lib::other(lib::status::ok); // expected-error {{'other' is not allowed in Safe C++; it is not on the Safe C++ library list}}
+  (void)lib::other(lib::status::ok); // expected-error {{'other' is not on the Safe C++ library list; the checker does not know what it keeps,}}
   return lib::code(lib::status::ok);
 }
 // lock() returns a library class: it borrows the mutex.
@@ -192,12 +192,18 @@ lib::lock_op escape() {
   return m.lock(); // expected-error {{stack memory associated with local variable 'm' is returned}} expected-note {{returned here}} expected-warning {{address of stack memory associated with local variable 'm' returned}}
 }
 
+// Safe C++ fix notes.
+// expected-note@13 {{use a standard container, algorithm or other listed alternative}}
+
 //--- plain.cpp
 // Without the notes the mutex is an unknown class whose raw pointer fields
 // may borrow, and nothing of the library is callable.
 #include <lib.h>
-void use(lib::mutex &m) { // nonotes-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator}} nonotes-error {{a parameter whose type holds a borrow inside a class}}
-  m.unlock(); // nonotes-error {{'unlock' is not allowed in Safe C++; it is not on the Safe C++ library list}}
-  (void)lib::code(lib::status::ok); // nonotes-error {{'code' is not allowed in Safe C++}}
+void use(lib::mutex &m) { // nonotes-error {{parameter 'm' lets the function re-point the caller's reference}} nonotes-note {{return the new view}} nonotes-note {{or mark the parameters it stores [[clang::lifetime_capture_by(m)]]}} nonotes-error {{a parameter whose type holds a borrow inside a class}}
+  m.unlock(); // nonotes-error {{'unlock' is not on the Safe C++ library list}} nonotes-note {{use a standard container}}
+  (void)lib::code(lib::status::ok); // nonotes-error {{'code' is not on the Safe C++ library list}} nonotes-note {{use a standard container}}
 }
+
+// Safe C++ fix notes.
+// nonotes-note@4 {{take the reference, view or iterator as a parameter of its own}}
 

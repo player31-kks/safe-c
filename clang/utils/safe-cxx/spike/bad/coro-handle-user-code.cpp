@@ -1,4 +1,4 @@
-// expect: std::coroutine_handle is not allowed in Safe C++
+// expect: 'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 // A handle in checked code can destroy a frame twice; only the trusted
 // safe/generator.hpp names it.
 #include <coroutine>

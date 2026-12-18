@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'basic_string'; pass the literal as std::string_view
+// expect: raw pointer passed to unchecked library function 'basic_string'; it may read or write past the end of the buffer [SCX0030]
 #include <algorithm>
 #include <array>
 #include <bitset>

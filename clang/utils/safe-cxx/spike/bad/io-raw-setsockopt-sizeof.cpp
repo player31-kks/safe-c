@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'setsockopt' is not allowed in Safe C++; use safe::set_reuse_address or safe::set_timeout from <safe/fd.hpp>
+// expect: raw pointer passed to 'setsockopt'; it reads or writes through the pointer with no bounds check [SCX0029]
 // setsockopt(&one, sizeof one) was once accepted.
 #include <sys/socket.h>
 int main() {

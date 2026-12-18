@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument is not allowed in Safe C++
+// expect: 'p.v' overlaps another argument the call can write through; the write could change or free what 'p.v' refers to [SCX0001]
 // One thread gets the struct, the other a field of it.
 #include <safe/join.hpp>
 #include <vector>

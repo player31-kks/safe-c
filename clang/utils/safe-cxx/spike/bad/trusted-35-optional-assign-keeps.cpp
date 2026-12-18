@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its move constructor, move assignment
+// expect: 'Tee' has a raw pointer field and its own destructor but no move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // An optional's assignment calls the element's own assignment, which may
 // keep the old borrows: the optional keeps them too.
 #include <string>

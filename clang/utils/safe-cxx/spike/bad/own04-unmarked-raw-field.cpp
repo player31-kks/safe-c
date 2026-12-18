@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: field 'p' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
 // A raw pointer field in a class not marked [[gsl::Owner]] is still a stored borrow.
 #include <cstddef>
 #include <cstdlib>

@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'b' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 // Red team a02: A non-template owner whose Owner(T) names a view holds that borrow.
 #include <cstdlib>
 #include <new>

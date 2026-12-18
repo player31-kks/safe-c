@@ -1,4 +1,4 @@
-// expect: a field without a default value ('p')
+// expect: field 'p' has no default value; a constructor that forgets it leaves garbage there [SCX0016]
 // Ask 08 hostile: a raw pointer field reached through nine owners.
 #include <memory>
 #include <set>

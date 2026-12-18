@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: field 'views' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
 // A view four containers down is still found (#174).
 #include <map>
 #include <string>

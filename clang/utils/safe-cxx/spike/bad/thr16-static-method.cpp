@@ -1,4 +1,4 @@
-// expect: a monitor field of another instance
+// expect: 'v_' is a monitor field of another object; that object's lock is not held here [SCX0038]
 #include <atomic>
 #include <condition_variable>
 #include <memory>

@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: field 'vs' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
 #include <string>
 #include <string_view>
 #include <vector>

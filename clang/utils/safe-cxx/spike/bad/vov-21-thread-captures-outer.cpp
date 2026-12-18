@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: '[b] { (void)b.first(); }' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 #include <optional>
 #include <string>
 #include <string_view>

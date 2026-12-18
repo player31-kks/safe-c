@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'getpeername' is not allowed in Safe C++; use safe::peer_address from <safe/fd.hpp>
+// expect: raw pointer passed to 'getpeername'; it reads or writes through the pointer with no bounds check [SCX0029]
 // getpeername with a fresh socklen_t len = sizeof peer was once accepted.
 #include <netinet/in.h>
 #include <sys/socket.h>

@@ -89,7 +89,7 @@ inline constexpr __contains contains{};
 #include <algorithm>
 
 int find_in_list(std::initializer_list<int> il) {
-  return *std::ranges::find(il, 99); // expected-error {{an iterator result of a library algorithm over a range whose iterator is a raw pointer is not allowed in Safe C++; nothing checks it against the end; convert the range to std::span or std::vector, or use std::ranges::contains or an index loop}}
+  return *std::ranges::find(il, 99); // expected-error {{an iterator result of a library algorithm over a range whose iterator is a raw pointer is}}
 }
 
 int lower_in_list(std::initializer_list<int> il, const int &k) {
@@ -112,3 +112,9 @@ bool contains_in_list(std::initializer_list<int> il) {
 void visit_list(std::initializer_list<int> il) {
   std::ranges::for_each(il, [](int) {});
 }
+
+// Safe C++ fix notes.
+// expected-note@4 {{convert the range to std::span or std::vector}}
+// expected-note@4 {{or use std::ranges::contains or an index loop}}
+// expected-note@8 {{convert the range to std::span or std::vector}}
+// expected-note@8 {{or use std::ranges::contains or an index loop}}

@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: 'std::ref(x)' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // A reference to the main thread's thread_local handed to another thread races.
 #include <functional>
 #include <thread>

@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'v' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 // A shared_ptr to a const view of the main thread's thread_local, read by another thread while main writes.
 #include <memory>
 #include <thread>

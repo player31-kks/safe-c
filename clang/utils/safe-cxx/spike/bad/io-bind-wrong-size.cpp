@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'bind' is not allowed in Safe C++
+// expect: raw pointer passed to 'bind'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The length is of a larger type than the address object.
 #include <netinet/in.h>
 #include <sys/socket.h>

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'recv' is not allowed in Safe C++; use safe::recv from <safe/fd.hpp>
+// expect: raw pointer passed to 'recv'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The data(), size() shape of one buffer was once accepted; safe::recv takes
 // the buffer itself.
 #include <sys/socket.h>

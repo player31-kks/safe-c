@@ -83,6 +83,9 @@ out: // expected-error {{this kind of statement is not checked by Safe C++ ('Lab
   return 0;
 }
 
+// Safe C++ fix notes.
+// expected-note@14 {{give the class a constructor taking what it borrows}}
+
 //--- omp.cpp
 // OpenMP is another language's kind: refused if -fsafe-cxx ever reaches one.
 int sum(int n) {

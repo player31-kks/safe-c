@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'recv' is not allowed in Safe C++
+// expect: raw pointer passed to 'recv'; it reads or writes through the pointer with no bounds check [SCX0029]
 // recv's length is larger than the buffer it writes: only v.size() is trusted.
 #include <sys/socket.h>
 #include <vector>

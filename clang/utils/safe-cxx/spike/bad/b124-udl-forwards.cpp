@@ -1,4 +1,4 @@
-// expect: 'operator""s' is not allowed in Safe C++; it is not on the Safe C++ library list
+// expect: 'operator""s' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 #include <cstddef>
 #include <string>
 std::string operator""_big(const char *p, std::size_t n) {

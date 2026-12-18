@@ -1,4 +1,4 @@
-// expect: a mutable global or static variable
+// expect: 'flag' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
 // A plain static int read and written by two threads (volatile does not make it atomic).
 #include <thread>
 volatile int flag = 0;

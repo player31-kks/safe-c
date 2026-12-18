@@ -1,4 +1,4 @@
-// expect: a call that may change memory a borrow still in use points into
+// expect: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 // A reference into a std::vector field of trusted objects ends when a checked
 // member grows the vector: the push_back may move every element.
 #include <vector>

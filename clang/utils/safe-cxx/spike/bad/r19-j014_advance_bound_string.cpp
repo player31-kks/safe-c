@@ -1,4 +1,4 @@
-// expect: passing a reference, view or iterator variable to be changed
+// expect: 'it' is passed to be changed, and it holds a reference, view or iterator; the callee could re-point it at something that dies first [SCX0034]
 #include <cstdio>
 #include <iterator>
 #include <ranges>

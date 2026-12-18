@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'd' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // deque<Dual> with clearer first, reader added through emplace_front of the
 // clearer afterwards
 #ifndef __SAFE_CXX__

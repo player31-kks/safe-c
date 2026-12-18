@@ -1,4 +1,4 @@
-// expect: a variable whose destructor may read what it borrows, holding a borrow of a variable declared after it
+// expect: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 // Built by the library from a named object of its own class, the element may still borrow it: the constructor chosen is a template, not a copy (R4 A).
 #include <vector>
 #include <deque>

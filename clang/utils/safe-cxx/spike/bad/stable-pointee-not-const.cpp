@@ -1,4 +1,4 @@
-// expect: a mutable global or static variable
+// expect: 'mr' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
 // A const table pointing at a mutable static: the data can change under a reader.
 #include <cstdio>
 struct R { unsigned short lo = 0, hi = 0; };

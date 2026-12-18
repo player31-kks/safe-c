@@ -1,4 +1,4 @@
-// expect: storing in a [[clang::lifetime_capture_by]] target a borrow of something other than a parameter that names it
+// expect: this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter names; callers would not keep it alive [SCX0013]
 #include <string>
 #include <string_view>
 #include <vector>

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'accept' is not allowed in Safe C++
+// expect: raw pointer passed to 'accept'; it reads or writes through the pointer with no bounds check [SCX0029]
 // The second accept gets the length the first one stored, which may be more
 // than sizeof peer.
 #include <netinet/in.h>

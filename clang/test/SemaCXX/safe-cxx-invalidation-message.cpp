@@ -31,7 +31,11 @@ int f() {
 struct [[gsl::Pointer]] Ref {
   Ref(const int &x [[clang::lifetimebound]]);
 };
-void put(std::vector<Ref> &v, // expected-error {{a parameter that is a non-const reference to a reference, pointer, view or iterator is not allowed in Safe C++}}
+void put(std::vector<Ref> &v, // expected-error {{parameter 'v' lets the function re-point the caller's reference, pointer, view or}}
          const int &x) {
   v.push_back(x);
 }
+
+// Safe C++ fix notes.
+// expected-note@18 {{return the new view or iterator instead}}
+// expected-note@18 {{or mark the parameters it stores [[clang::lifetime_capture_by(v)]]}}

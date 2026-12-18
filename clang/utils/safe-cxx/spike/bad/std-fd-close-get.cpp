@@ -1,4 +1,4 @@
-// expect: close() on a raw descriptor is not allowed in Safe C++
+// expect: close() on a raw descriptor is not allowed; a raw descriptor could be closed twice, or used after its number goes to another file [SCX0063]
 // Closing a unique_fd's descriptor behind its back: its destructor would
 // close the number again.
 #include <sys/socket.h>

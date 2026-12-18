@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument is not allowed in Safe C++
+// expect: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
 // Rust parity: both Safe C++ and Rust refuse this program.
 #include <algorithm>
 #include <map>

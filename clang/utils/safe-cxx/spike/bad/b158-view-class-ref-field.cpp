@@ -1,4 +1,4 @@
-// expect: a view that overlaps one already in the container
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // A container of a checked view class whose field is a Node reference: a child view made by the view's own method overlaps it.
 #include <vector>
 #include <span>

@@ -40,9 +40,17 @@ bool cmpR(Node &a, const Node &b);
 void one(View a);
 
 void f(const std::vector<View> &v, const std::vector<CView> &c) {
-  (void)std::equal(v, v, cmpW); // expected-error {{an argument that overlaps a mutable reference argument}} expected-error {{a function taking writable references handed to a library function is not allowed in Safe C++}}
-  (void)std::equal(v, v, [](View a, View b) { return a.size() == b.size(); }); // expected-error {{an argument that overlaps a mutable reference argument}} expected-error {{a callable of two or more writable reference parameters handed to a library function is not allowed in Safe C++}}
+  (void)std::equal(v, v, cmpW); // expected-error {{'v' overlaps another argument the call can write through; the write could change or free}} expected-error {{std::equal may call 'cmpW' with the same element as both arguments, and 'cmpW' takes}}
+  (void)std::equal(v, v, [](View a, View b) { return a.size() == b.size(); }); // expected-error {{'v' overlaps another argument the call can write through; the write could change or free}} expected-error {{std::equal may call the callable with the same element as both arguments, and the}}
   (void)std::equal(c, c, cmpC);
   (void)std::equal(c, c, [](CView a, CView b) { return a.size() == b.size(); });
   (void)std::for_each(v, one);
 }
+
+// Safe C++ fix notes.
+// expected-note@15 {{pass the object once}}
+// expected-note@15 {{or copy what the call needs into a local first}}
+// expected-note@16 {{pass the object once}}
+// expected-note@16 {{or copy what the call needs into a local first}}
+// expected-note@9 {{make cmpW's parameters read-only: bool cmpW(std::span<const Node> a, std::span<const}}
+// expected-note@16 {{make the lambda's parameters read-only: std::span<const T> for views, const references or}}

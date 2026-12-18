@@ -1,4 +1,4 @@
-// expect: a view class field that points into the object itself is not allowed in Safe C++; a view class is copied and returned freely, so its fields may only borrow what the constructor is given; store an index instead
+// expect: this view class field points into the object itself; a view class is copied freely, and a copy would point into the old object [SCX0007]
 // Blind round 20: a scalar argument converted to a view-class constructor parameter (W(IntRef) from an int) lends its address.
 #ifndef __SAFE_CXX__
 #define __unsafe

@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own is not allowed in Safe C++
+// expect: '[&](std::vector<int> &) { n++; }' is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 // The lambda captures n by reference and both threads write it.
 #include <safe/join.hpp>
 #include <vector>

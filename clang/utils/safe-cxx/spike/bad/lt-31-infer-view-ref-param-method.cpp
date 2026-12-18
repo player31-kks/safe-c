@@ -1,4 +1,4 @@
-// expect: handing out the view object a reference parameter refers to, rather than what that view borrows
+// expect: this returns the view object a reference parameter refers to, not what the view borrows; callers keep only the borrowed data alive [SCX0006]
 // Narrowing: the body returns either a or what view-class parameter b borrows (b taken by reference).
 #include <string>
 #include <string_view>

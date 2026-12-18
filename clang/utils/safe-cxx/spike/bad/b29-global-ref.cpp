@@ -1,4 +1,4 @@
-// expect: a mutable global or static variable
+// expect: 'g' is a mutable global or static; any function could change it while a caller holds a borrow into it [SCX0024]
 #include <functional>
 #include <map>
 #include <memory>

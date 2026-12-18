@@ -1,4 +1,4 @@
-// expect: a thread given something it does not own
+// expect: this argument is handed to a thread that does not own it; the thread may outlive what it points to [SCX0033]
 #include <thread>
 #include <memory>
 #include <stop_token>

@@ -1,4 +1,4 @@
-// expect: a call that may change memory a borrow still in use points into
+// expect: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 // A reference to the object a std::unique_ptr field owns ends when a checked
 // member resets the field.
 #include <memory>

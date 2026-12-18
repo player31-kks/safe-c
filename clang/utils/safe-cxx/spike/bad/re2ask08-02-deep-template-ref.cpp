@@ -1,4 +1,4 @@
-// expect: a field holding a raw pointer, reference or view
+// expect: field 'v' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives [SCX0014]
 // Ask 08 hostile: a reference deep inside template instances.
 #include <memory>
 #include <set>

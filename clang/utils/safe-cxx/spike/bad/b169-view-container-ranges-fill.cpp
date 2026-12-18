@@ -1,4 +1,4 @@
-// expect: filling a container of views that can write elements owning memory other than one view at a time
+// expect: this fills a container of writable views other than one view at a time; one view could land in several elements [SCX0012]
 // std::ranges::fill puts one writable span into every element.
 #include <algorithm>
 #include <cstdio>

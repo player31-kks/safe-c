@@ -1,4 +1,4 @@
-// expect: an iterator range whose ends may come from different containers
+// expect: this range's two iterators may come from different containers; a loop from one to the other could run off the end [SCX0003]
 // Second end taken by const reference: the two parameter types differ, so no range is seen.
 #include <vector>
 #include <iterator>

@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'basic_string_view'; only a str
+// expect: raw pointer passed to unchecked library function 'basic_string_view'; it may read or write past the end of the buffer [SCX0030]
 // Default argument: a string constant viewed with a length past its end.
 #include <string_view>
 const char* const k = "ab";

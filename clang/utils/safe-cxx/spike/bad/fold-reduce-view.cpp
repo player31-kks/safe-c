@@ -1,4 +1,4 @@
-// expect: a result of reduce that holds a reference, view or iterator
+// expect: the result of std::reduce holds a reference, view or iterator; the library assigns over the running value, which may point into a gone element [SCX0035]
 // reduce, same as accumulate: the result views an element of the range.
 #include <numeric>
 #include <string>

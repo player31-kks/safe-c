@@ -1,4 +1,4 @@
-// expect: 'memcpy' is not allowed in Safe C++; it is not on the Safe C++ library list
+// expect: 'memcpy' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 #include <algorithm>
 #include <cstring>
 #include <string>

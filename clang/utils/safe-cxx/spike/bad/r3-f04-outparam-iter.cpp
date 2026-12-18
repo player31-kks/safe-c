@@ -1,4 +1,4 @@
-// expect: a parameter that is a non-const reference to a reference, pointer, view or iterator
+// expect: parameter 'it' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
 #include <vector>
 void f(std::vector<int> &v, std::vector<int>::iterator &it) { it = v.begin(); }
 int main() {

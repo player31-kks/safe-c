@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'v' overlaps another argument the call can write through; the write could change or free what 'v' refers to [SCX0001]
 // T13: as k04 with a defaulted move only.
 #ifndef __SAFE_CXX__
 #define __unsafe

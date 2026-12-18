@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'd' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // deque<DualF>: forwarding-reference template constructor; the int is a
 // variable declared first
 #ifndef __SAFE_CXX__

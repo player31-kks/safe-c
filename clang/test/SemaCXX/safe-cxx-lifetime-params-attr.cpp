@@ -8,7 +8,7 @@ struct [[clang::lifetime_params(a, b)]] Two {
   [[clang::lifetime(a)]] const int &x;
   [[clang::lifetime(b)]] const int *y = nullptr;
   [[clang::lifetime(c)]] const int *z = nullptr; // both-error {{'c' is not a lifetime parameter of 'Two'}} safe-error {{without [[clang::lifetime(p)]]}}
-  const int *w = nullptr; // safe-error {{a field holding a reference, pointer, view or iterator without [[clang::lifetime(p)]] in a class with lifetime parameters is not allowed in Safe C++}}
+  const int *w = nullptr; // safe-error {{a field holding a reference, pointer, view or iterator without [[clang::lifetime(p)]] in}}
   int n = 0;
   [[clang::lifetimes(a = p, b = q)]] Two(const int &p, const int *q) : x(p), y(q) {}
   [[clang::lifetimes(return = a)]] const int &first() const { return x; }
@@ -20,7 +20,7 @@ struct [[clang::lifetime_params(a, a)]] Dup { // both-error {{duplicate lifetime
 };
 
 struct Plain {
-  [[clang::lifetime(a)]] int *p = nullptr; // both-error {{'lifetime' on a field of 'Plain', which has no 'lifetime_params'}} safe-error {{a field holding a raw pointer, reference or view is not allowed in Safe C++}}
+  [[clang::lifetime(a)]] int *p = nullptr; // both-error {{'lifetime' on a field of 'Plain', which has no 'lifetime_params'}} safe-error {{field 'p' borrows memory the struct doesn't own; Safe C++ needs to know how long it lives}}
 };
 
 [[clang::lifetimes(a = x, b = y)]] Two make(const int &x, const int *y);
@@ -43,3 +43,12 @@ struct [[clang::lifetime_params(a)]] Ctor {
   [[clang::lifetime(a)]] const int &r;
   [[clang::lifetimes(return = v)]] explicit Ctor(const int &v) : r(v) {} // both-error {{'return' cannot be bound in a constructor's 'lifetimes'; bind the class's lifetime parameters}}
 };
+
+// Safe C++ fix notes.
+// safe-note@23 {{keep the borrow as a reference: declare 'p' as [[clang::lifetime(src)]] int &, mark}}
+// safe-note@23 {{or store an owning type: std::string, std::vector, std::unique_ptr}}
+// safe-note@23 {{or store an index into the container it points into}}
+
+// Safe C++ fix notes.
+// safe-note@10 {{name its lifetime parameter, as in [[clang::lifetime(a)]]}}
+// safe-note@11 {{name its lifetime parameter, as in [[clang::lifetime(a)]]}}

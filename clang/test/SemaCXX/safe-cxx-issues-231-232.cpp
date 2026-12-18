@@ -6,7 +6,7 @@
 #include <algorithm>
 
 void hole(std::vector<int> &v) {
-  std::ranges::destroy(v); // expected-error {{'destroy' is not allowed in Safe C++; it is not on the Safe C++ library list}}
+  std::ranges::destroy(v); // expected-error {{'destroy' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 void listed(std::vector<int> &v) { std::ranges::sort(v); }
 
@@ -17,3 +17,6 @@ bool listed_algorithms(int a, int b) {
   return std::find_end(a, b, a, b) == std::find_first_of(a, b, a, b) &&
          std::is_heap(a, b) && std::is_permutation(a, b, a, b);
 }
+
+// Safe C++ fix notes.
+// expected-note@9 {{use a standard container, algorithm or other listed alternative}}

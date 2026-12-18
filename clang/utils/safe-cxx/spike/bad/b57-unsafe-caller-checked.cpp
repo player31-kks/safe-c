@@ -1,4 +1,4 @@
-// expect: an __unsafe function that returns a reference, pointer or view without saying what it borrows from
+// expect: 'first' is __unsafe and returns a borrow without saying from what; its body is not checked, so callers go by its declaration [SCX0023]
 #include <string>
 #include <string_view>
 #include <vector>

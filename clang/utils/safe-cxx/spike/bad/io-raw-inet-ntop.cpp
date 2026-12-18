@@ -1,4 +1,4 @@
-// expect: raw pointer passed to 'inet_ntop' is not allowed in Safe C++; use safe::address::to_string from <safe/address.hpp>
+// expect: raw pointer passed to 'inet_ntop'; it reads or writes through the pointer with no bounds check [SCX0029]
 // inet_ntop from &peer.sin_addr into ip.data(), ip.size() was once accepted.
 #include <arpa/inet.h>
 #include <netinet/in.h>

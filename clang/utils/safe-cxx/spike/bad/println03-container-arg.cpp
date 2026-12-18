@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'r' overlaps another argument the call can write through; the write could change or free what 'r' refers to [SCX0001]
 // Only scalars, strings and views count as read-only format arguments; a
 // vector and a reference into it still may not be passed together.
 #include <print>

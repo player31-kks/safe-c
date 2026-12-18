@@ -7,8 +7,14 @@
 
 int f() {
   int k = 0;
-  std::for_each(std::execution::par, 0, 1, [&](int x) { k += x; }); // expected-error {{an execution policy is not allowed in Safe C++}}
-  std::for_each(std::execution::seq, 0, 1, [&](int x) { k += x; }); // expected-error {{an execution policy is not allowed in Safe C++}}
+  std::for_each(std::execution::par, 0, 1, [&](int x) { k += x; }); // expected-error {{an execution policy is not allowed; a parallel algorithm runs the callable on several}}
+  std::for_each(std::execution::seq, 0, 1, [&](int x) { k += x; }); // expected-error {{an execution policy is not allowed; a parallel algorithm runs the callable on several}}
   std::for_each(0, 1, [&](int x) { k += x; });
   return k;
 }
+
+// Safe C++ fix notes.
+// expected-note@10 {{drop the policy}}
+// expected-note@10 {{or use std::jthread with safe::synchronized<T> for the shared state}}
+// expected-note@11 {{drop the policy}}
+// expected-note@11 {{or use std::jthread with safe::synchronized<T> for the shared state}}

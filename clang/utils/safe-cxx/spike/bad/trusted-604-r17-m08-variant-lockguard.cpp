@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'g' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 // checked code: variant<monostate, lock_guard<L>>? (not assignable) - use optional<variant>
 #ifndef __SAFE_CXX__
 #define __unsafe

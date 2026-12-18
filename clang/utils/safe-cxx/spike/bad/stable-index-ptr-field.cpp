@@ -1,4 +1,4 @@
-// expect: indexing a C array or raw pointer
+// expect: 'r[i]' indexes a C array or raw pointer; nothing checks that the index is in bounds [SCX0036]
 // Indexing a table's pointer field: its extent is not known to the checker.
 #include <cstdio>
 struct R { unsigned short lo = 0, hi = 0; };

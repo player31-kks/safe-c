@@ -222,7 +222,7 @@ int run_to_end() {
 
 // Refused: a task made from a temporary, stored and awaited later.
 int temporary_argument_stored() {
-  auto t = length("abc"); // expected-error {{temporary object does not live long enough}} expected-error {{a variable whose destructor may read what it borrows}} expected-note {{destroyed here}}
+  auto t = length("abc"); // expected-error {{temporary object does not live long enough}} expected-error {{this variable's destructor may read a borrow of a variable declared after it; on every}} expected-note {{destroyed here}}
   return safe::sync_wait(t); // expected-note {{later used here}}
 }
 
@@ -287,7 +287,7 @@ safe::task<int> span_of_shared_parameter(
   co_return co_await one();
 }
 safe::task<int> view_of_temporary() {
-  safe::task<int> t = view_parameter(std::string("abc")); // expected-error {{temporary object does not live long enough}} expected-error {{a variable whose destructor may read what it borrows}} expected-note {{destroyed here}}
+  safe::task<int> t = view_parameter(std::string("abc")); // expected-error {{temporary object does not live long enough}} expected-error {{this variable's destructor may read a borrow of a variable declared after it; on every}} expected-note {{destroyed here}}
   co_return co_await t; // expected-note {{later used here}}
 }
 
@@ -305,21 +305,21 @@ struct Holder {
 // A user-written awaiter, even under a library promise that awaits anything.
 struct Mine {
   bool await_ready() const { return true; }
-  template <class H> void await_suspend(H) const {} // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{a parameter whose type holds a borrow inside a class is not allowed in Safe C++}}
+  template <class H> void await_suspend(H) const {} // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{a parameter whose type holds a borrow inside a class is not allowed; the checker cannot}}
   int await_resume() const { return 1; }
 };
 lib::open_task user_awaiter() {
-  co_await Mine{}; // expected-note {{in instantiation of}} // expected-error {{co_await of an awaitable that is not from a trusted header is not allowed in Safe C++; await a safe::task<T> from <safe/task.hpp>}}
+  co_await Mine{}; // expected-note {{in instantiation of}} // expected-error {{co_await of an awaitable that is not from a trusted header is not allowed; another}}
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}} expected-error {{a variable whose type holds a borrow inside a class}} expected-error {{a temporary of a class that holds a borrow}}
-  return h.address() ? 1 : 0; // expected-error {{'address' is not allowed in Safe C++}}
+  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
+  return h.address() ? 1 : 0; // expected-error {{'address' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 
 int capturing_lambda() {
   std::string s("x");
-  auto f = [s]() -> safe::task<int> { co_return co_await length(s); }; // expected-error {{a coroutine lambda with captures is not allowed in Safe C++; pass what it needs as parameters}}
+  auto f = [s]() -> safe::task<int> { co_return co_await length(s); }; // expected-error {{a coroutine lambda with captures is not allowed; the captures live in the lambda object,}}
   return safe::sync_wait(f());
 }
 
@@ -355,6 +355,20 @@ safe::task<int> index_loop(const std::vector<std::string> &v) {
     n += co_await one();
   co_return n;
 }
+
+// Safe C++ fix notes.
+// expected-note@67 {{declare what it borrows before it}}
+// expected-note@132 {{declare what it borrows before it}}
+// expected-note@158 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@158 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@158 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@159 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@150 {{use a standard container, algorithm or other listed alternative}}
+
+// Safe C++ fix notes.
+// expected-note@154 {{await a safe::task<T> from <safe/task.hpp>}}
+// expected-note@164 {{pass what it needs as parameters}}
+// expected-note@150 {{take the reference, view or iterator as a parameter of its own}}
 
 //--- only-tasks.cpp
 // A hard error stops the later checks, so this one is on its own.

@@ -1,4 +1,4 @@
-// expect: a container of __unsafe objects whose destructors run code
+// expect: 'v' holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 // Safe, but refused: a trusted class with a destructor is assumed to store a writable
 // borrow unless marked [[gsl::Owner]], so a container of them is refused (rule T14).
 // Round 7: an element built from s by a constructor taking const std::string & cannot change s, so a second emplace_back keeps the first element's borrow.

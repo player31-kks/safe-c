@@ -229,11 +229,11 @@ void call_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 void call_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}}
   Views vs;
   vs.push_back(std::span<Node>(roots));
-  take(vs, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note {{this call may move or free}} expected-note {{is used here}}
+  take(vs, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note {{this call may move or free}} expected-note {{is used here}}
 }
 void receiver_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}} expected-error {{'o' points into 'roots'}}
   One o{std::span<Node>(roots)};
-  o.use(std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note 2 {{this call may move or free}} expected-note 2 {{is used here}}
+  o.use(std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note 2 {{this call may move or free}} expected-note 2 {{is used here}}
 }
 
 // 2. An aggregate: a braced array of views compares them pairwise.
@@ -241,7 +241,7 @@ void aggregate_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
   std::array<std::span<Node>, 2> t{std::span<Node>(r1), std::span<Node>(r2)};
 }
 void aggregate_bad(std::vector<Node> &roots) {
-  std::array<std::span<Node>, 2> t{std::span<Node>(roots), std::span<Node>(roots[0].children)}; // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  std::array<std::span<Node>, 2> t{std::span<Node>(roots), std::span<Node>(roots[0].children)}; // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
 
 // 3. A constructor, written or run by the library (emplace_back, emplace,
@@ -256,21 +256,21 @@ void ctor_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 }
 void ctor_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}}
   std::span<Node> a(roots);
-  Two t(a, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note {{this call may move or free}} expected-note {{is used here}}
+  Two t(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note {{this call may move or free}} expected-note {{is used here}}
 }
 void emplace_back_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
   std::vector<Two> v;
-  v.emplace_back(a, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  v.emplace_back(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
 }
 void in_place_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
-  std::optional<Two> o(std::in_place, a, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  std::optional<Two> o(std::in_place, a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
 }
 void emplace_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
   std::optional<Two> o;
-  o.emplace(a, std::span<Node>(roots[0].children)); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  o.emplace(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
 }
 
 // 4. A lambda: a capture and a parameter of the call.
@@ -280,7 +280,7 @@ void lambda_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 }
 void lambda_bad(std::vector<Node> &roots) {
   const std::vector<Node> &c = roots;
-  [&c](std::vector<Node> &w) { (void)c; }(roots); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}}
+  [&c](std::vector<Node> &w) { (void)c; }(roots); // expected-error {{'roots' overlaps another argument the call can write through; the write could change or}}
 }
 
 // 5. A store of a view into an element of a value that already holds one.
@@ -292,8 +292,28 @@ void store_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 void store_bad(std::vector<Node> &roots) {
   std::array<std::span<Node>, 2> t{};
   t[0] = std::span<Node>(roots);
-  t[1] = std::span<Node>(roots[0].children); // expected-error {{a view that overlaps one already in the container is not allowed in Safe C++}}
+  t[1] = std::span<Node>(roots[0].children); // expected-error {{this view overlaps one already in the container; a function given the container could}}
 }
+
+// Safe C++ fix notes.
+// expected-note@37 {{pass the object once}}
+// expected-note@37 {{or copy what the call needs into a local first}}
+// expected-note@41 {{pass the object once}}
+// expected-note@41 {{or copy what the call needs into a local first}}
+// expected-note@49 {{keep views that overlap in separate containers}}
+// expected-note@49 {{or store indices}}
+// expected-note@64 {{pass the object once}}
+// expected-note@64 {{or copy what the call needs into a local first}}
+// expected-note@69 {{pass the object once}}
+// expected-note@69 {{or copy what the call needs into a local first}}
+// expected-note@73 {{pass the object once}}
+// expected-note@73 {{or copy what the call needs into a local first}}
+// expected-note@78 {{pass the object once}}
+// expected-note@78 {{or copy what the call needs into a local first}}
+// expected-note@88 {{pass the object once}}
+// expected-note@88 {{or copy what the call needs into a local first}}
+// expected-note@100 {{keep views that overlap in separate containers}}
+// expected-note@100 {{or store indices}}
 
 //--- coro.cpp
 // 6. A coroutine frame holds only parameters that cannot write, so no two of

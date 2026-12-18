@@ -1,4 +1,4 @@
-// expect: 'const_pointer_cast' is not allowed in Safe C++
+// expect: 'const_pointer_cast' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 // Drops const from an object other threads may read (#175).
 #include <memory>
 

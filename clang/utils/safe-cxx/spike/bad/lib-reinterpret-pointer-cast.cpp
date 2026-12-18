@@ -1,4 +1,4 @@
-// expect: 'reinterpret_pointer_cast' is not allowed in Safe C++
+// expect: 'reinterpret_pointer_cast' is not on the Safe C++ library list; the checker does not know what it keeps, changes or frees [SCX0028]
 // Reads a Base as an int (#175).
 #include <memory>
 

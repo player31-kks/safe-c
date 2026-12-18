@@ -1,4 +1,4 @@
-// expect: a condition variable wait past the start of a method
+// expect: condition variable wait after the start of the method; waiting unlocks the monitor, so a borrow taken before it could dangle [SCX0039]
 #include <mutex>
 #include <memory>
 #include <thread>

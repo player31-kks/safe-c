@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'g' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 // checked code: optional<tuple<unique_lock<L>>> outlives L
 #ifndef __SAFE_CXX__
 #define __unsafe

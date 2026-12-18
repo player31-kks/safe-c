@@ -1,4 +1,4 @@
-// expect: a field without a default value ('b')
+// expect: field 'b' has no default value; a constructor that forgets it leaves garbage there [SCX0016]
 #include <memory>
 #include <optional>
 #include <string>

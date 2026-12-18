@@ -1,4 +1,4 @@
-// expect: or mark the parameters it stores with [[clang::lifetime_capture_by(out)]]
+// expect: parameter 'out' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
 #include <string>
 #include <string_view>
 #include <vector>

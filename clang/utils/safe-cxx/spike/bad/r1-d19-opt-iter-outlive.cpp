@@ -1,4 +1,4 @@
-// expect: a variable whose type holds a borrow inside a class
+// expect: 'o' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
 #include <optional>
 #include <vector>
 int main() {

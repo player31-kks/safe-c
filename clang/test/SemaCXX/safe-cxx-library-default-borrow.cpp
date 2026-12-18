@@ -193,3 +193,7 @@ lib::awaitable named_cast() {
   lib::task t = idle();
   return lib::wrap_all(static_cast<lib::task &&>(t)); // expected-error {{stack memory associated with local variable 't' is returned}} expected-note {{returned here}}
 }
+
+// Safe C++ fix notes.
+// expected-note@44 {{build it as a local variable (its borrows are then tracked)}}
+// expected-note@44 {{or from owned values}}

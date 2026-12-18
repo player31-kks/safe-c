@@ -1,4 +1,4 @@
-// expect: an argument that overlaps a mutable reference argument
+// expect: 'os.view()[0]' overlaps another argument the call can write through; the write could change or free what 'os.view()[0]' refers to [SCX0001]
 #include <algorithm>
 #include <cstdio>
 #include <iterator>

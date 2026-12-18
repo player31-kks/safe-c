@@ -20,9 +20,14 @@ struct sneaky_iterator_like_thing {
 // The other errors come from the name too: a std type named ...iter... is
 // taken to be an iterator, so a borrow.
 int sneaky() {
-  std::sneaky_iterator_like_thing t; // expected-error {{std::sneaky_iterator_like_thing is not allowed in Safe C++; it is not on the Safe C++ library list}} \
-                                     // expected-error {{'sneaky_iterator_like_thing' is not allowed in Safe C++}} \
-                                     // expected-error {{a variable whose type holds a borrow inside a class}} \
+  std::sneaky_iterator_like_thing t; // expected-error {{'std::sneaky_iterator_like_thing' is not on the Safe C++ library list; the checker does}} \
+                                     // expected-error {{'sneaky_iterator_like_thing' is not on the Safe C++ library list}} \
+                                     // expected-error {{'t' holds a borrow inside a class}} \
                                      // expected-error {{a temporary of a class that holds a borrow}}
   return t.n;
 }
+
+// Safe C++ fix notes.
+// expected-note@6 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@6 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@6 {{use a standard container, algorithm or other listed alternative}}

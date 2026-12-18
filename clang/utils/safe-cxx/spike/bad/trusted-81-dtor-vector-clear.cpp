@@ -1,4 +1,4 @@
-// expect: an __unsafe class with a raw pointer field and its own destructor that does not declare its move constructor, move assignment
+// expect: 'Appender' has a raw pointer field and its own destructor but no move constructor, move assignment; the compiler's copy copies the pointer, and both destructors free it [SCX0015]
 // The library runs an __unsafe element's destructor, copy or assignment, which may change what the element borrows (R1).
 #include <cstdlib>
 #include <string>

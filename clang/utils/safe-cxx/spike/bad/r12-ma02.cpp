@@ -1,4 +1,4 @@
-// expect: raw pointer passed to unchecked library function 'write'; only a string literal 
+// expect: raw pointer passed to unchecked library function 'write'; it may read or write past the end of the buffer [SCX0030]
 #include <cstdio>
 #include <iostream>
 #include <sstream>

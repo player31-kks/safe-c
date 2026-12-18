@@ -27,7 +27,7 @@ private:
 
 int calls() {
   return lib::vouched(1) +
-         lib::not_vouched(2); // expected-error {{'not_vouched' is not allowed in Safe C++}}
+         lib::not_vouched(2); // expected-error {{'not_vouched' is not on the Safe C++ library list; the checker does not know what it}}
 }
 
 struct Pair {
@@ -48,5 +48,11 @@ int element_gone(lib::box<lib::box<int>> &b) { // expected-error {{'r' points in
 }
 
 void closes(int fd) {
-  close(fd); // expected-error {{close() on a raw descriptor is not allowed in Safe C++; hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once when destroyed; call reset() to close it early}}
+  close(fd); // expected-error {{close() on a raw descriptor is not allowed; a raw descriptor could be closed twice, or}}
 }
+
+// Safe C++ fix notes.
+// expected-note@5 {{use a standard container, algorithm or other listed alternative}}
+
+// Safe C++ fix notes.
+// expected-note@26 {{hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once}}
