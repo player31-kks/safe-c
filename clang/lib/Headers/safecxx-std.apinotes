@@ -145,6 +145,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
@@ -187,6 +189,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
@@ -221,6 +225,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'push_back', SafeCXXEffect: keeps-elements}
@@ -287,6 +293,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -312,6 +320,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -334,6 +344,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -362,6 +374,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -467,6 +481,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -492,6 +508,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -518,6 +536,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -544,6 +564,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'find', SafeCXXEffect: reads}
@@ -594,6 +616,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
@@ -630,6 +654,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
           - {Name: 'operator[]', SafeCXXEffect: reads}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
@@ -647,6 +673,8 @@ Namespaces:
           - {Name: 'end', SafeCXXEffect: reads}
           - {Name: 'rbegin', SafeCXXEffect: reads}
           - {Name: 'rend', SafeCXXEffect: reads}
+          - {Name: 'crbegin', SafeCXXEffect: reads}
+          - {Name: 'crend', SafeCXXEffect: reads}
           - {Name: 'cbegin', SafeCXXEffect: reads}
           - {Name: 'cend', SafeCXXEffect: reads}
           - {Name: 'data', SafeCXXEffect: reads}
