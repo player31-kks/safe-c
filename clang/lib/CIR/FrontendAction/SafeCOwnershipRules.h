@@ -51,6 +51,32 @@ inline bool inPool(const FieldDecl *F, bool End = true) {
   return inPool(dyn_cast_or_null<FieldDecl>(D), false);
 }
 
+/// The name an '_In_pool_of(p)' mark on T gives ("p"), or nothing.
+inline std::optional<StringRef> inPoolOfName(QualType T) {
+  if (T.isNull() || pointerKind(T) != "in_pool_of")
+    return std::nullopt;
+  // (The mark's own sugar, walked as pointerKind walks it.)
+  for (const Type *Cur = T.getTypePtr(); Cur;) {
+    if (const auto *AT = dyn_cast<AttributedType>(Cur)) {
+      if (const auto *A = dyn_cast_or_null<AnnotateTypeAttr>(AT->getAttr());
+          A && A->getAnnotation() == "safec_in_pool_of") {
+        if (A->args_size() != 1)
+          return std::nullopt;
+        const auto *S =
+            dyn_cast<StringLiteral>((*A->args_begin())->IgnoreParenImpCasts());
+        if (!S)
+          return std::nullopt;
+        return S->getString();
+      }
+      Cur = AT->getModifiedType().getTypePtr();
+      continue;
+    }
+    QualType Next = Cur->getLocallyUnqualifiedSingleStepDesugaredType();
+    Cur = Next.getTypePtr() == Cur ? nullptr : Next.getTypePtr();
+  }
+  return std::nullopt;
+}
+
 /// The sibling field an '_In_pool_of(p)' field names ('p', an owning pool
 /// handle), or null: '*F' is in the pool that field owns.
 inline const FieldDecl *inPoolOf(const FieldDecl *F) {
@@ -59,32 +85,49 @@ inline const FieldDecl *inPoolOf(const FieldDecl *F) {
   for (QualType T : {F->getType(), F->getTypeSourceInfo()
                                        ? F->getTypeSourceInfo()->getType()
                                        : QualType()}) {
-    if (T.isNull() || pointerKind(T) != "in_pool_of")
+    std::optional<StringRef> N = inPoolOfName(T);
+    if (!N)
       continue;
-    // (The mark's own sugar, walked as pointerKind walks it.)
-    for (const Type *Cur = T.getTypePtr(); Cur;) {
-      if (const auto *AT = dyn_cast<AttributedType>(Cur)) {
-        if (const auto *A = dyn_cast_or_null<AnnotateTypeAttr>(AT->getAttr());
-            A && A->getAnnotation() == "safec_in_pool_of") {
-          if (A->args_size() != 1)
-            return nullptr;
-          const auto *S =
-              dyn_cast<StringLiteral>((*A->args_begin())->IgnoreParenImpCasts());
-          if (!S)
-            return nullptr;
-          for (const FieldDecl *P : F->getParent()->fields())
-            if (P->getName() == S->getString())
-              return P;
-          return nullptr;
-        }
-        Cur = AT->getModifiedType().getTypePtr();
-        continue;
-      }
-      QualType Next = Cur->getLocallyUnqualifiedSingleStepDesugaredType();
-      Cur = Next.getTypePtr() == Cur ? nullptr : Next.getTypePtr();
-    }
+    for (const FieldDecl *P : F->getParent()->fields())
+      if (P->getName() == *N)
+        return P;
+    return nullptr;
   }
   return nullptr;
+}
+
+/// '_In_pool_of(p)' on a parameter or the result of FD (T is its type): the
+/// index of parameter 'p', whose pool the pointer is in. -1: no such mark;
+/// -2: the mark names no parameter.
+inline int poolParamOf(const FunctionDecl *FD, QualType T) {
+  std::optional<StringRef> N = inPoolOfName(T);
+  if (!N)
+    return pointerKind(T) == "in_pool_of" ? -2 : -1;
+  for (const ParmVarDecl *P : FD->parameters())
+    if (!P->getName().empty() && P->getName() == *N)
+      return P->getFunctionScopeIndex();
+  return -2;
+}
+/// Parameter I of FD (-1: the result) is '_In_pool_of(p)': p's index, as
+/// poolParamOf. Each declaration names its own parameters.
+inline int poolParamOf(const FunctionDecl *FD, int I) {
+  if (I < 0)
+    return poolParamOf(FD, FD->getReturnType());
+  const ParmVarDecl *P = FD->getParamDecl(I);
+  int K = poolParamOf(FD, P->getType());
+  if (K == -1 && P->getTypeSourceInfo())
+    K = poolParamOf(FD, P->getTypeSourceInfo()->getType());
+  return K;
+}
+/// Parameter I of FD is the pool that another parameter or the result is
+/// '_In_pool_of'.
+inline bool namedPool(const FunctionDecl *FD, unsigned I) {
+  if (poolParamOf(FD, -1) == int(I))
+    return true;
+  for (unsigned J = 0; J < FD->getNumParams(); ++J)
+    if (poolParamOf(FD, int(J)) == int(I))
+      return true;
+  return false;
 }
 /// '_In_pool_of' fields that name F.
 inline SmallVector<const FieldDecl *, 2> poolDependents(const FieldDecl *F) {
@@ -560,6 +603,54 @@ public:
       W.TraverseStmt(const_cast<Expr *>(Init));
   }
 
+  /// H4: a pool struct holds only numbers, arrays of numbers, '_In_pool'
+  /// pointers and pool structs. Nothing reachable from a block can then be
+  /// freed but by ending the pool, which only its owner does: so a borrowed
+  /// pool handle may be passed next to its own blocks. Anything else is
+  /// refused (fail closed). H5: a count of a pointer here is 'const', so a
+  /// block reached two ways never has its bounds changed under the other.
+  bool poolField(const FieldDecl *F) {
+    QualType T = F->getType(), E = Ctx.getBaseElementType(T);
+    auto Refuse = [&](StringRef What) {
+      error(F->getLocation(),
+            "field '" + F->getNameAsString() + "' is " + What + ", but a struct "
+            "with '_In_pool' fields may hold only numbers, '_In_pool' pointers "
+            "and structs like it, so that nothing in its pool can be freed "
+            "except by destroying the pool");
+      return false;
+    };
+    if (inPool(F)) {
+      if (const auto *CA = T->getAs<CountAttributedType>())
+        for (const TypeCoupledDeclRefInfo &D : CA->dependent_decls())
+          if (const ValueDecl *C = D.getDecl();
+              C && !C->getType().isConstQualified()) {
+            error(F->getLocation(),
+                  "declare '" + C->getNameAsString() + "' 'const': it is the count of '" +
+                      F->getNameAsString() + "' in a pool struct, and two pointers "
+                  "to one block could otherwise change its bounds under each other");
+            return false;
+          }
+      return true;
+    }
+    if (pointerKind(T) == "in_pool_of")
+      return Refuse("an '_In_pool_of' pointer, whose pool is owned elsewhere");
+    if (E->isAnyPointerType() || E->isBlockPointerType() ||
+        E->isMemberPointerType())
+      return Refuse(isOwned(E) ? "an '_Owned' pointer" : "a pointer that is not '_In_pool'");
+    if (E->isAtomicType())
+      return Refuse("'_Atomic'");
+    if (const RecordDecl *RD = E->getAsRecordDecl()) {
+      // (A union with an '_In_pool' member is refused at that member.)
+      if (RD->isUnion() && poolStruct(E))
+        return true;
+      if (RD->isUnion() || !poolStruct(E))
+        return Refuse(RD->isUnion() ? "a union" : "a struct with no '_In_pool' field");
+      return true;
+    }
+    if (E->isIntegralOrEnumerationType() || E->isRealFloatingType())
+      return true;
+    return Refuse("of a type a pool struct may not hold");
+  }
   /// (With one member there is nothing to confuse it with.)
   static bool inUnion(const FieldDecl *F) {
     const RecordDecl *RD = F->getParent();
@@ -574,6 +665,8 @@ public:
         F->getParent()->getDeclName().isEmpty())
       error(F->getLocation(), "a guarded field in a struct with no name has no rule "
                               "yet; name the struct");
+    if (poolStruct(Ctx.getCanonicalTagType(F->getParent())) && !poolField(F))
+      return;
     if (view(E) || indirectView(T))
       return error(F->getLocation(),
                    "a '_View' lives only in locals and parameters; "
@@ -735,6 +828,40 @@ public:
       Bad(FD->getLocation(),
           "'_Zeroed' is said of an '_In_pool' allocator's result");
     }
+    // '_In_pool_of(p)' on a parameter or the result: a pointer to data in the
+    // pool of parameter 'p', a borrowed handle. A borrow never ends a block
+    // (only the owner destroys or resets), so the caller's blocks live on.
+    for (int I = -1; I < int(FD->getNumParams()); ++I) {
+      QualType T = I < 0 ? R : FD->getParamDecl(I)->getType();
+      SourceLocation L = I < 0 ? FD->getLocation() : FD->getParamDecl(I)->getLocation();
+      int K = poolParamOf(FD, I);
+      if (K == -1)
+        continue;
+      QualType PT = K >= 0 ? FD->getParamDecl(K)->getType() : QualType();
+      if (K < 0 || K == I)
+        Bad(L, "'_In_pool_of(p)' must name another parameter of this function, "
+               "the pool the pointer lives in, as in 'struct pool *p, struct "
+               "node *_In_pool_of(p) n'");
+      else if (!PT->isPointerType() || PT->isFunctionPointerType() ||
+               !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType())
+        Bad(L, "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
+               "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
+               "function cannot free the pool its blocks live in");
+      else if (!T->isPointerType() || T->isFunctionPointerType() ||
+               T->getPointeeType()->isPointerType() || view(T->getPointeeType()))
+        Bad(L, "'_In_pool_of(p)' goes on a pointer to a block of the pool, as in "
+               "'struct node *_In_pool_of(p) n'");
+    }
+    // Callers read any declaration, and the body is checked by its own.
+    if (const FunctionDecl *Prev = FD->getPreviousDecl())
+      for (int I = -1; I < int(FD->getNumParams()); ++I)
+        if (poolParamOf(FD, I) != poolParamOf(Prev, I)) {
+          Bad(FD->getLocation(), "this declaration of '" + FD->getNameAsString() +
+                                     "' disagrees with an earlier one about "
+                                     "'_In_pool_of'; every declaration must tag "
+                                     "the same parameters with the same pool");
+          break;
+        }
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
       if (sends(P)) {

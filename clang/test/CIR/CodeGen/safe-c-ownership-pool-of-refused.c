@@ -30,14 +30,14 @@ typedef struct {
 typedef struct { ngx_pool_t *_In_pool pool; } holder_t;
 
 void other_pool(conn_t *c, ngx_pool_t *other) {
-  c->data = ngx_pcalloc(other, sizeof(h2c_t)); // expected-error {{this pointer is not a block of the pool 'c->pool'; allocate it from there, through the same variable}}
+  c->data = ngx_pcalloc(other, sizeof(h2c_t)); // expected-error {{this pointer is stored in 'data', which points into the pool 'c->pool', but it is not known to be a block of that pool, and its own pool may be freed first; copy it into the pool 'c->pool' with that pool's allocator}}
 }
 
 // 'c1' may be 'c2': the block is named through 'c2'.
 void aliased(conn_t *c1, conn_t *c2) {
   if (!c2->pool)
     return;
-  c1->data = ngx_pcalloc(c2->pool, sizeof(h2c_t)); // expected-error {{this pointer is not a block of the pool 'c1->pool'; allocate it from there, through the same variable}}
+  c1->data = ngx_pcalloc(c2->pool, sizeof(h2c_t)); // expected-error {{this pointer is stored in 'data', which points into the pool 'c1->pool', but it is not known to be a block of that pool, and its own pool may be freed first; copy it into the pool 'c1->pool' with that pool's allocator}}
 }
 
 void not_nulled(conn_t *c) {
