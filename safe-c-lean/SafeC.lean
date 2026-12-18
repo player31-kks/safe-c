@@ -42,3 +42,6 @@ import SafeC.Atomic
 import SafeC.LibVar
 import SafeC.Private
 import SafeC.Signal
+import SafeC.Pool
+import SafeC.PoolSound
+import SafeC.PoolHoles

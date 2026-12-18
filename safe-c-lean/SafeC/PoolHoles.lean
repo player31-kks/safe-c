@@ -1,0 +1,159 @@
+-- Pool rules H1-H5: for each rule, a program the checker accepts with that rule off and that reaches a
+-- dangling access (or a freed object read, or an out-of-bounds index); then idioms the full rules accept.
+-- All checked by evaluation in the kernel.
+import SafeC.PoolSound
+
+namespace SafeC.Pool
+
+open Stmt
+
+def seqs : List Stmt → Stmt
+  | [] => .skip
+  | [s] => s
+  | s :: ss => .seq s (seqs ss)
+
+def ok (R : Rules) (P : List Fn) (s : Stmt) : Bool := checkProg R P s
+
+def ubOf (o : Out) : Option UB :=
+  match o with
+  | .ub k => some k
+  | _ => none
+
+/-! Locals in `main`: 0 and 1 are pools, 2.. are pointers. Field 0 is the
+count; fields 1.. are pointer fields. -/
+
+/-! ## H1: only the owner ends a pool, and ending it ends its pointers -/
+
+/-- `void f(pool *p) { pool_destroy(p); }`, then
+`pool *_Owned p = pool_create(); T *x = pool_alloc(p); f(p); x->next;` -/
+def fDestroy : Fn := ⟨1, [], destroy 0, 0, .void⟩
+def cBorDestroy : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, call 9 0 [0] [], load 3 2 1]
+theorem need_ownerOnly :
+    ok { Rules.full with ownerOnly := false } [fDestroy] cBorDestroy = true ∧
+    ubOf (run [fDestroy] cBorDestroy) = some .dangling ∧ ok Rules.full [fDestroy] cBorDestroy = false := by
+  decide
+
+/-- The same through `pool_reset(p)` in the callee. -/
+def fReset : Fn := ⟨1, [], reset 0, 0, .void⟩
+theorem need_ownerOnly_reset :
+    ok { Rules.full with ownerOnly := false } [fReset] cBorDestroy = true ∧
+    ubOf (run [fReset] cBorDestroy) = some .dangling ∧ ok Rules.full [fReset] cBorDestroy = false := by
+  decide
+
+/-- `pool *_Owned q = p;` makes a second owner: pointers allocated through
+`q` are tagged `q`, and destroying `p` does not end them. -/
+def cTwoOwners : Stmt := seqs [create 0, copy 1 0, alloc 2 (.pv 1) 0, destroy 0, load 3 2 1]
+theorem need_unique :
+    ok { Rules.full with unique := false } [] cTwoOwners = true ∧
+    ubOf (run [] cTwoOwners) = some .dangling ∧ ok Rules.full [] cTwoOwners = false := by
+  decide
+
+/-- `x = pool_alloc(p); pool_destroy(p); x->next;` -/
+def cEnd : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, destroy 0, load 3 2 1]
+theorem need_endKills :
+    ok { Rules.full with endKills := false } [] cEnd = true ∧
+    ubOf (run [] cEnd) = some .dangling ∧ ok Rules.full [] cEnd = false := by
+  decide
+
+/-- `x = pool_alloc(p); pool_reset(p); x->next;` -/
+def cEndReset : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, reset 0, load 3 2 1]
+theorem need_endKills_reset :
+    ok { Rules.full with endKills := false } [] cEndReset = true ∧
+    ubOf (run [] cEndReset) = some .dangling ∧ ok Rules.full [] cEndReset = false := by
+  decide
+
+/-! ## H2: stores and arguments keep the pool tag -/
+
+/-- `x->next = y` with `x` in `p` and `y` in `q`; destroy `q`; `x->next->next`. -/
+def cCross : Stmt :=
+  seqs [create 0, create 1, alloc 2 (.pv 0) 0, alloc 3 (.pv 1) 0, store 2 1 3, destroy 1, load 4 2 1, load 5 4 1]
+theorem need_storeTag :
+    ok { Rules.full with storeTag := false } [] cCross = true ∧
+    ubOf (run [] cCross) = some .dangling ∧ ok Rules.full [] cCross = false := by
+  decide
+
+/-- `void link(pool *p, T *_In_pool_of(p) a, T *_In_pool_of(p) b) { a->next = b; }`
+called as `link(p, x, y)` with `y` in another pool `q`. -/
+def fLink : Fn := ⟨1, [0, 0], store 1 1 2, 0, .void⟩
+def cArg : Stmt :=
+  seqs [create 0, create 1, alloc 2 (.pv 0) 0, alloc 3 (.pv 1) 0, call 9 0 [0] [2, 3], destroy 1,
+        load 4 2 1, load 5 4 1]
+theorem need_argTag :
+    ok { Rules.full with argTag := false } [fLink] cArg = true ∧
+    ubOf (run [fLink] cArg) = some .dangling ∧ ok Rules.full [fLink] cArg = false := by
+  decide
+
+/-! ## H3: a tagged pointer leaves only through a result tagged with a pool parameter -/
+
+/-- `T *_In_pool_of(p) f(pool *p) { pool *_Owned q = pool_create(); T *x = pool_alloc(q);
+pool_destroy(q); return x; }`: the result is in the callee's own pool. -/
+def fEscape : Fn := ⟨1, [], seqs [create 1, alloc 2 (.pv 1) 0, copy 3 2, destroy 1], 3, .pool 0⟩
+def cEscape : Stmt := seqs [create 0, call 2 0 [0] [], load 3 2 1]
+theorem need_resTag :
+    ok { Rules.full with resTag := false } [fEscape] cEscape = true ∧
+    ubOf (run [fEscape] cEscape) = some .dangling ∧ ok Rules.full [fEscape] cEscape = false := by
+  decide
+
+/-- `g = x` for a global `g`, destroy the pool, then `g->next`. -/
+def cGlobal : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, gstore 0 2, destroy 0, gload 3 0, load 4 3 1]
+theorem need_noGlobal :
+    ok { Rules.full with noGlobal := false } [] cGlobal = true ∧
+    ubOf (run [] cGlobal) = some .dangling ∧ ok Rules.full [] cGlobal = false := by
+  decide
+
+/-! ## H4: pool blocks own nothing
+
+With an owning field, two mutable pointers to one block are a use after free:
+`free(a->buf)` marks `a->buf` moved, but `b->buf` is the same field under
+another name. This is exactly the case Safe C's exclusivity rule exists for.
+With H4 the case cannot be written, so pool pointers need no exclusivity
+(`pool_alias_sound` in PoolSound.lean). -/
+
+/-- `void h(pool *p, T *_In_pool_of(p) a, T *_In_pool_of(p) b) { free(a->obj); *b->obj; }`
+called as `h(p, x, x)`. -/
+def fAlias : Fn := ⟨1, [0, 0], seqs [freeObj 1 1, readObj 2 1], 0, .void⟩
+def cAlias : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, newObj 2 1, call 9 0 [0] [2, 2]]
+theorem need_scalarFields :
+    ok { Rules.full with scalarFields := false } [fAlias] cAlias = true ∧
+    ubOf (run [fAlias] cAlias) = some .objFreed ∧ ok Rules.full [fAlias] cAlias = false := by
+  decide
+
+/-- The same freed through one alias and freed again through the other. -/
+def fAlias2 : Fn := ⟨1, [0, 0], seqs [freeObj 1 1, freeObj 2 1], 0, .void⟩
+theorem need_scalarFields_double :
+    ok { Rules.full with scalarFields := false } [fAlias2] cAlias = true ∧
+    ubOf (run [fAlias2] cAlias) = some .objFreed ∧ ok Rules.full [fAlias2] cAlias = false := by
+  decide
+
+/-! ## H5: the count does not grow -/
+
+/-- `x = pool_alloc(p, T, 2); x->n = 100; x->buf[50];` -/
+def cCount : Stmt := seqs [create 0, alloc 2 (.pv 0) 2, const 3 100, store 2 0 3, idx 2 50]
+theorem need_countFixed :
+    ok { Rules.full with countFixed := false } [] cCount = true ∧
+    ubOf (run [] cCount) = some .oob ∧ ok Rules.full [] cCount = false := by
+  decide
+
+/-! ## Idioms the full rules accept (and that run without UB) -/
+
+def noUB (o : Out) : Bool := (ubOf o).isNone
+
+/-- A cycle, a back-pointer and a shared node in one pool, a reset, and
+allocation after the reset. -/
+def cCycle : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, alloc 3 (.pv 0) 0, store 2 1 3, store 3 1 2, store 3 2 2,
+        alloc 4 (.pv 0) 0, store 2 2 4, store 3 3 4, load 5 2 1, load 6 5 1, store 6 1 6,
+        reset 0, alloc 2 (.pv 0) 0, load 7 2 1, destroy 0]
+theorem cycle_ok : ok Rules.full [] cCycle = true ∧ noUB (run [] cCycle) = true := by decide
+
+/-- `T *_In_pool_of(p) push(pool *p, T *_In_pool_of(p) head) { T *n = pool_alloc(p); n->next = head; head->prev = n; return n; }` -/
+def fPush : Fn := ⟨1, [0], seqs [alloc 2 (.pv 0) 0, store 2 1 1, store 1 2 2], 2, .pool 0⟩
+def cPush : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, call 3 0 [0] [2], call 4 0 [0] [3], load 5 4 1, load 6 5 1, destroy 0]
+theorem push_ok : ok Rules.full [fPush] cPush = true ∧ noUB (run [fPush] cPush) = true := by decide
+
+/-- The checked shrink: `x->n = 1` on a block of count 2, then `x->buf[0]`. -/
+def cShrink : Stmt := seqs [create 0, alloc 2 (.pv 0) 2, shrink 2 1, idx 2 0, destroy 0]
+theorem shrink_ok : ok Rules.full [] cShrink = true ∧ noUB (run [] cShrink) = true := by decide
+
+end SafeC.Pool
