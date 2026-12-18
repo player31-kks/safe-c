@@ -275,4 +275,18 @@ def cChain : Stmt :=
         load 5 2 1, load 6 5 1, destroy 0]
 theorem chain_ok : ok Rules.full [fChain] cChain = true ∧ noUB (run [fChain] cChain) = true := by decide
 
+/-- `T *_In_pool_of(f) cur_of(T *f) { return f->cur; }` and `f->cur->next`: a block-tagged result
+read from an `_In_pool` field of the untagged block `f`. The model gives `f` the pool parameter its
+block is in, the load tags the value with `f`'s tag, and the result tag names that pool. With `f`
+and `g` in two pools, `g->cur` is refused for a result in `f`'s pool. -/
+def fCurOf : Fn := ⟨1, [0], load 2 1 1, 2, .pool 0⟩
+def fNextOf : Fn := ⟨1, [0], seqs [load 2 1 1, load 3 2 1], 3, .pool 0⟩
+def fOtherCur : Fn := ⟨2, [0, 1], load 4 3 1, 4, .pool 0⟩
+def cCurOf : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, alloc 3 (.pv 0) 0, store 2 1 3, store 3 1 3,
+        call 4 0 [0] [2], call 5 1 [0] [2], load 6 4 1, load 7 5 1, destroy 0]
+theorem cur_of_ok : ok Rules.full [fCurOf, fNextOf] cCurOf = true ∧
+    noUB (run [fCurOf, fNextOf] cCurOf) = true ∧ chkFn Rules.full [fOtherCur] fOtherCur = false := by
+  decide
+
 end SafeC.Pool

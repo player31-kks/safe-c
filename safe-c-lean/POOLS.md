@@ -103,6 +103,17 @@ value), alignment 1, and at least `sizeof(T)` bytes (checked by
 - H3 "into other pools' blocks" is the same check as H2. What is left in H3
   is the result tag and globals. If globals were blocks of the static pool,
   H2 would cover them too. The model keeps them as a separate check.
+- A result `_In_pool_of(f)` with `f` an untagged block may be read from an
+  `_In_pool` field of `f` (`return f->cur;`), or through more such fields
+  (`f->cur->next`). This follows from H2 for fields: a block's `_In_pool`
+  fields point into the pool the block is in, so a load tags the value with
+  `f`'s tag, which is the pool parameter the model gives `f`, and that is
+  the pool the result tag names. `cur_of_ok` in `PoolHoles.lean` checks it,
+  and that `g->cur` for a block `g` of another pool is refused. The checker
+  accepts only that exact shape: loads straight through the parameter `f`
+  (which cannot be reassigned while a tag names it), with each store to the
+  return slot such a load or null. A field read through a local copy of `f`
+  is still refused.
 - H4 has two more field kinds. A `_Static` field (`sload`/`sstore`, kept apart
   from the pool fields as a C field has one type) holds what a global may: a
   number, null or a pointer into pool 0. A value loaded from it is `_Static`, so

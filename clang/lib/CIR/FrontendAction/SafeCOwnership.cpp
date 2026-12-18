@@ -823,6 +823,75 @@ private:
     }
     return false;
   }
+  /// V was read from an '_In_pool' field of what parameter K points to,
+  /// directly or through more such fields ('f->cur', 'f->cur->next'), or is
+  /// the return slot when each store to it is such a value or null: a block
+  /// of the pool K's struct is in (H2). K is the untagged root, so its node
+  /// is not marked a block. Only that exact shape: a field of a local copy
+  /// or of an '_In_pool_of' field is not matched. Which store reaches the
+  /// return does not matter: K cannot be reassigned while it names the
+  /// result's pool, so every such read is a block of the same pool.
+  bool inPoolFieldOfParam(Value V, int K) {
+    auto L = V.getDefiningOp<cir::LoadOp>();
+    if (!L)
+      return false;
+    Value Slot = L.getAddr();
+    auto It = Vars.find(Slot);
+    if (It == Vars.end() || It->second.VD || !Slot.getDefiningOp<cir::AllocaOp>())
+      return fieldOfParam(V, K);
+    bool Any = false;
+    for (mlir::Operation *U : Slot.getUsers()) {
+      auto St = mlir::dyn_cast<cir::StoreOp>(U);
+      if (!St) {
+        if (auto UL = mlir::dyn_cast<cir::LoadOp>(U); UL && UL.getAddr() == Slot)
+          continue;
+        return false;
+      }
+      if (St.getAddr() != Slot)
+        return false;
+      Value SV = St.getValue();
+      if (auto C = SV.getDefiningOp<cir::ConstantOp>();
+          C && mlir::isa<cir::ConstPtrAttr>(C.getValue()) &&
+          mlir::cast<cir::ConstPtrAttr>(C.getValue()).isNullValue())
+        continue;
+      if (!fieldOfParam(SV, K))
+        return false;
+      Any = true;
+    }
+    return Any;
+  }
+  /// V is a load of an '_In_pool' field of parameter K's struct, or of such a
+  /// field of a value that is one.
+  bool fieldOfParam(Value V, int K) {
+    for (unsigned Depth = 0; Depth < 64; ++Depth) {
+      auto L = V.getDefiningOp<cir::LoadOp>();
+      if (!L)
+        return false;
+      Value Addr = L.getAddr();
+      if (auto M = Addr.getDefiningOp<cir::GetMemberOp>()) {
+        if (!inPool(fieldOf(Addr)))
+          return false;
+        V = M.getAddr();
+        continue;
+      }
+      // The load of the parameter itself, which cannot be reassigned while
+      // it names the result's pool. Its slot is only stored by the entry
+      // copy of the argument and only loaded, so no alias rewrites it.
+      auto It = Depth ? Vars.find(Addr) : Vars.end();
+      const auto *P = It != Vars.end() ? dyn_cast_or_null<ParmVarDecl>(It->second.VD) : nullptr;
+      if (!P || int(P->getFunctionScopeIndex()) != K)
+        return false;
+      for (mlir::Operation *U : Addr.getUsers()) {
+        if (auto UL = mlir::dyn_cast<cir::LoadOp>(U); UL && UL.getAddr() == Addr)
+          continue;
+        auto St = mlir::dyn_cast<cir::StoreOp>(U);
+        if (!St || St.getAddr() != Addr || St.getValue() != Fn.getArgument(K))
+          return false;
+      }
+      return true;
+    }
+    return false;
+  }
   /// V points into a pool's block: made from one, or a pointer to a struct
   /// with '_In_pool' fields, which lives only in a pool's memory (F2).
   bool blockPointer(Value V) {
@@ -3853,9 +3922,15 @@ void FunctionCheck::ret(cir::ReturnOp Op) {
       bool Ok = X->K == Val::Null;
       if (!Ok && X->K == Val::Pointer) {
         const Node *N = node(X->Of);
+        int Root = poolRootOf(FD, -1);
         Ok = N && N->K == Node::Static
                  ? OnlyNull()
-                 : inBlock(X->Of) && homeOf(V) == Home{Fn.getArgument(poolRootOf(FD, -1)), {}};
+                 : inBlock(X->Of) && homeOf(V) == Home{Fn.getArgument(Root), {}};
+        // An '_In_pool' field of the root block itself ('return f->cur'):
+        // in the pool that block is in.
+        if (!Ok && N &&
+            poolBlockParam(FD, Root, [&](QualType T) { return R.poolStruct(T); }))
+          Ok = inPoolFieldOfParam(X->Of, Root);
       }
       if (!Ok)
         return fail("this function's result is '_In_pool_of(" + P + ")', so "

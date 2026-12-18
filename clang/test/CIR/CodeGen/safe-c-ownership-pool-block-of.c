@@ -29,6 +29,21 @@ static void update(struct file *f, struct trak *_In_pool_of(f) t) { t->out = f->
 static void chain(struct trak *_In_pool_of(f) t, struct file *f, struct buf *_In_pool_of(t) b) { t->out = b; f->cur = b; b->next = t->out; }
 // A result in the pool of a block.
 static struct buf *_Nullable _In_pool_of(t) out_of(struct file *f, struct trak *_In_pool_of(f) t) { return t->out; }
+// An '_In_pool' field of the root block is in the pool that block is in (H2),
+// also through more such fields and when another parameter is tagged to it.
+static struct buf *_Nullable _In_pool_of(f) cur_of(struct file *f) { return f->cur; }
+static struct buf *_Nullable _In_pool_of(f) cur_of2(struct file *f, struct trak *_In_pool_of(f) t) { return f->cur; }
+static struct buf *_Nullable _In_pool_of(t) cur_of3(struct file *f, struct trak *_In_pool_of(f) t) { return f->cur; }
+static struct buf *_Nullable _In_pool_of(f) next_of(struct file *f) {
+  if (!f->cur)
+    return NULL;
+  return f->cur->next;
+}
+static struct buf *_Nullable _In_pool_of(f) trak_out(struct file *f) {
+  if (f->trak)
+    return f->trak->out;
+  return NULL;
+}
 // A caller with no pool handle passes its blocks on.
 static void relay(struct file *f, struct trak *_In_pool_of(f) t, struct buf *_In_pool_of(t) b) {
   set_cur(f, b);
@@ -68,6 +83,11 @@ int use(void) {
     struct buf *_Nullable o = out_of(f, t);
     if (o)
       o->n = 1;
+    struct buf *_Nullable c = cur_of(f);
+    if (c)
+      set_cur(f, c);
+    if ((c = cur_of2(f, t)) || (c = cur_of3(f, t)) || (c = next_of(f)) || (c = trak_out(f)))
+      c->n = 2;
   }
   pool_destroy(p);
   return 0;

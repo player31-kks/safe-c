@@ -11,6 +11,7 @@
 #define _Owned [[clang::annotate_type("safec_owned")]]
 #define _In_pool [[clang::annotate_type("safec_in_pool")]]
 #define _In_pool_of(p) [[clang::annotate_type("safec_in_pool_of", #p)]]
+#define _Static [[clang::annotate_type("safec_static")]]
 #define _Zeroed __attribute__((annotate("safec_zeroed")))
 #define NULL ((void *)0)
 typedef unsigned long size_t;
@@ -74,6 +75,29 @@ void wrong_struct(struct file *f, struct trak *_In_pool_of(f) t, struct file *g,
 }
 struct buf *_Nullable _In_pool_of(t) wrong_result(struct file *f, struct trak *_In_pool_of(f) t, struct file *g) {
   return g->cur; // expected-error {{this function's result is '_In_pool_of(t)', so it returns null or a block of the pool that 't' is in, and this value is not known to be one}}
+}
+// Only an '_In_pool' field read straight through the root block is known to
+// be in the pool that block is in: not a '_Static' field of it, not a field of
+// a struct that is no block (its '_In_pool_of' field names another pool), not
+// a field read through a local copy, and not when another return may be from
+// a different block (the return slot is checked as a whole, so the first
+// return is the one reported).
+struct mixf { int n; struct buf *_Nullable _In_pool cur; const char *_Static _Nullable st; };
+const char *_Nullable _In_pool_of(f) static_field(struct mixf *f) {
+  return f->st; // expected-error {{this function's result is '_In_pool_of(f)', so it returns null or a block of the pool that 'f' is in, and this value is not known to be one}}
+}
+struct ownp { struct pool *_Owned _Nullable mp; struct buf *_Nullable _In_pool_of(mp) b; };
+struct buf *_Nullable _In_pool_of(o) other_pool_field(struct ownp *o) {
+  return o->b; // expected-error {{this function's result is '_In_pool_of(o)', so it returns null or a block of the pool 'o', and this value is not known to be one}}
+}
+struct buf *_Nullable _In_pool_of(f) local_copy(struct file *f) {
+  struct file *g = f;
+  return g->cur; // expected-error {{this function's result is '_In_pool_of(f)', so it returns null or a block of the pool that 'f' is in, and this value is not known to be one}}
+}
+struct buf *_Nullable _In_pool_of(f) maybe_other(struct file *f, struct file *g) {
+  if (f->len)
+    return f->cur; // expected-error {{this function's result is '_In_pool_of(f)', so it returns null or a block of the pool that 'f' is in, and this value is not known to be one}}
+  return g->cur;
 }
 #else
 void cycle(struct buf *_In_pool_of(c) b, struct buf *_In_pool_of(b) c); // decl-error 2 {{these '_In_pool_of' tags name each other in a cycle, so no parameter says which pool they are in; end the chain at the pool handle or at a block with no tag, as in 'struct file *f, struct buf *_In_pool_of(f) b'}}
