@@ -26,7 +26,7 @@ Safe C and Safe C++ are a static analyzer you run next to the compiler you use t
 
 - **A verifiably safe subset of ISO C and C++.** Footguns like `new` / `delete`, pointer math and dangling references are refused, and each error guides you to a safe replacement, usually a small rewrite into plain C or C++.
 - **A borrow checker.** Lifetimes are inferred, as in Rust. Where inference isn't enough, you write them out with compiler annotations (`[[clang::lifetimebound]]` and `[[clang::lifetime_params]]` in C++; in C, ownership macros like `_Owned` plus bounds annotations like `__counted_by`).
-- **Adopt it with no risk.** `safecc` / `safec++ -fsyntax-only` runs next to your existing compiler (gcc, clang, MSVC) and gives you a list of errors. It generates no files, so your build stays as it is.
+- **Adopt it with no risk.** `safecc` / `safec++ -fsyntax-only` runs next to your existing compiler (gcc, clang, MSVC) and gives you a list of errors. It doesn't generate any files, so your build stays as it is.
 - **Or use it as your compiler.** It then adds run-time bounds checks where indexing can't be proven safe at compile time: 0% to 9% overhead in our ports. In C, hot functions can prove their bounds instead (`__bounds_proven`) or opt out with `__unsafe`.
 - **One file at a time.** Checked and unchecked files link together. Code you can't check yet goes in `__unsafe`.
 
