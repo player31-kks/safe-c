@@ -177,6 +177,7 @@ Safe C++ ([all the rules](safe-cxx-rules.md)):
 - No raw memory: `new`, `delete`, pointer math, unchecked casts and unions are refused.
 - A reference, view or iterator can't be used after something moves or frees what it points into.
 - Fields and containers hold owning types or checked view classes, not bare references.
+- One writer or many readers: two references to the same object can't be used to write and read at once ([exclusivity and aliasing](exclusivity.md)).
 - No use after move, and no `*p` on a pointer or optional that may be null without a check.
 - Indexing and iterators are bounds checked by hardened libc++.
 - No mutable globals. A thread gets only what it owns, and shares data through a locked class, an atomic or a `std::shared_ptr<const T>`.
