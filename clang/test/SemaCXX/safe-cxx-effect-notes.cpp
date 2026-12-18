@@ -6,8 +6,9 @@
 // every Safe C++ program and port.
 // REQUIRES: system-darwin
 // RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes %s 2>&1 | FileCheck %s --implicit-check-not=error: --implicit-check-not="no effect note"
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes -DMISSING %s 2>&1 | FileCheck %s --check-prefix=MISSING --implicit-check-not=error:
+// RUN: not %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes -DMISSING %s 2>&1 | FileCheck %s --check-prefix=MISSING --implicit-check-not=error:
 // CHECK: remark: checked the effect notes of {{[1-9][0-9]*}} standard library members, 0 missing
+// MISSING: error: 'std::list::unique' is not allowed in Safe C++: it has no Safe C++ annotations
 // MISSING: remark: no effect note for 'std::list::unique'
 // MISSING: remark: checked the effect notes of {{[0-9]+}} standard library members, 1 missing
 

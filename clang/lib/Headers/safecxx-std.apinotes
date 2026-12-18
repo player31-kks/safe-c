@@ -73,6 +73,7 @@ Namespaces:
         SafeCXXOwns: true
         Methods:
           - {Name: 'expired', SafeCXXMember: allowed}
+          - {Name: 'lock', SafeCXXMember: allowed}
         ThreadAccess: shared_owner
       # Every access is one indivisible step; values go in and out by copy.
       - Name: atomic
@@ -606,6 +607,7 @@ Namespaces:
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'swap', SafeCXXEffect: invalidates}
           - {Name: 'value_or', SafeCXXEffect: invalidates}
+          - {Name: 'has_value', SafeCXXMember: allowed}
       - Name: expected
         SafeCXXOwns: true
         Methods:
@@ -650,6 +652,7 @@ Namespaces:
           - {Name: 'empty', SafeCXXMember: allowed}
           - {Name: 'substr', SafeCXXMember: allowed}
           - {Name: 'remove_prefix', SafeCXXMember: allowed}
+          - {Name: 'compare', SafeCXXMember: allowed}
       - Name: queue
         SafeCXXOwns: true
         Methods:
@@ -930,6 +933,8 @@ Namespaces:
           - {Name: 'bad', SafeCXXMember: allowed}
           - {Name: 'fill', SafeCXXMember: allowed}
           - {Name: 'imbue', SafeCXXMember: allowed}
+          - {Name: 'clear', SafeCXXMember: allowed}
+          - {Name: 'rdstate', SafeCXXMember: allowed}
       - Name: basic_istream
         SafeCXXOwns: false
         Methods:
