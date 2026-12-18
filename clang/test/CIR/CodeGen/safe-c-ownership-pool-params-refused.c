@@ -1,0 +1,195 @@
+// What '_In_pool_of' on a parameter or a result does not allow, and H4/H5:
+// what a struct with '_In_pool' fields may not hold.
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
+// RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -verify %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -triple arm64-apple-macosx13 \
+// RUN: -mllvm -safe-c-ownership=true -mllvm -safe-c-redeclared=false -DDECL -verify=decl %s
+// A file with an error in a declaration is not checked further, so those are
+// under DECL.
+#define _Owned [[clang::annotate_type("safec_owned")]]
+#define _Static [[clang::annotate_type("safec_static")]]
+#define _In_pool [[clang::annotate_type("safec_in_pool")]]
+#define _In_pool_of(p) [[clang::annotate_type("safec_in_pool_of", #p)]]
+#define _Zeroed __attribute__((annotate("safec_zeroed")))
+#define _Take(p) __builtin_safec_take(p)
+#define NULL ((void *)0)
+typedef unsigned long size_t;
+void free(void *_Nullable p);
+struct chunk { struct chunk *_Owned _Nullable next; };
+struct pool { struct chunk *_Owned _Nullable chunks; };
+struct pool *_Owned _Nullable pool_create(void);
+void pool_destroy(struct pool *_Owned p);
+void *_Nullable _In_pool _Zeroed pool_alloc(struct pool *p, size_t n) __attribute__((malloc, alloc_size(2)));
+
+struct node {
+  int value;
+  struct node *_Nullable _In_pool parent;
+};
+
+static void add_child(struct pool *p, struct node *_In_pool_of(p) parent) {
+  struct node *_Nullable n = pool_alloc(p, sizeof *n);
+  if (n)
+    n->parent = parent;
+}
+static struct node *_Nullable _In_pool_of(p) new_node(struct pool *p) {
+  return pool_alloc(p, sizeof(struct node));
+}
+
+// A block of another pool, passed as a block of 'p'.
+void other_pool(void) {
+  struct pool *_Nullable a = pool_create();
+  struct pool *_Nullable b = pool_create();
+  if (a && b) {
+    struct node *_Nullable n = pool_alloc(b, sizeof *n);
+    if (n)
+      add_child(a, n); // expected-error {{argument 2 of 'add_child' is '_In_pool_of(p)', but it is not known to be a block of the pool passed as 'p'; pass a block of that pool (its allocator's result, or an '_In_pool' field of one)}}
+  }
+  if (a)
+    pool_destroy(a);
+  if (b)
+    pool_destroy(b);
+}
+
+// A pointer to a local is in no pool.
+void not_a_block(struct pool *p, struct node *n) {
+  add_child(p, n); // expected-error {{argument 2 of 'add_child' is '_In_pool_of(p)', but it is not known to be a block of the pool passed as 'p'; pass a block of that pool (its allocator's result, or an '_In_pool' field of one)}}
+}
+
+// The owner of a pool may destroy it: never passed next to its blocks.
+void consume(struct pool *_Owned p, struct node *n);
+void owned_handle(void) {
+  struct pool *_Nullable p = pool_create();
+  if (!p)
+    return;
+  struct node *_Nullable n = pool_alloc(p, sizeof *n);
+  if (n)
+    consume(p, n); // expected-error {{'n' is passed to 'consume' after it was passed to 'consume' on line 66}} expected-note {{'n' points into what 'p' owns from here}} expected-note {{'p' is passed to 'consume' here}}
+  else
+    pool_destroy(p);
+}
+#ifdef DECL
+void eat(struct pool *_Owned p, struct node *_In_pool_of(p) n); // decl-error {{'_In_pool_of(p)' names a borrowed pool handle: 'T *p', not '_Owned', '_Resets_pool', '_Static' or '_Unchecked'}}
+
+// H3: no global holds a block (nor any borrow), so none is stored there.
+static struct node *_Nullable keep; // decl-error {{'keep' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never changes, or mark it '__unsafe' if one thread sets it before the others start}} decl-error {{'keep' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns and pass that}}
+void to_global(struct pool *p, struct node *_In_pool_of(p) n) {
+  keep = n;
+}
+
+// H4: a struct with '_In_pool' fields holds no owner, no plain pointer.
+struct owns { struct node *_Nullable _In_pool up; struct chunk *_Owned _Nullable c; }; // decl-error {{a struct with '_In_pool' fields holds only numbers, arrays of numbers, '_In_pool' pointers and structs like it, so nothing in its pool is freed but with the pool; 'c' is an '_Owned' pointer}}
+struct plain { struct node *_Nullable _In_pool up; int *_Nullable q; }; // decl-error {{a struct with '_In_pool' fields holds only numbers, arrays of numbers, '_In_pool' pointers and structs like it, so nothing in its pool is freed but with the pool; 'q' is a pointer that is not '_In_pool'}}
+union u { int i; float f; };
+struct with_union { struct node *_Nullable _In_pool up; union u x; }; // decl-error {{a struct with '_In_pool' fields holds only numbers, arrays of numbers, '_In_pool' pointers and structs like it, so nothing in its pool is freed but with the pool; 'x' is a union}}
+
+// H5: a count is 'const'.
+struct counted { size_t n; char *_Nullable _In_pool __attribute__((counted_by(n))) buf; }; // decl-error {{the count of 'buf' in a struct with '_In_pool' fields is 'const': two pointers to one block could otherwise change its bounds under each other; declare 'n' 'const'}}
+#endif
+
+// H4: a block is not a struct that holds pointers, unless it is a pool struct.
+struct text { const char *_Static _Nullable s; };
+void static_in_block(struct pool *p) {
+  struct text *_Nullable t = pool_alloc(p, sizeof *t); // expected-error {{a block of a pool holds no pointer unless its struct has '_In_pool' fields; allocate this struct with 'malloc' and keep it in an '_Owned' pointer}}
+  (void)t;
+}
+
+// H3: a block leaves through a global, or an untagged result.
+struct node *_Nullable untagged(struct pool *p, struct node *_In_pool_of(p) n) {
+  return n; // expected-error {{this returns a block of the pool of parameter 'p'; declare the result '_In_pool_of(p)'}}
+}
+struct node *_Nullable untagged_first(struct node *_In_pool_of(p) n, struct pool *p) {
+  return n; // expected-error {{this returns a block of the pool of parameter 'p'; declare the result '_In_pool_of(p)'}}
+}
+struct node *_Nullable _In_pool_of(p) wrong_pool(struct pool *p, struct pool *q) {
+  return pool_alloc(q, sizeof(struct node)); // expected-error {{the result is '_In_pool_of(p)': return null or a block of the pool of parameter 'p'}}
+}
+
+// A helper's result ends with its pool.
+int after_destroy(void) {
+  struct pool *_Nullable p = pool_create();
+  if (!p)
+    return 0;
+  struct node *_Nullable n = new_node(p);
+  pool_destroy(p);
+  return n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 113}} expected-note@-2 {{'n' points into what 'p' owns from here}} expected-note@-1 {{'p' is passed to 'pool_destroy' here}}
+}
+
+// A function given a pool for '_In_pool_of' parameters changes it only by
+// its allocator, since its callers keep their blocks across the call.
+void trim(struct pool *p, struct node *_In_pool_of(p) n) {
+  free(_Take(p->chunks)); // expected-error {{'p' is the pool of an '_In_pool_of' parameter or result, so its callers keep their blocks of it; change it only by its allocator or a function that takes it the same way}}
+  n->value = 1;
+}
+void reset_chunks(struct pool *p);
+void trim_call(struct pool *p, struct node *_In_pool_of(p) n) {
+  reset_chunks(p); // expected-error {{'p' is the pool of an '_In_pool_of' parameter or result, so its callers keep their blocks of it; change it only by its allocator or a function that takes it the same way}}
+  n->value = 1;
+}
+
+// Two pool handles: the block is in one, the store is into the other.
+void two_handles(struct pool *p, struct pool *q, struct node *_In_pool_of(p) a) {
+  struct node *_Nullable b = pool_alloc(q, sizeof *b);
+  if (b)
+    b->parent = a; // expected-error {{'a' is in the pool of parameter 'p', but the struct holding 'parent' is in the pool of parameter 'q'; allocate it from the struct's pool}}
+}
+
+// A call through a pointer has no parameter names.
+void call_through(void (*_Nullable f)(struct pool *p, struct node *_In_pool_of(p) n), struct pool *p, struct node *_In_pool_of(p) n) {
+  if (f)
+    f(p, n); // expected-error {{an '_In_pool_of' parameter names its pool by name, which a call through a pointer does not have; call the function by name}}
+}
+
+#ifdef DECL
+// Every declaration says the same.
+void redeclared(struct pool *p, struct node *n);
+void redeclared(struct pool *p, struct node *_In_pool_of(p) n) {} // decl-error {{every declaration of 'redeclared' says the same '_In_pool_of'}} decl-error@-0 {{an earlier declaration marks this parameter differently}}
+#endif
+
+// H1, one owner: an owned handle is moved, never copied.
+int copied_owner(void) {
+  struct pool *_Nullable p = pool_create();
+  if (!p)
+    return 0;
+  struct pool *_Owned q = p;
+  struct node *_Nullable n = pool_alloc(q, sizeof *n);
+  pool_destroy(p); // expected-error {{'p' is passed to 'pool_destroy' after it was moved on line 153}} expected-note@-2 {{'p' is moved here}}
+  pool_destroy(q);
+  return n ? n->value : 0;
+}
+
+// A pool parameter is never given another value: its blocks would change pool.
+void reassigned(struct pool *p, struct pool *q, struct node *_In_pool_of(p) n) {
+  p = q; // expected-error {{'p' is the pool of an '_In_pool_of' parameter or result; it is not given another value}}
+  add_child(p, n);
+}
+
+// A local handle given another value names another pool from then on.
+void local_handle(struct pool *a, struct pool *b) {
+  struct pool *h = a;
+  struct node *_Nullable n = pool_alloc(h, sizeof *n);
+  h = b;
+  struct node *_Nullable m = pool_alloc(h, sizeof *m);
+  if (n && m)
+    m->parent = n; // expected-error {{'n' is in the pool of parameter 'a', but the struct holding 'parent' is in the pool of parameter 'b'; allocate it from the struct's pool}}
+}
+
+// At a merge, a block of a pool ended on one path is ended.
+int merged(int k) {
+  struct pool *_Nullable p = pool_create();
+  if (!p)
+    return 0;
+  struct node *_Nullable n = pool_alloc(p, sizeof *n);
+  if (k) {
+    pool_destroy(p);
+    p = NULL;
+  }
+  int v = n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 183}} expected-note@-5 {{'n' points into what 'p' owns from here}} expected-note@-3 {{'p' is passed to 'pool_destroy' here}}
+  if (p)
+    pool_destroy(p);
+  return v;
+}
+
+// Tags are by name: two pool parameters are two pools, even if one is passed twice.
+void two_names(struct pool *p, struct pool *q, struct node *_In_pool_of(q) n) {
+  add_child(p, n); // expected-error {{argument 2 of 'add_child' is '_In_pool_of(p)', but it is not known to be a block of the pool passed as 'p'; pass a block of that pool (its allocator's result, or an '_In_pool' field of one)}}
+}
