@@ -67,7 +67,7 @@ int get_keeps() {
   b.grow();
   b.grow();
   int &e = b.get(0); // nonotes-error {{'e' points into 'b', which a later call may move or free before 'e' is used}}
-  int &f = b.get(1); // nonotes-note {{this call may move or free what 'b' holds}}
+  int &f = b.get(1); // nonotes-note {{no notes for 'lib::bag::get', so the checker assumes it may move or free what 'b' holds}}
   return e + f; // nonotes-note {{'e' is used here}}
 }
 
@@ -75,7 +75,7 @@ int grow_ends() {
   lib::bag<int> b;
   b.grow();
   int &e = b.get(0); // notes-error {{'e' points into 'b', which a later call may move or free before 'e' is used}} nonotes-error {{'e' points into 'b', which a later call may move or free before 'e' is used}}
-  b.grow(); // notes-note {{this call may move or free what 'b' holds}} nonotes-note {{this call may move or free what 'b' holds}}
+  b.grow(); // notes-note {{this call may move or free what 'b' holds}} nonotes-note {{no notes for 'lib::bag::grow', so the checker assumes it may move or free what 'b' holds}}
   return e; // notes-note {{'e' is used here}} nonotes-note {{'e' is used here}}
 }
 

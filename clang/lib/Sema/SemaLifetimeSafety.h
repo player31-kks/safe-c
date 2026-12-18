@@ -967,6 +967,30 @@ private:
     reportUseNote(Use);
   }
 
+  // A library method (in a system header, not std) with no SafeCXXEffect note: the
+  // checker takes the worst case for it, not what it is known to do, so the
+  // message says that, naming the method as the notes would ('tp::vec::erase').
+  // Empty for anything else.
+  std::string unnotedLibraryMethod(const Expr *Call) {
+    const auto *CE = dyn_cast_or_null<CallExpr>(Call);
+    const auto *MD =
+        CE ? dyn_cast_or_null<CXXMethodDecl>(CE->getDirectCallee()) : nullptr;
+    if (!MD || MD->hasAttr<SafeCXXEffectAttr>() || !MD->getIdentifier())
+      return "";
+    SourceManager &SM = S.getSourceManager();
+    if (!SM.isInSystemHeader(SM.getExpansionLoc(MD->getLocation())))
+      return "";
+    const CXXRecordDecl *RD = MD->getParent();
+    // The std notes are the compiler's own: a std member left out of them
+    // (list::pop_front) is left out on purpose.
+    if (lifetimes::isInStlNamespace(RD))
+      return "";
+    std::string Class = RD->getQualifiedNameAsString();
+    if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+      Class = Spec->getSpecializedTemplate()->getQualifiedNameAsString();
+    return Class + "::" + MD->getNameAsString();
+  }
+
   // Safe C++ users meet this error first and most: say what dangles (the
   // reference, not the container), what the call may do, and the fix, in
   // plain words instead of "is later invalidated".
@@ -1055,6 +1079,13 @@ private:
                     "this temporary's destructor may change what %0 holds "
                     "when it runs"))
           << Container << InvalidationExpr->getSourceRange();
+    else if (std::string Name = unnotedLibraryMethod(InvalidationExpr);
+             !Name.empty())
+      S.Diag(InvalidationExpr->getExprLoc(),
+             Custom(DiagnosticIDs::CLASS_NOTE,
+                    "no notes for '%0', so the checker assumes it may move "
+                    "or free what %1 holds; describe it in API notes"))
+          << Name << Container << InvalidationExpr->getSourceRange();
     else
       S.Diag(InvalidationExpr->getExprLoc(),
              Custom(DiagnosticIDs::CLASS_NOTE,

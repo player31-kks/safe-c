@@ -330,9 +330,14 @@ Namespaces:
 On an owner's methods, the `SafeCXXEffect` key says what a call does to the elements: `reads` (it hands out or reads
 elements, like `at` or `begin`: a borrow of the object survives it), `keeps-elements` (it adds or relinks elements and
 moves none, like `std::list::push_back`: a reference to an element survives it, an iterator does not) or `invalidates`.
-A non-const method with no entry ends every borrow into the object. `safecxx-std.apinotes` states these for the std
-containers and iterators, and is the only place the compiler learns them: a std member with no entry gets the worst
-case. Writing `[[clang::safe_cxx_effect]]` in checked code is refused.
+A non-const method with no entry ends every borrow into the object, and the error names it: "no notes for
+'mylib::Vec::resize', so the checker assumes it may move or free what 'v' holds". `safecxx-std.apinotes` states these
+for the std containers and iterators, and is the only place the compiler learns them for std: a std member with no
+entry gets the worst case. A library states them for its own classes in its own API notes, with the same keys and the
+same meaning; only a note on a method in a system header counts. Writing `[[clang::safe_cxx_effect]]` in checked code
+is refused. A library's own iterator class is not yet tracked like a std iterator, so `it = v.erase(it)` on one is
+still refused: loop over indexes, or keep the elements in a std container. A raw pointer from an owner's method stays
+refused whatever the notes say.
 
 ```yaml
       - Name: Vec

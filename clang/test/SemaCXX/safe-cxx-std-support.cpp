@@ -43,7 +43,7 @@ int element_field(lib::box<Pair> &b) {
 
 int element_gone(lib::box<lib::box<int>> &b) { // expected-error {{'r' points into 'b', which a later call may move or free before 'r' is used}}
   int &r = b.get().get();
-  b.get().clear(); // expected-note {{this call may move or free what 'b' holds}}
+  b.get().clear(); // expected-note {{no notes for 'lib::box::clear', so the checker assumes it may move or free what 'b' holds; describe it in API notes}}
   return r;        // expected-note {{'r' is used here}}
 }
 

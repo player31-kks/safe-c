@@ -69,7 +69,7 @@ int view_then_push() {
   lib::vec<int> v;
   v.push_back(1);
   lib::array_ref<int> r(v); // expected-error {{'r' points into 'v', which a later call may move or free before 'r' is used}}
-  v.push_back(2); // expected-note {{this call may move or free what 'v' holds}}
+  v.push_back(2); // expected-note {{no notes for 'lib::vec::push_back', so the checker assumes it may move or free what 'v' holds}}
   return sum(r); // expected-note {{'r' is used here}}
 }
 
@@ -77,7 +77,7 @@ int element_then_push() {
   lib::vec<int> v;
   v.push_back(1);
   int &e = v[0]; // expected-error {{'e' points into 'v', which a later call may move or free before 'e' is used}}
-  v.push_back(2); // expected-note {{this call may move or free what 'v' holds}}
+  v.push_back(2); // expected-note {{no notes for 'lib::vec::push_back', so the checker assumes it may move or free what 'v' holds}}
   return e; // expected-note {{'e' is used here}}
 }
 
