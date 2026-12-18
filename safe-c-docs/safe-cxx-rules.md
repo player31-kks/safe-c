@@ -329,8 +329,11 @@ std method with no `SafeCXXEffect` is `allowed` (checked code may call it; it ch
 or `banned`. Checked code that calls a std member by name with neither is refused. `SafeCXXOwns` on a std class is
 `true` when the class holds no reference into anything it was built from (its constructors copy or move in); it then
 holds a borrow only through its type arguments, so `std::vector<std::string_view>` does. `false` says the class holds
-one: `std::error_code` points at its category. A std class with neither note is taken to hold a borrow, unless it has
-no data at all (a comparator, a tag) or is a view or an iterator.
+one. A std class with neither note is taken to hold a borrow, unless it has no data at all (a comparator, a tag) or is
+a view or an iterator. `SafeCXXKind: immutable_view` is a view of an object nobody changes once it is built:
+`std::error_code` is one, of its category. It may not outlive a local category, but a function may return one tied to
+no argument (a code from `std::generic_category()`), and `std::expected<T, std::error_code>` is tracked as a container
+of it, as `std::optional<std::string_view>` is.
 
 A class that is neither a container nor a view (an event, an executor) is `TrustedInterface: true`: checked code may
 call its methods, it promises nothing about elements, and its own fields count as holding no borrows. A lock class in a

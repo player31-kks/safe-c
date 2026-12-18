@@ -146,7 +146,7 @@ int map_insert() {
 }
 int set_emplace() {
   std::set<int> s;
-  const int &b = s.front_for_test();
+  const int &b = s.front_for_test(); // expected-error {{'std::set::front_for_test' is not allowed in Safe C++: it has no Safe C++ annotations}}
   s.emplace(2);
   return b;
 }

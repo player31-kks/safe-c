@@ -719,6 +719,7 @@ template <> struct ScalarEnumerationTraits<SafeCXXKind> {
   static void enumeration(IO &IO, SafeCXXKind &K) {
     IO.enumCase(K, "owner", SafeCXXKind::Owner);
     IO.enumCase(K, "view", SafeCXXKind::View);
+    IO.enumCase(K, "immutable_view", SafeCXXKind::ImmutableView);
   }
 };
 

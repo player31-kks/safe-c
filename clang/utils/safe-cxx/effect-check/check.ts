@@ -462,7 +462,34 @@ const SPIKE = join(REPO, "clang/utils/safe-cxx/spike");
 // must fail, not pass with nothing checked.
 const MIN_COVERAGE_FILES = 2500;
 
+// The streams count as owning only because checked code cannot point them at
+// a buffer or stream it chose: a stream noted SafeCXXOwns: true while one of
+// these members lacks a banned note would let a stream outlive its buffer.
+const STREAM_BANS: Record<string, string[]> = {
+  ios_base: ["register_callback"],
+  basic_ios: ["rdbuf", "tie", "set_rdbuf", "init", "move", "swap"],
+  basic_istream: ["swap"],
+  basic_ostream: ["swap"],
+  basic_iostream: ["swap"],
+};
+
+function streamBanProblems(): string[] {
+  const y = Bun.YAML.parse(require("fs").readFileSync(NOTES, "utf8")) as any;
+  const std = (y.Namespaces ?? []).find((n: any) => n.Name === "std");
+  const out: string[] = [];
+  for (const [cls, need] of Object.entries(STREAM_BANS)) {
+    const t = (std?.Tags ?? []).find((t: any) => t.Name === cls);
+    if (t?.SafeCXXOwns !== true) continue;
+    for (const m of need)
+      if (!(t.Methods ?? []).some((x: any) => x.Name === m && x.SafeCXXMember === "banned"))
+        out.push(`std::${cls} is noted owning but '${m}' has no banned note`);
+  }
+  return out;
+}
+
 async function coverage(): Promise<boolean> {
+  const streams = streamBanProblems();
+  for (const p of streams) console.log(`  STREAM BAN MISSING ${p}`);
   const { readdirSync, existsSync } = require("fs");
   const files: { src: string; cwd?: string }[] = [];
   for (const d of ["good", "bad", "trap"])
@@ -504,7 +531,7 @@ async function coverage(): Promise<boolean> {
   for (const f of silent.slice(0, 10)) console.log(`  NOT CHECKED ${f}`);
   const few = files.length < MIN_COVERAGE_FILES;
   if (few) console.log(`  only ${files.length} files, expected at least ${MIN_COVERAGE_FILES}`);
-  return !(missing.size || undecided.size || silent.length || few || calls === 0);
+  return !(missing.size || undecided.size || silent.length || few || calls === 0 || streams.length);
 }
 
 async function main() {

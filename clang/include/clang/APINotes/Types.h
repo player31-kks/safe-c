@@ -55,6 +55,10 @@ enum class RetainCountConventionKind {
 enum class SafeCXXKind : uint8_t {
   Owner, ///< owns what it holds, as [[gsl::Owner]] (a container)
   View,  ///< borrows what it refers to, as [[gsl::Pointer]] (a view)
+  /// A view of an object nobody changes once it is built (an error category):
+  /// a library function may return one tied to no argument, since the static
+  /// it then points at is never written.
+  ImmutableView,
 };
 
 /// Safe C++ thread rules for a type (see SafeCXXThreadAttr).

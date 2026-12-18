@@ -36,6 +36,22 @@ Namespaces:
       - Name: owned_op
         SafeCXXKind: owner
         ThreadAccess: movable
+  # What safecxx-std.apinotes says of the real classes these mocks stand for.
+  - Name: std
+    Tags:
+      - Name: vector
+        SafeCXXOwns: true
+        Methods:
+          - Name: push_back
+            SafeCXXEffect: invalidates
+      - Name: shared_ptr
+        SafeCXXOwns: true
+      - Name: mutex
+        SafeCXXOwns: true
+      - Name: lock_guard
+        SafeCXXKind: view
+      - Name: scoped_lock
+        SafeCXXKind: view
 
 //--- sys/coroutine
 #pragma clang system_header

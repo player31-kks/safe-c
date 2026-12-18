@@ -57,7 +57,7 @@ void user(std::vector<Node> &v) { // expected-error {{points into 'v'}}
   mine(v, v[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 void other_member(std::vector<Node> &v) { // expected-error {{points into 'v'}}
-  v.append(v[0]); // expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  v.append(v[0]); // expected-error {{'std::vector::append' is not allowed in Safe C++: it has no Safe C++ annotations}} expected-error {{an argument that overlaps a mutable reference argument is not allowed in Safe C++}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 // Refused: a view of the container pushed into it.
 void views(std::vector<std::span<Node>> v) {

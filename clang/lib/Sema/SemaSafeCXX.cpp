@@ -5170,6 +5170,22 @@ public:
           ban(S, Args[I]->getBeginLoc(),
               "a char array that may lack a terminator handed to std::filesystem::path",
               "pass a string literal or a std::string");
+    // A stream built on a stream buffer checked code chose would point at
+    // it. safecxx-std.apinotes counts the streams as owning only because
+    // nothing can point them at anything (rdbuf, tie and the rest are banned
+    // there); this refuses the constructors the notes cannot name.
+    if (const auto *CD = dyn_cast<CXXConstructorDecl>(FD)) {
+      StringRef N = stdRecordName(CD->getParent());
+      if ((N == "basic_ios" || N == "basic_istream" || N == "basic_ostream" ||
+           N == "basic_iostream") &&
+          llvm::any_of(CD->parameters(), [](const ParmVarDecl *P) {
+            return P->getType()->isPointerType();
+          }))
+        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+            "a stream built on a stream buffer",
+            "use a std::ifstream, std::ofstream or std::stringstream, which "
+            "owns its buffer");
+    }
     // std::inserter(v, pos) inserts at a position nothing checks, and
     // v.end() as pos overlaps v itself: refused, like insert at an iterator.
     if (calledName(FD) == "inserter" ||
@@ -5197,7 +5213,10 @@ public:
       return lifetimes::paramIsLifetimeBound(*P);
     };
     QualType R = FD->getReturnType();
+    // A view of an object nobody changes (an error_code's category) may be
+    // tied to no argument: the static it then points at is never written.
     if ((R->isReferenceType() || containsBorrow(R)) &&
+        !(!R->isReferenceType() && lifetimes::isSafeCXXImmutableView(R)) &&
         !(MD &&
           (MD->isCopyAssignmentOperator() || MD->isMoveAssignmentOperator())) &&
         !llvm::any_of(FD->parameters(), Bound) &&

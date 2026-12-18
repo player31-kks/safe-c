@@ -905,6 +905,9 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
     else
       D->addAttr(PointerAttr::CreateImplicit(S.Context, nullptr));
   }
+  if (Info.SafeCXXKindInfo == api_notes::SafeCXXKind::ImmutableView &&
+      !D->hasAttr<SafeCXXImmutableViewAttr>())
+    D->addAttr(SafeCXXImmutableViewAttr::CreateImplicit(S.Context));
   // A plain library class, as if [[clang::trusted_interface]] were written on
   // it; trusted only in a system header (isSafeCXXLibraryClass checks).
   if (Info.TrustedInterface && !D->hasAttr<TrustedInterfaceAttr>())

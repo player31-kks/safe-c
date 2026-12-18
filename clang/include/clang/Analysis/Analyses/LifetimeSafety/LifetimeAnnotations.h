@@ -432,6 +432,11 @@ bool isSafeCXXOwnerPrivateBase(const CXXRecordDecl *RD,
 // its template arguments.
 bool containsSafeCXXBorrow(QualType T);
 
+// Safe C++: whether T is a std view whose referent nobody changes once built
+// (SafeCXXKind: immutable_view), or a std container of one: a library
+// function may return it tied to no argument.
+bool isSafeCXXImmutableView(QualType T);
+
 // Safe C++: the SafeCXXOwns API note of a std class (or the template it was
 // made from), if it has one in a system header.
 std::optional<bool> getSafeCXXOwnsNote(const CXXRecordDecl *RD);

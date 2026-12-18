@@ -3506,6 +3506,15 @@ def SafeCXXMember : InheritableAttr {
 // Safe C++: whether a library class owns its data (holds no reference into
 // anything it was built from) or holds a borrow. Stated only through API
 // notes (SafeCXXOwns); a std class without it is taken to hold a borrow.
+// Safe C++: a std view class whose referent nobody changes once it is built
+// (SafeCXXKind: immutable_view in safecxx-std.apinotes).
+def SafeCXXImmutableView : InheritableAttr {
+  let Spellings = [];
+  let SemaHandler = 0;
+  let Subjects = SubjectList<[Record]>;
+  let Documentation = [InternalOnly];
+}
+
 def SafeCXXOwns : InheritableAttr {
   let Spellings = [];
   let SemaHandler = 0;

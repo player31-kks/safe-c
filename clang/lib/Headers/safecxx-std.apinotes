@@ -236,6 +236,10 @@ Namespaces:
           - {Name: 'reverse', SafeCXXEffect: keeps-elements}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          # Called, they end every borrow into the list (no effect note).
+          - {Name: 'pop_front', SafeCXXMember: allowed}
+          - {Name: 'pop_back', SafeCXXMember: allowed}
+          - {Name: 'swap', SafeCXXMember: allowed}
           # Kept only without a comparison: a user's comparison may be
           # handed non-const elements and change them.
           - Name: sort
@@ -811,16 +815,23 @@ Namespaces:
       - Name: error_category
         SafeCXXOwns: true
       # error_code and error_condition point at their category, which the caller
-      # owns (a user category may be a local).
+      # owns (a user category may be a local): they are views of the category they
+      # were built from. One from generic_category() or make_error_code(errc)
+      # borrows nothing a caller can free. A category is never changed once
+      # built, so a library function may return one tied to no argument
+      # (immutable_view).
       - Name: error_code
+        SafeCXXKind: immutable_view
         SafeCXXOwns: false
         Methods:
           - {Name: 'message', SafeCXXMember: allowed}
           - {Name: 'value', SafeCXXMember: allowed}
       - Name: error_condition
+        SafeCXXKind: immutable_view
         SafeCXXOwns: false
-      # Holds an error_code.
+      # Holds an error_code, so it is a view of its category too.
       - Name: system_error
+        SafeCXXKind: immutable_view
         SafeCXXOwns: false
       # Threads and locks: they hold OS handles and shared state, nothing they were
       # built from. Locking by hand is refused: lock with scoped_lock in a monitor.
@@ -909,11 +920,17 @@ Namespaces:
           - {Name: 'is', SafeCXXMember: allowed}
       - Name: numpunct
         SafeCXXOwns: true
-      # Streams: a stream base holds a pointer to a stream buffer it was given
-      # (rdbuf). A file or string stream owns its buffer.
+      # Streams: a stream base holds a pointer to the stream buffer it was given
+      # and to the stream tie() names. They count as owning ONLY because checked
+      # code cannot point them at anything: rdbuf, tie, set_rdbuf, init, move
+      # and swap are banned below, register_callback too, and Sema refuses a
+      # stream constructor taking a basic_streambuf * (checkStreamBinding). The
+      # effects gate fails if a stream is owning while one of these bans is
+      # missing. A file or string stream owns its buffer.
       - Name: ios_base
-        SafeCXXOwns: false
+        SafeCXXOwns: true
         Methods:
+          - {Name: 'register_callback', SafeCXXMember: banned}
           - {Name: 'flags', SafeCXXMember: allowed}
           - {Name: 'precision', SafeCXXMember: allowed}
           - {Name: 'setf', SafeCXXMember: allowed}
@@ -923,10 +940,17 @@ Namespaces:
           - {Name: 'sync_with_stdio', SafeCXXMember: banned}
         Tags:
           - Name: failure
+            SafeCXXKind: immutable_view
             SafeCXXOwns: false
       - Name: basic_ios
-        SafeCXXOwns: false
+        SafeCXXOwns: true
         Methods:
+          - {Name: 'rdbuf', SafeCXXMember: banned}
+          - {Name: 'tie', SafeCXXMember: banned}
+          - {Name: 'set_rdbuf', SafeCXXMember: banned}
+          - {Name: 'init', SafeCXXMember: banned}
+          - {Name: 'move', SafeCXXMember: banned}
+          - {Name: 'swap', SafeCXXMember: banned}
           - {Name: 'eof', SafeCXXMember: allowed}
           - {Name: 'fail', SafeCXXMember: allowed}
           - {Name: 'good', SafeCXXMember: allowed}
@@ -936,12 +960,14 @@ Namespaces:
           - {Name: 'clear', SafeCXXMember: allowed}
           - {Name: 'rdstate', SafeCXXMember: allowed}
       - Name: basic_istream
-        SafeCXXOwns: false
+        SafeCXXOwns: true
         Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
           - {Name: 'read', SafeCXXMember: allowed}
       - Name: basic_ostream
-        SafeCXXOwns: false
+        SafeCXXOwns: true
         Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
           - {Name: 'write', SafeCXXMember: allowed}
           - {Name: 'flush', SafeCXXMember: allowed}
       - Name: basic_streambuf
@@ -1086,7 +1112,9 @@ Namespaces:
       - Name: bad_variant_access
         SafeCXXOwns: true
       - Name: basic_iostream
-        SafeCXXOwns: false
+        SafeCXXOwns: true
+        Methods:
+          - {Name: 'swap', SafeCXXMember: banned}
       - Name: partial_ordering
         SafeCXXOwns: true
       # Policy and tag classes hold no data. They are noted because a class
@@ -1176,6 +1204,7 @@ Namespaces:
             SafeCXXOwns: true
           # Holds an error_code (see error_code).
           - Name: filesystem_error
+            SafeCXXKind: immutable_view
             SafeCXXOwns: false
       - Name: ranges
         Tags:

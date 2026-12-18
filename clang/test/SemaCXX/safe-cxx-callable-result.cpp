@@ -155,6 +155,7 @@ int not_fn_temporary() {
 }
 // expected-error@#n1 {{temporary object does not live long enough}}
 // expected-error@#n1 {{'not_fn' is not allowed in Safe C++}}
+// expected-error@#n1 {{a temporary of a class that holds a borrow is not allowed in Safe C++}}
 // expected-warning@#n1 {{will be destroyed at the end of the full-expression}}
 // expected-note@#n1 {{temporary object is destroyed here}}
 // expected-note@#n1use {{later used here}}

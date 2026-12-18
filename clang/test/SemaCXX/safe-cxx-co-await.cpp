@@ -305,7 +305,7 @@ struct Holder {
 // A user-written awaiter, even under a library promise that awaits anything.
 struct Mine {
   bool await_ready() const { return true; }
-  template <class H> void await_suspend(H) const {} // expected-error {{std::coroutine_handle is not allowed in Safe C++}}
+  template <class H> void await_suspend(H) const {} // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{a parameter whose type holds a borrow inside a class is not allowed in Safe C++}}
   int await_resume() const { return 1; }
 };
 lib::open_task user_awaiter() {
@@ -313,7 +313,7 @@ lib::open_task user_awaiter() {
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}}
+  std::coroutine_handle<> h; // expected-error {{std::coroutine_handle is not allowed in Safe C++}} expected-error {{'coroutine_handle' is not allowed in Safe C++}} expected-error {{a variable whose type holds a borrow inside a class}} expected-error {{a temporary of a class that holds a borrow}}
   return h.address() ? 1 : 0; // expected-error {{'address' is not allowed in Safe C++}}
 }
 
