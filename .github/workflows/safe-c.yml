@@ -346,7 +346,9 @@ jobs:
         # requests merged since the previous release. Whichever platform finishes first creates the release.
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            { cat "safe-c-docs/releases/$GITHUB_REF_NAME.md" 2>/dev/null
+            # A missing notes file used to end this step silently (cat failing under bash -e).
+            test -f "safe-c-docs/releases/$GITHUB_REF_NAME.md" || { echo "::error::write safe-c-docs/releases/$GITHUB_REF_NAME.md before tagging"; exit 1; }
+            { cat "safe-c-docs/releases/$GITHUB_REF_NAME.md"
               printf '\n## Install\n\n`brew install safe-c-project/tap/safe-c`, or unpack a package below and run `bin/safecc` (C) or `bin/safec++` (C++).\n\n'
               gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" -q .body || true
             } > notes.md
