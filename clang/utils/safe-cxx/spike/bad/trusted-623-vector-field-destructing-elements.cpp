@@ -1,4 +1,4 @@
-// expect: a raw pointer, view, mutable or union field of an __unsafe class in a checked member
+// expect: 'v_' is a raw pointer, view, mutable or union field of an __unsafe class, used in a checked member; the class's __unsafe members are what keep it valid, and the checker does not follow it [SCX0202]
 // A std::vector field of trusted objects whose destructors may read a borrow
 // stays a raw field: destroying or clearing the vector runs one element's
 // destructor while another may still borrow what it frees (T14).

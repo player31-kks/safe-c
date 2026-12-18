@@ -17,7 +17,7 @@ const cstr = (lits: string) =>
   [...lits.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join("")
     .replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
 
-type Entry = { num: number; code: string; name: string; error: string; notes: string[]; doc: string };
+type Entry = { num: number; code: string; name: string; error: string; notes: string[]; doc: string; unsafeSubject: boolean };
 const def = readFileSync(defPath, "utf8");
 const lit = String.raw`(?:"(?:[^"\\]|\\.)*"\s*)+`;
 const re = new RegExp(String.raw`((?:^//[^\n]*\n)*)^SCX\(\s*(\d+)\s*,\s*(\w+)\s*,\s*(${lit}),\s*(${lit})\)`, "gm");
@@ -27,8 +27,10 @@ for (const m of def.matchAll(re)) {
   const num = Number(m[2]);
   // "// doc:" lines above an entry go into the doc as more detail.
   const doc = [...m[1].matchAll(/^\/\/ doc: ?(.*)$/gm)].map((d) => d[1]).join(" ");
+  // "// unsafe-subject" marks a rule about code that is already __unsafe: only its fixes may name __unsafe.
+  const unsafeSubject = /^\/\/ unsafe-subject$/m.test(m[1]);
   entries.push({ num, code: "SCX" + String(num).padStart(4, "0"), name: m[3], error: cstr(m[4]),
-    notes: cstr(m[5]).split("\n").filter(Boolean), doc });
+    notes: cstr(m[5]).split("\n").filter(Boolean), doc, unsafeSubject });
 }
 // Every SCX( line must have parsed: a typo would otherwise drop a code from the doc without a word.
 const lines = (def.match(/^SCX\(/gm) ?? []).length;
@@ -41,8 +43,9 @@ for (const e of entries) {
   if (!/; /.test(e.error)) problems.push(`${e.code} error has no "; why" clause`);
   if (/—|\byet\b/.test(e.error + " " + e.notes.join(" ")))
     problems.push(`${e.code} has an em-dash or "yet"`);
-  // A fix never says to opt out of the checks.
-  if (/__unsafe|-fsafe-cxx|-fno-|not Safe C\+\+/.test(e.notes.join(" ")))
+  // A fix never says to opt out of the checks. A rule about __unsafe code may name __unsafe in its fixes.
+  const notes = e.notes.join(" ");
+  if (/-fsafe-cxx|-fno-|not Safe C\+\+/.test(notes) || (!e.unsafeSubject && /__unsafe/.test(notes)))
     problems.push(`${e.code} suggests __unsafe, a flag or a file outside Safe C++`);
 }
 

@@ -20,7 +20,10 @@
 //   Error  what is wrong, naming the user's declaration where the call site
 //          has it; then "; " and why it is unsafe, as one plain clause.
 //   Notes  the fixes, separated by \n. A fix never suggests __unsafe, a file
-//          built without Safe C++, or turning a check off.
+//          built without Safe C++, or turning a check off. The one exception:
+//          an entry whose rule is about code that is already __unsafe has a
+//          "// unsafe-subject" line just above it, and its fixes may name
+//          __unsafe. The docs gate refuses __unsafe in every other entry.
 //
 //===----------------------------------------------------------------------===//
 
@@ -987,5 +990,70 @@ SCX(199, GlobalBuiltAtRunTime,
     "that is not built at that point",
     "make it constexpr\n"
     "or a static inside the function that needs it")
+
+// __unsafe classes and the raw storage of owner classes: the code these rules
+// are about is already __unsafe, so their fixes may name it.
+// unsafe-subject
+SCX(200, UnsafeClassCheckedBase,
+    "'%0' is __unsafe but its base '%1' is not; a conversion to '%1' would "
+    "drop what the object borrows, and the base's public members would "
+    "reach state the class's unchecked code relies on",
+    "hold '%1' as a field instead of a base\n"
+    "?2 or mark '%1' __unsafe too")
+// unsafe-subject
+SCX(201, CheckedClassDerivesUnsafe,
+    "'%0' derives from the __unsafe class '%1' and is checked; it would "
+    "reach the fields that the base's unchecked code relies on",
+    "hold '%1' as a field instead of a base\n"
+    "or mark '%0' __unsafe too")
+// unsafe-subject
+SCX(202, UnsafeClassRawFieldInCheckedMember,
+    "'%0' is a raw pointer, view, mutable or union field of an __unsafe "
+    "class, used in a checked member; the class's __unsafe members are "
+    "what keep it valid, and the checker does not follow it",
+    "move this use into a member marked __unsafe\n"
+    "or call a member marked __unsafe that does it")
+// unsafe-subject
+SCX(203, OwnerRawStorageInCheckedCode,
+    "'%0' is the raw storage of a [[gsl::Owner]] class, used in checked "
+    "code; what is live in it is the class's own invariant, and a checked "
+    "copy of the pointer could be freed twice",
+    "touch it only in methods marked __unsafe\n"
+    "or call a method of the class that does")
+// unsafe-subject
+SCX(204, OwnerMemberExplicitSpecialization,
+    "'%0' is an explicit specialization of a member of the [[gsl::Owner]] "
+    "class '%1'; it is not the class's own code, but it would reach the "
+    "fields that code keeps right",
+    "add the case to the class itself\n"
+    "or mark the specialization __unsafe")
+// unsafe-subject
+SCX(205, UnsafeViewClassConstructor,
+    "the constructor of the view class '%0' is __unsafe; the constructor "
+    "says what the view borrows, so it must be checked",
+    "remove __unsafe from the constructor")
+
+// Monitors.
+SCX(206, MonitorWithFriends,
+    "monitor '%0' has friends; a friend reaches its fields without the lock",
+    "remove the friend and add a method that takes the lock")
+SCX(207, MonitorWithBase,
+    "monitor '%0' has a base class; the base's members are not guarded by "
+    "the monitor's lock",
+    "hold the base as a private field")
+SCX(208, MonitorFieldNotPrivate,
+    "monitor field '%0' is not private; other code would reach it without "
+    "the lock",
+    "make it private and add a method that takes the lock")
+SCX(209, MonitorStaticMethod,
+    "'%0' is a static method in a monitor; it reaches the monitor's fields "
+    "without its lock",
+    "make it a method that takes the lock\n"
+    "or move it out of the class")
+SCX(210, MonitorParamSharedAcrossThreads,
+    "monitor method parameter '%0' of type '%1' may still be reached by "
+    "another thread; the method would share it across threads",
+    "pass an owned value (by value)\n"
+    "or an atomic, a monitor or a std::shared_ptr<const T>")
 
 #undef SCX

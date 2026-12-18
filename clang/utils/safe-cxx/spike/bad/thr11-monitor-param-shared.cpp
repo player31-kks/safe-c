@@ -1,4 +1,4 @@
-// expect: a monitor method parameter another thread may still reach
+// expect: monitor method parameter 'p' of type 'std::shared_ptr<int>' may still be reached by another thread; the method would share it across threads [SCX0210]
 #include <atomic>
 #include <condition_variable>
 #include <memory>

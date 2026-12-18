@@ -1,4 +1,4 @@
-// expect: an explicit specialization of a [[gsl::Owner]] class's member
+// expect: 'fixed_vec' is an explicit specialization of a member of the [[gsl::Owner]] class 'fixed_vec'; it is not the class's own code, but it would reach the fields that code keeps right [SCX0204]
 // Red team 2 a03: A user explicit specialization of an owner's constructor sets its count.
 // explicit specialization of a member (the constructor) written by the user sets the count
 // A [[gsl::Owner]] container with inline storage in an anonymous union.

@@ -1,4 +1,4 @@
-// expect: a base of an __unsafe class that is not __unsafe
+// expect: 'Bag' is __unsafe but its base 'std::vector<std::string_view>' is not; a conversion to 'std::vector<std::string_view>' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on [SCX0200]
 // An __unsafe class may not derive from a std type: its members would give
 // the object borrows the checker never sees (push_back of a view).
 #include <string>

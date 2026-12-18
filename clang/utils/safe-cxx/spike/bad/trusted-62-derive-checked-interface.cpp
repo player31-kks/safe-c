@@ -1,4 +1,4 @@
-// expect: a base of an __unsafe class that is not __unsafe
+// expect: 'Impl' is __unsafe but its base 'IGet' is not; a conversion to 'IGet' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on [SCX0200]
 // An __unsafe class may not derive from a checked interface: converting to it
 // drops every borrow the object holds.
 #include <memory>

@@ -1,4 +1,4 @@
-// expect: a raw pointer, view, mutable or union field of an __unsafe class in a checked member
+// expect: 'len_' is a raw pointer, view, mutable or union field of an __unsafe class, used in a checked member; the class's __unsafe members are what keep it valid, and the checker does not follow it [SCX0202]
 // A field marked __unsafe is the class's own business, as a raw pointer
 // field is: here only the __unsafe members keep len_ within buf_, so a
 // checked member may not change it.

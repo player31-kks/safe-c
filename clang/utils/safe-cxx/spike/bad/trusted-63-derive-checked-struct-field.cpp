@@ -1,4 +1,4 @@
-// expect: a base of an __unsafe class that is not __unsafe
+// expect: 'Holder' is __unsafe but its base 'Data' is not; a conversion to 'Data' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on [SCX0200]
 // An __unsafe class may not derive from a checked struct: its public fields
 // would be reached from outside, under the class's __unsafe code.
 #include <vector>
