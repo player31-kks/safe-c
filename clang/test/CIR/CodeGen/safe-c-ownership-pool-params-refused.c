@@ -11,6 +11,7 @@
 #define _In_pool [[clang::annotate_type("safec_in_pool")]]
 #define _In_pool_of(p) [[clang::annotate_type("safec_in_pool_of", #p)]]
 #define _Zeroed __attribute__((annotate("safec_zeroed")))
+#define _Resets_pool [[clang::annotate_type("safec_resets_pool")]]
 #define _Take(p) __builtin_safec_take(p)
 #define NULL ((void *)0)
 typedef unsigned long size_t;
@@ -63,7 +64,7 @@ void owned_handle(void) {
     return;
   struct node *_Nullable n = pool_alloc(p, sizeof *n);
   if (n)
-    consume(p, n); // expected-error {{'n' is passed to 'consume' after it was passed to 'consume' on line 66}} expected-note {{'n' points into what 'p' owns from here}} expected-note {{'p' is passed to 'consume' here}}
+    consume(p, n); // expected-error {{'n' is passed to 'consume' after it was passed to 'consume' on line 67}} expected-note {{'n' points into what 'p' owns from here}} expected-note {{'p' is passed to 'consume' here}}
   else
     pool_destroy(p);
 }
@@ -111,7 +112,7 @@ int after_destroy(void) {
     return 0;
   struct node *_Nullable n = new_node(p);
   pool_destroy(p);
-  return n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 113}} expected-note@-2 {{'n' points into what 'p' owns from here}} expected-note@-1 {{'p' is passed to 'pool_destroy' here}}
+  return n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 114}} expected-note@-2 {{'n' points into what 'p' owns from here}} expected-note@-1 {{'p' is passed to 'pool_destroy' here}}
 }
 
 // A function given a pool for '_In_pool_of' parameters changes it only by
@@ -152,7 +153,7 @@ int copied_owner(void) {
     return 0;
   struct pool *_Owned q = p;
   struct node *_Nullable n = pool_alloc(q, sizeof *n);
-  pool_destroy(p); // expected-error {{'p' is passed to 'pool_destroy' after it was moved on line 153}} expected-note@-2 {{'p' is moved here}}
+  pool_destroy(p); // expected-error {{'p' is passed to 'pool_destroy' after it was moved on line 154}} expected-note@-2 {{'p' is moved here}}
   pool_destroy(q);
   return n ? n->value : 0;
 }
@@ -183,7 +184,7 @@ int merged(int k) {
     pool_destroy(p);
     p = NULL;
   }
-  int v = n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 183}} expected-note@-5 {{'n' points into what 'p' owns from here}} expected-note@-3 {{'p' is passed to 'pool_destroy' here}}
+  int v = n ? n->value : 0; // expected-error {{'n' is tested after it was passed to 'pool_destroy' on line 184}} expected-note@-5 {{'n' points into what 'p' owns from here}} expected-note@-3 {{'p' is passed to 'pool_destroy' here}}
   if (p)
     pool_destroy(p);
   return v;
@@ -192,4 +193,33 @@ int merged(int k) {
 // Tags are by name: two pool parameters are two pools, even if one is passed twice.
 void two_names(struct pool *p, struct pool *q, struct node *_In_pool_of(q) n) {
   add_child(p, n); // expected-error {{argument 2 of 'add_child' is '_In_pool_of(p)', but it is not known to be a block of the pool passed as 'p'; pass a block of that pool (its allocator's result, or an '_In_pool' field of one)}}
+}
+
+// H1: only the owner ends a pool; a borrowed handle neither destroys nor resets it.
+void pool_reset(struct pool *_Resets_pool p);
+void ends_borrowed(struct pool *p, struct node *_In_pool_of(p) n) {
+  pool_destroy(p); // expected-error {{passed to 'pool_destroy': this is a borrow, not an owner; move a field out with '_Take(...)', or pass on an '_Owned' variable}}
+}
+void resets_borrowed(struct pool *p, struct node *_In_pool_of(p) n) {
+  pool_reset(p); // expected-error {{'p' is the pool of an '_In_pool_of' parameter or result, so its callers keep their blocks of it; change it only by its allocator or a function that takes it the same way}}
+}
+// H1: a reset ends every block of the pool.
+int after_reset(void) {
+  struct pool *_Nullable p = pool_create();
+  if (!p)
+    return 0;
+  struct node *_Nullable n = new_node(p);
+  pool_reset(p);
+  int v = n ? n->value : 0; // expected-error {{'n' is tested after the call to 'pool_reset' on line 212}} expected-note@-2 {{'n' points into what 'p' owns from here}} expected-note@-1 {{'pool_reset' may change what 'p' owns, which can move or free what 'n' points to}} expected-note {{get 'n' again from 'p' after the call}}
+  pool_destroy(p);
+  return v;
+}
+// H3: a result in the function's own pool, which it ends.
+struct node *_Nullable _In_pool_of(p) own_pool(struct pool *p) {
+  struct pool *_Nullable q = pool_create();
+  if (!q)
+    return NULL;
+  struct node *_Nullable x = pool_alloc(q, sizeof *x);
+  pool_destroy(q);
+  return x; // expected-error {{'x' is copied after it was passed to 'pool_destroy' on line 223}} expected-note@-2 {{'x' points into what 'q' owns from here}} expected-note@-1 {{'q' is passed to 'pool_destroy' here}}
 }
