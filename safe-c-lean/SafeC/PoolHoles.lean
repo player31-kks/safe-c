@@ -83,6 +83,23 @@ theorem need_argTag :
     ubOf (run [fLink] cArg) = some .dangling ∧ ok Rules.full [fLink] cArg = false := by
   decide
 
+/-- `void set(T *b, T *_In_pool_of(b) x) { b->next = x; }`: `x` is in `b`'s pool, with no pool
+handle passed (in the model `b` is a block of a pool parameter the C code never names). Called as
+`set(x, y)` with `y` in another pool `q`; destroy `q`; `x->next->next`. -/
+def fSame : Fn := ⟨1, [0, 1], store 1 1 2, 0, .void⟩
+theorem need_sameTag :
+    ok { Rules.full with sameTag := false } [fSame] cArg = true ∧
+    ubOf (run [fSame] cArg) = some .dangling ∧ ok Rules.full [fSame] cArg = false := by
+  decide
+
+/-- A tag that names no parameter, or a cycle of tags (`a` in `b`'s pool and `b` in `a`'s), has
+no pool to end at and is refused. -/
+def fPastEnd : Fn := ⟨1, [0, 5], skip, 0, .void⟩
+def fCycle : Fn := ⟨1, [2, 1], skip, 0, .void⟩
+theorem same_needs_root :
+    chkFn Rules.full [fPastEnd] fPastEnd = false ∧ chkFn Rules.full [fCycle] fCycle = false := by
+  decide
+
 /-! ## H3: a tagged pointer leaves only through a result tagged with a pool parameter -/
 
 /-- `T *_In_pool_of(p) f(pool *p) { pool *_Owned q = pool_create(); T *x = pool_alloc(q);
@@ -125,6 +142,84 @@ theorem need_scalarFields_double :
     ubOf (run [fAlias2] cAlias) = some .objFreed ∧ ok Rules.full [fAlias2] cAlias = false := by
   decide
 
+/-! ## H4: a `_Static` field takes only `_Static` pointers
+
+A `_Static` field is read as a pointer that never dies, so what is stored in it
+must be one: a literal, a global, or config memory that outlives every pool.
+The accepted idiom is `cStatic` below. -/
+
+/-- `x->conf = y` with `y` in another pool `q`; destroy `q`; `c = x->conf; c->next`. -/
+def cStaticOther : Stmt :=
+  seqs [create 0, create 1, alloc 2 (.pv 0) 0, alloc 3 (.pv 1) 0, sstore 2 1 3, destroy 1, sload 4 2 1, load 5 4 1]
+theorem need_staticField :
+    ok { Rules.full with staticField := false } [] cStaticOther = true ∧
+    ubOf (run [] cStaticOther) = some .dangling ∧ ok Rules.full [] cStaticOther = false := by
+  decide
+
+/-- The same pool is no better: `x->conf = x`, `c = x->conf`, reset the pool, `c->next`.
+The load gave `c` the static tag, so the reset does not end it. -/
+def cStaticSame : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, sstore 2 1 2, sload 3 2 1, reset 0, load 4 3 1]
+theorem need_staticField_same :
+    ok { Rules.full with staticField := false } [] cStaticSame = true ∧
+    ubOf (run [] cStaticSame) = some .dangling ∧ ok Rules.full [] cStaticSame = false := by
+  decide
+
+/-! ## H4 on C types: numbers only means at every depth
+
+A nested struct checked one level down can hide a pointer: `struct { int n;
+struct { char *p; } in; }` passes, and its layout has an owning slot, which is
+the owning field `need_scalarFields` turns into a use after free. -/
+
+def tHidden : CTy := .strct [.num, .strct [.owned]]
+theorem need_numbersOnly_deep :
+    tHidden.numbersOneLevel = true ∧ Slot.owned ∈ tHidden.slots ∧ tHidden.numbersOnly = false ∧
+    tHidden.poolOk = false := by
+  decide
+
+/-- An array of numbers next to a pointer is not numbers only. -/
+def tMixed : CTy := .strct [.arr .num 4, .owned]
+theorem need_numbersOnly_mixed : tMixed.numbersOnly = false ∧ Slot.owned ∈ tMixed.slots := by decide
+
+/-- nginx mp4: `ngx_mp4_stsc_entry_t` (three `u_char[4]`) and an `elst` atom of arrays,
+nested in a pool struct next to `_In_pool` and `_Static` pointers. -/
+def tStsc : CTy := .strct [.arr .num 4, .arr .num 4, .arr .num 4]
+def tTrak : CTy := .strct [.num, .inPool, .stat, tStsc, .strct [.arr .num 4, .arr (.arr .num 8) 2]]
+theorem mp4_layout : tStsc.numbersOnly = true ∧ tTrak.poolOk = true ∧ Slot.owned ∉ tTrak.slots :=
+  ⟨by decide, by decide, tTrak.poolOk_slots (by decide)⟩
+
+/-! ## Casts: a block's bytes seen as a numbers-only struct
+
+`(T *)bytes` borrows from the bytes' pool and reads only numbers. Each half of
+that rule has a counterexample. Two C conditions are not modeled: no field of
+`T` has a representation that is not a value (`bool`, an enum), and `T` needs
+no alignment the bytes lack. The model's numbers have no invalid patterns and
+no alignment; the checker keeps both, and lit tests show them. -/
+
+/-- `struct { u32 n; T *_In_pool next; }` read from bytes: the bytes `2` are
+block 1's address, and block 1's pool was destroyed. A pointer forged from
+bytes is a use after free. -/
+def tForge : CTy := .strct [.num, .inPool]
+def cForge : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, create 1, alloc 3 (.pv 1) 0, destroy 1,
+        const 4 2, store 2 1 4, vload 5 2 tForge 1, load 6 5 1, destroy 0]
+theorem need_viewNumbers :
+    ok { Rules.full with viewNumbers := false } [] cForge = true ∧
+    ubOf (run [] cForge) = some .dangling ∧ ok Rules.full [] cForge = false := by
+  decide
+
+/-- The view taken as an owner: `h = (hdr *)x; free(h); x->next`. -/
+def tHdr : CTy := .strct [.arr .num 4, .arr .num 4]
+def cViewOwner : Stmt := seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tHdr, free 3, load 4 2 1]
+theorem need_viewBorrows :
+    ok { Rules.full with viewBorrows := false } [] cViewOwner = true ∧
+    ubOf (run [] cViewOwner) = some .dangling ∧ ok Rules.full [] cViewOwner = false := by
+  decide
+
+/-- A view of a pointer struct is refused even when only its number slot is read. -/
+theorem view_ptr_refused :
+    ok Rules.full [] (seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tForge, destroy 0]) = false := by
+  decide
+
 /-! ## H5: the count does not grow -/
 
 /-- `x = pool_alloc(p, T, 2); x->n = 100; x->buf[50];` -/
@@ -155,5 +250,43 @@ theorem push_ok : ok Rules.full [fPush] cPush = true ∧ noUB (run [fPush] cPush
 /-- The checked shrink: `x->n = 1` on a block of count 2, then `x->buf[0]`. -/
 def cShrink : Stmt := seqs [create 0, alloc 2 (.pv 0) 2, shrink 2 1, idx 2 0, destroy 0]
 theorem shrink_ok : ok Rules.full [] cShrink = true ∧ noUB (run [] cShrink) = true := by decide
+
+/-- Config memory in a request: `c` is static (allocated in pool 0), stored in a
+block of pool `p` and read back after `p` is destroyed. -/
+def cStatic : Stmt :=
+  seqs [create 0, alloc 3 .stat 0, alloc 2 (.pv 0) 0, sstore 2 1 3, sload 4 2 1, destroy 0, load 5 4 1]
+theorem static_ok : ok Rules.full [] cStatic = true ∧ noUB (run [] cStatic) = true := by decide
+
+/-- nginx mp4: an atom header seen through `(ngx_mp4_atom_header_t *) p`, a number written
+through the view and read back through another, the view passed with its source to a helper
+(same pool), and the pool destroyed. -/
+def fViewHelper : Fn := ⟨1, [0, 0], seqs [view 3 1 tHdr, const 4 9, store 3 1 4, vload 5 2 tHdr 1], 0, .void⟩
+def cView : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, view 3 2 tHdr, const 4 7, store 3 1 4, vload 5 2 tHdr 1,
+        call 9 0 [0] [3, 2], destroy 0]
+theorem view_ok : ok Rules.full [fViewHelper] cView = true ∧ noUB (run [fViewHelper] cView) = true := by decide
+
+/-- nginx mp4: `void chain(T *f, T *_In_pool_of(f) t, T *_In_pool_of(t) b) { t->next = b;
+f->next = b; }`, a chain of blocks of one pool with no pool handle, called with three blocks of
+`p`, and the pool destroyed. -/
+def fChain : Fn := ⟨1, [0, 1, 2], seqs [store 2 1 3, store 1 1 3, load 4 1 1, load 5 4 1], 0, .void⟩
+def cChain : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, alloc 3 (.pv 0) 0, alloc 4 (.pv 0) 0, call 9 0 [0] [2, 3, 4],
+        load 5 2 1, load 6 5 1, destroy 0]
+theorem chain_ok : ok Rules.full [fChain] cChain = true ∧ noUB (run [fChain] cChain) = true := by decide
+
+/-- `T *_In_pool_of(f) cur_of(T *f) { return f->cur; }` and `f->cur->next`: a block-tagged result
+read from an `_In_pool` field of the untagged block `f`. The model gives `f` the pool parameter its
+block is in, the load tags the value with `f`'s tag, and the result tag names that pool. With `f`
+and `g` in two pools, `g->cur` is refused for a result in `f`'s pool. -/
+def fCurOf : Fn := ⟨1, [0], load 2 1 1, 2, .pool 0⟩
+def fNextOf : Fn := ⟨1, [0], seqs [load 2 1 1, load 3 2 1], 3, .pool 0⟩
+def fOtherCur : Fn := ⟨2, [0, 1], load 4 3 1, 4, .pool 0⟩
+def cCurOf : Stmt :=
+  seqs [create 0, alloc 2 (.pv 0) 0, alloc 3 (.pv 0) 0, store 2 1 3, store 3 1 3,
+        call 4 0 [0] [2], call 5 1 [0] [2], load 6 4 1, load 7 5 1, destroy 0]
+theorem cur_of_ok : ok Rules.full [fCurOf, fNextOf] cCurOf = true ∧
+    noUB (run [fCurOf, fNextOf] cCurOf) = true ∧ chkFn Rules.full [fOtherCur] fOtherCur = false := by
+  decide
 
 end SafeC.Pool

@@ -8771,7 +8771,7 @@ REJECT spatial/p/w13/m029.c
 ACCEPT spatial/p/w13/m030.c
 ACCEPT spatial/p/w13/m031.c
 REJECT spatial/p/w13/m032.c
-REJECT spatial/p/w13/m033.c
+ACCEPT spatial/p/w13/m033.c
 REJECT spatial/p/w13/m034.c
 REJECT spatial/p/w13/m035.c
 REJECT spatial/p/w13/m036.c
@@ -9848,7 +9848,7 @@ REJECT spatial/p/w6/f015.c
 REJECT spatial/p/w6/f016.c
 REJECT spatial/p/w6/f017.c
 REJECT spatial/p/w6/f018.c
-REJECT spatial/p/w6/f019.c
+ACCEPT spatial/p/w6/f019.c
 REJECT spatial/p/w6/f020.c
 REJECT spatial/p/w6/f021.c
 REJECT spatial/p/w6/f022.c

@@ -119,6 +119,31 @@ inline int poolParamOf(const FunctionDecl *FD, int I) {
     K = poolParamOf(FD, P->getTypeSourceInfo()->getType());
   return K;
 }
+/// The parameter that the chain of '_In_pool_of' tags from parameter I (-1:
+/// the result) ends at, one with no such tag: the pool handle, or the first
+/// block ('struct file *f, struct buf *_In_pool_of(f) b' ends at 'f'). -1: I
+/// has no tag; -2: a tag names no parameter; -3: the tags form a cycle.
+inline int poolRootOf(const FunctionDecl *FD, int I) {
+  int K = poolParamOf(FD, I);
+  for (unsigned N = 0; K >= 0 && N <= FD->getNumParams(); ++N) {
+    int Next = poolParamOf(FD, K);
+    if (Next == -1)
+      return K;
+    K = Next;
+  }
+  return K < 0 ? K : -3;
+}
+/// Parameter K, named by an '_In_pool_of(k)' tag, is a block rather than the
+/// pool handle: it is itself '_In_pool_of', or points to a struct with
+/// '_In_pool' fields (PoolStruct), which lives only in a pool's memory.
+template <typename PoolStructFn>
+inline bool poolBlockParam(const FunctionDecl *FD, int K, PoolStructFn PoolStruct) {
+  if (K < 0 || unsigned(K) >= FD->getNumParams())
+    return false;
+  QualType T = FD->getParamDecl(K)->getType();
+  return poolParamOf(FD, K) != -1 ||
+         (T->isPointerType() && PoolStruct(T->getPointeeType()));
+}
 /// Parameter I of FD is the pool that another parameter or the result is
 /// '_In_pool_of'.
 inline bool namedPool(const FunctionDecl *FD, unsigned I) {
@@ -357,8 +382,10 @@ public:
     // (A types file's pool struct is described field by field.)
     if (RD && !mine(RD) && !(restated(RD) && poolStruct(T)))
       return true;
+    // (inPool(F), not the field's type: '__ended_by' rebuilds the type
+    // without the mark, so only the field knows it is '_In_pool'.)
     return RD && llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
-             return canFree(F->getType());
+             return !inPool(F) && canFree(F->getType());
            });
   }
   /// A struct with an '_In_pool' field, or one embedding such a struct: it
@@ -603,20 +630,72 @@ public:
       W.TraverseStmt(const_cast<Expr *>(Init));
   }
 
+  /// Numbers at every depth: numbers, arrays of them, and structs of them.
+  /// A struct like this nested in a pool struct adds only number slots to its
+  /// blocks (safe-c-lean POOLS.md, H4 on C types). Unions stay refused.
+  bool numbersOnly(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType();
+    if (T->isIntegralOrEnumerationType() || T->isRealFloatingType())
+      return true;
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && !RD->isUnion() && Depth < 8 && !RD->field_empty() &&
+           llvm::all_of(RD->fields(), [&](const FieldDecl *F) {
+             return numbersOnly(F->getType(), Depth + 1);
+           });
+  }
+  /// A struct every pattern of bytes is a value of: numbers at every depth,
+  /// with no 'bool', enum or '_BitInt' (patterns that are not values) and
+  /// alignment 1 (bytes have none). Seeing bytes as one reads no pointer and
+  /// frees nothing (safe-c-lean POOLS.md, casts).
+  bool bytesStruct(QualType T, unsigned Depth = 0) const {
+    T = Ctx.getBaseElementType(T).getCanonicalType().getUnqualifiedType();
+    if (T->isBooleanType() || T->isEnumeralType() || T->isBitIntType())
+      return false;
+    if (T->isIntegerType() || T->isRealFloatingType())
+      return true;
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && !RD->isUnion() && Depth < 8 && !RD->field_empty() &&
+           Ctx.getTypeAlignInChars(T).isOne() &&
+           llvm::all_of(RD->fields(), [&](const FieldDecl *F) {
+             return bytesStruct(F->getType(), Depth + 1);
+           });
+  }
+  /// A pointer to bytes ('void', 'char', 'unsigned char') converted to a
+  /// pointer to a 'bytesStruct', or back.
+  bool bytesView(QualType From, QualType To) const {
+    auto Pointee = [&](QualType P) {
+      P = P.getCanonicalType();
+      return P->isArrayType() ? Ctx.getBaseElementType(P)
+             : P->isPointerType() ? P->getPointeeType()
+                                  : QualType();
+    };
+    QualType F = Pointee(From), T = Pointee(To);
+    if (F.isNull() || T.isNull() || !To->isPointerType() || isOwned(To))
+      return false;
+    auto Bytes = [](QualType Q) {
+      Q = Q.getCanonicalType();
+      return Q->isVoidType() || Q->isCharType();
+    };
+    auto View = [&](QualType Q) { return Q->isRecordType() && bytesStruct(Q); };
+    return (Bytes(F) && View(T)) || (View(F) && Bytes(T));
+  }
   /// H4: a pool struct holds only numbers, arrays of numbers, '_In_pool'
-  /// pointers and pool structs. Nothing reachable from a block can then be
-  /// freed but by ending the pool, which only its owner does: so a borrowed
-  /// pool handle may be passed next to its own blocks. Anything else is
-  /// refused (fail closed). H5: a count of a pointer here is 'const', so a
-  /// block reached two ways never has its bounds changed under the other.
+  /// pointers, '_Static' pointers, structs of numbers and pool structs.
+  /// Nothing reachable from a block can then be freed but by ending the pool,
+  /// which only its owner does: so a borrowed pool handle may be passed next
+  /// to its own blocks. Anything else is refused (fail closed). H5: a count
+  /// of a pointer here is 'const', so a block reached two ways never has its
+  /// bounds changed under the other.
   bool poolField(const FieldDecl *F) {
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
     auto Refuse = [&](StringRef What) {
       error(F->getLocation(),
             "field '" + F->getNameAsString() + "' is " + What + ", but a struct "
-            "with '_In_pool' fields may hold only numbers, '_In_pool' pointers "
-            "and structs like it, so that nothing in its pool can be freed "
-            "except by destroying the pool");
+            "with '_In_pool' fields may hold only numbers, '_In_pool' and "
+            "'_Static' pointers, structs of numbers and structs like it, so "
+            "that nothing in its pool can be freed except by destroying the pool");
       return false;
     };
     if (inPool(F)) {
@@ -632,6 +711,12 @@ public:
           }
       return true;
     }
+    // A '_Static' field is stored to only with literals and the addresses of
+    // globals (the store check, 'inStaticField'), so it never points into a
+    // pool that can end before the struct's does (Pool.lean, sstore).
+    if (T->isPointerType() && pointerKind(T) == "static" &&
+        !hasOwners(T->getPointeeType()))
+      return true;
     if (pointerKind(T) == "in_pool_of")
       return Refuse("an '_In_pool_of' pointer, whose pool is owned elsewhere");
     if (E->isAnyPointerType() || E->isBlockPointerType() ||
@@ -640,6 +725,8 @@ public:
     if (E->isAtomicType())
       return Refuse("'_Atomic'");
     if (const RecordDecl *RD = E->getAsRecordDecl()) {
+      if (numbersOnly(E))
+        return true;
       // (A union with an '_In_pool' member is refused at that member.)
       if (RD->isUnion() && poolStruct(E))
         return true;
@@ -818,6 +905,12 @@ public:
         Bad(FD->getLocation(),
             "an '_In_pool' allocator's first pointer parameter is the pool "
             "the block comes from");
+      // '_In_pool_of(f)' with 'f' a pointer to such a struct reads 'f' as a
+      // block (poolBlockParam), so a handle must never be one.
+      else if (poolStruct((*First)->getType()->getPointeeType()))
+        Bad((*First)->getLocation(),
+            "a pool handle is not a block of a pool, so its struct has no "
+            "'_In_pool' fields; keep those in a struct allocated from the pool");
       // Its body could hand back a block it gave out before, and nothing
       // checks that it does not; only a trusted body makes the promise.
       else if (FD->isThisDeclarationADefinition() && !trusted(FD))
@@ -838,12 +931,20 @@ public:
       if (K == -1)
         continue;
       QualType PT = K >= 0 ? FD->getParamDecl(K)->getType() : QualType();
+      // '_In_pool_of(t)' with 't' itself '_In_pool_of': a block of the pool
+      // 't' is in. The chain must end at a parameter with no tag.
+      bool Chain = K >= 0 && K != I && poolParamOf(FD, K) != -1;
       if (K < 0 || K == I)
         Bad(L, "'_In_pool_of(p)' must name another parameter of this function, "
                "the pool the pointer lives in, as in 'struct pool *p, struct "
                "node *_In_pool_of(p) n'");
-      else if (!PT->isPointerType() || PT->isFunctionPointerType() ||
-               !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType())
+      else if (Chain && poolRootOf(FD, I) == -3)
+        Bad(L, "these '_In_pool_of' tags name each other in a cycle, so no "
+               "parameter says which pool they are in; end the chain at the "
+               "pool handle or at a block with no tag, as in 'struct file *f, "
+               "struct buf *_In_pool_of(f) b'");
+      else if (!Chain && (!PT->isPointerType() || PT->isFunctionPointerType() ||
+                          !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType()))
         Bad(L, "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
                "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
                "function cannot free the pool its blocks live in");
@@ -1060,6 +1161,11 @@ public:
             C->getType()->isPointerType() &&
             (C->getType()->getPointeeType()->isArithmeticType() ||
              C->getType()->isVoidPointerType()))
+          return true;
+        // Bytes seen as a struct any bytes are a value of, or the reverse.
+        // Ownership of the result is checked on ClangIR, and -fbounds-safety
+        // checks there are 'sizeof' bytes where the cast is made.
+        if (R.bytesView(From->getType(), C->getType()))
           return true;
         // A made-up cast covers exactly its operand, so when the operand is
         // parenthesized it also starts at a '('; a written cast starts before it.

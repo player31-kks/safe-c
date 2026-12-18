@@ -78,10 +78,10 @@ void to_global(struct pool *p, struct node *_In_pool_of(p) n) {
 }
 
 // H4: a struct with '_In_pool' fields holds no owner, no plain pointer.
-struct owns { struct node *_Nullable _In_pool up; struct chunk *_Owned _Nullable c; }; // decl-error {{field 'c' is an '_Owned' pointer, but a struct with '_In_pool' fields may hold only numbers, '_In_pool' pointers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
-struct plain { struct node *_Nullable _In_pool up; int *_Nullable q; }; // decl-error {{field 'q' is a pointer that is not '_In_pool', but a struct with '_In_pool' fields may hold only numbers, '_In_pool' pointers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
+struct owns { struct node *_Nullable _In_pool up; struct chunk *_Owned _Nullable c; }; // decl-error {{field 'c' is an '_Owned' pointer, but a struct with '_In_pool' fields may hold only numbers, '_In_pool' and '_Static' pointers, structs of numbers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
+struct plain { struct node *_Nullable _In_pool up; int *_Nullable q; }; // decl-error {{field 'q' is a pointer that is not '_In_pool', but a struct with '_In_pool' fields may hold only numbers, '_In_pool' and '_Static' pointers, structs of numbers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
 union u { int i; float f; };
-struct with_union { struct node *_Nullable _In_pool up; union u x; }; // decl-error {{field 'x' is a union, but a struct with '_In_pool' fields may hold only numbers, '_In_pool' pointers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
+struct with_union { struct node *_Nullable _In_pool up; union u x; }; // decl-error {{field 'x' is a union, but a struct with '_In_pool' fields may hold only numbers, '_In_pool' and '_Static' pointers, structs of numbers and structs like it, so that nothing in its pool can be freed except by destroying the pool}}
 
 // H5: a count is 'const'.
 struct counted { size_t n; char *_Nullable _In_pool __attribute__((counted_by(n))) buf; }; // decl-error {{declare 'n' 'const': it is the count of 'buf' in a pool struct, and two pointers to one block could otherwise change its bounds under each other}}
