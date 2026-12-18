@@ -22,7 +22,7 @@ Safe C and Safe C++ are a static analyzer you run next to the compiler you use t
   <img src="safe-c-docs/assets/error-cxx.svg" alt="safec++ rejects using a reference into a vector after push_back; clang++ -Wall -Wextra gives no warning" width="410">
 </p>
 
-## What it does to your code
+## How it works
 
 - **It's still C and C++.** You write a checked subset of the language you already use. The parts that can't be checked (`new`, raw pointer math, unchecked casts) are refused, and each error comes with a suggested fix.
 - **C++ needs almost no annotations.** Most of a port is ordinary C++ with a few rewrites. C needs ownership annotations like `_Owned` and `__counted_by`.
@@ -38,9 +38,9 @@ brew install safe-c-project/tap/safe-c    # macOS arm64, Linux
 
 Or the [installer script](https://safe-c-project.github.io/docs/install/), or a package from [releases](https://github.com/safe-c-project/safe-c/releases) (macOS, Linux, and a check-only Windows package for Safe C++).
 
-For coding agents (Claude Code, Codex, Cursor and others), the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) teach the agent to compile with `safecc` or `safec++` and apply the safe rewrite each error suggests. Before changing any code, the agent asks what you want: an assessment of the work (the default), one file ported as a pilot, the whole project, or only new code checked. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
+**Coding agents** (Claude Code, Codex, Cursor): the [Safe C skills](https://github.com/safe-c-project/safe-c-skill) have the agent ask what you want first (an assessment, a one-file pilot, the whole project, or new code only), then compile and apply the fix each error suggests. In Claude Code: `/plugin marketplace add safe-c-project/safe-c-skill`, then `/plugin install safe-c@safe-c-project`.
 
-## What people say
+## Quotes and testimonials
 
 *"safecc uncovered 3 bugs after few hours annotating my code."* [Zabrane](https://github.com/safe-c-project/safe-c/issues/69#issuecomment-7457656270)
 
