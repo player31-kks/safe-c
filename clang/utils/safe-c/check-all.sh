@@ -48,6 +48,9 @@ GATES=(
   "cxxlink|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/link/check.sh"
   "cxxconform|CXX=$B/bin/clang++ bun clang/utils/safe-cxx/conformance/gen.ts --check"
   # The Safe C++ hole judges still call a known race and a known UBSan error a HOLE (plain clang++ as the checker).
+  # __bounds_proven under Safe C++: no libc++ bounds trap left at -O2 in a proven function, and the count still
+  # sees the trap in an unproven one (clang/utils/safe-cxx/bounds-proven).
+  "cxxbounds|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/bounds-proven/measure.sh"
   "cxxjudge|bash clang/utils/safe-cxx/holes/selftest.sh"
   # The 19 adversarial cases of the C++ Profiles report P4415R0: each gives the first error recorded in
   # expected.txt, or compiles where it says accepted (A17, valid C++; see the folder's README).

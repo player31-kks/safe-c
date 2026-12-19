@@ -389,7 +389,118 @@ enum class OblKind {
   TermStep,
   TermAssign,
   TermFromIndexable,
+  // Safe C++: the checks hardened libc++ makes (and the ones CodeGen makes on
+  // a const table or argv), which the optimizer removes once they are proven.
+  CxxIndex,    // 'v[i]', 'table[i]', 'argv[i]': i < size
+  CxxNonEmpty, // front(), back(), pop_back(): size >= 1
+  CxxSlice,    // first(n), last(n), subspan(o, n), remove_prefix(n)
+  CxxIter,     // an operator on a library iterator, outside a range-for
 };
+
+//===--- Safe C++ containers
+//-----------------------------------------------===//
+//
+// A proven C++ function indexes std::vector, std::basic_string, std::span,
+// std::basic_string_view and std::array. Each container a local or parameter
+// names has a ghost count, its size(); std::array (and a span of fixed
+// extent) has a constant one.
+
+enum class CxxCont { None, Vector, String, Span, StringView, Array };
+
+static const CXXRecordDecl *stdRecord(QualType T) {
+  const auto *RD = T.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!RD || !RD->isInStdNamespace() || !RD->getIdentifier())
+    return nullptr;
+  // A class of that name outside the library is not the library's.
+  const SourceManager &SM = RD->getASTContext().getSourceManager();
+  const Decl *Where = RD;
+  if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    Where = CTSD->getSpecializedTemplate();
+  if (!SM.isInSystemHeader(Where->getLocation()))
+    return nullptr;
+  return RD;
+}
+
+/// The container kind of T (or of what T refers to), and its constant size
+/// when the type fixes it.
+static CxxCont cxxContKind(QualType T, std::optional<int64_t> *Fixed = nullptr) {
+  if (Fixed)
+    *Fixed = std::nullopt;
+  const CXXRecordDecl *RD = stdRecord(T);
+  if (!RD)
+    return CxxCont::None;
+  StringRef N = RD->getName();
+  CxxCont K = N == "vector"              ? CxxCont::Vector
+              : N == "basic_string"      ? CxxCont::String
+              : N == "span"              ? CxxCont::Span
+              : N == "basic_string_view" ? CxxCont::StringView
+              : N == "array"             ? CxxCont::Array
+                                         : CxxCont::None;
+  if (Fixed && (K == CxxCont::Array || K == CxxCont::Span))
+    if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD)) {
+      const TemplateArgumentList &A = CTSD->getTemplateArgs();
+      if (A.size() >= 2 && A[1].getKind() == TemplateArgument::Integral) {
+        llvm::APSInt V = A[1].getAsIntegral();
+        // A span of dynamic_extent (size_t(-1)) has no fixed size.
+        if (V.getActiveBits() <= 61)
+          *Fixed = int64_t(V.getZExtValue());
+      }
+    }
+  return K;
+}
+
+/// A library iterator (vector's bounded iterator, span's, a reverse
+/// iterator, ...): its operators check bounds in hardened libc++.
+static bool cxxIsIter(QualType T) {
+  const CXXRecordDecl *RD = stdRecord(T);
+  return RD && RD->getName().contains("iter");
+}
+
+/// What the library's API notes say a std member does: it reads the object
+/// and leaves its structure (so its size) alone.
+static bool cxxReads(const CXXMethodDecl *MD) {
+  if (MD->isConst() || MD->isStatic())
+    return true;
+  const auto *A = MD->getAttr<SafeCXXEffectAttr>();
+  return A && A->getEffect() == SafeCXXEffectAttr::Reads;
+}
+
+/// An object of type T can't change through a const lvalue: it is const and
+/// has no mutable field.
+static bool cxxConstObj(QualType T) {
+  T = T.getNonReferenceType();
+  if (!T.isConstQualified())
+    return false;
+  const auto *RD = T->getAsCXXRecordDecl();
+  return !RD || !RD->hasDefinition() || !RD->hasMutableFields();
+}
+
+/// The type of the parameter argument I of a call or construction binds,
+/// or null (a variadic argument, a call through a pointer). An overloaded
+/// operator that is a member takes its object as argument 0.
+static QualType cxxParamType(const Expr *Call, unsigned I) {
+  const FunctionDecl *FD = nullptr;
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(Call))
+    FD = CE->getConstructor();
+  else if (const auto *CE = dyn_cast<CallExpr>(Call)) {
+    FD = CE->getDirectCallee();
+    if (isa<CXXOperatorCallExpr>(CE) && isa_and_nonnull<CXXMethodDecl>(FD) &&
+        !cast<CXXMethodDecl>(FD)->isExplicitObjectMemberFunction()) {
+      if (I == 0)
+        return QualType();
+      --I;
+    }
+  }
+  if (!FD || I >= FD->getNumParams())
+    return QualType();
+  return FD->getParamDecl(I)->getType();
+}
+
+/// A parameter of type T may write what its argument names.
+static bool cxxWritableRef(QualType T) {
+  return T.isNull() || !T->isReferenceType() ||
+         !cxxConstObj(T->getPointeeType());
+}
 
 struct Obligation {
   const Expr *E;
@@ -460,12 +571,71 @@ public:
   /// taken.
   llvm::DenseMap<const ParmVarDecl *, std::pair<SourceLocation, bool>>
       ParamWrites;
+  /// Safe C++: the function, its parents, and the iterator operators a
+  /// range-for writes for itself (checked by the loop's own condition).
+  bool CXX = false;
+  const Decl *D = nullptr;
+  const ParentMap *PM = nullptr;
+  llvm::DenseSet<const Expr *> RangeInits;
+  /// The iterator operators of each range-for, and whether the loop's
+  /// condition is known to remove their checks.
+  llvm::DenseMap<const Expr *, std::pair<const CXXForRangeStmt *, bool>>
+      RangeForOps;
 
   void walk(const Stmt *S, const Stmt *Parent) {
     if (!S || !Seen.insert(S).second)
       return;
     if (isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
       return;
+    if (CXX && isa<CXXNoexceptExpr, RequiresExpr>(S))
+      return;
+    if (CXX)
+      if (const auto *LE = dyn_cast<LambdaExpr>(S)) {
+        // The body is another function, checked (or not) on its own. A
+        // capture by reference lets it change the variable at any call.
+        for (const LambdaCapture &C : LE->captures())
+          if (C.capturesVariable() && C.getCaptureKind() == LCK_ByRef)
+            if (const auto *VD = dyn_cast<VarDecl>(C.getCapturedVar()))
+              AddressTaken.insert(VD);
+        for (const Expr *I : LE->capture_inits())
+          walk(I, S);
+        return;
+      }
+    if (CXX)
+      if (const auto *RF = dyn_cast<CXXForRangeStmt>(S)) {
+        if (const Expr *R = RF->getRangeInit())
+          RangeInits.insert(R->IgnoreParens());
+        const VarDecl *Begin = RF->getBeginStmt()
+                                   ? dyn_cast<VarDecl>(
+                                         RF->getBeginStmt()->getSingleDecl())
+                                   : nullptr;
+        // Measured at -O2: the loop's own '!= end' removes the iterator's
+        // checks for these. A std::vector's bounded iterator checks against
+        // the capacity, which the loop does not compare with, and the check
+        // stays; any other container is not measured. Those stay obligations
+        // (refused): loop over std::span(v), or index.
+        CxxCont K = RF->getRangeInit()
+                        ? cxxContKind(RF->getRangeInit()->getType())
+                        : CxxCont::None;
+        bool Folds = K == CxxCont::Span || K == CxxCont::Array ||
+                     K == CxxCont::String || K == CxxCont::StringView;
+        auto OnBegin = [&](const Expr *E) {
+          const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+          return Begin && DRE && DRE->getDecl() == Begin;
+        };
+        std::function<void(const Stmt *)> Mark = [&](const Stmt *X) {
+          if (!X)
+            return;
+          if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(X);
+              OCE && OCE->getNumArgs() >= 1 && OnBegin(OCE->getArg(0)))
+            RangeForOps[OCE] = {RF, Folds};
+          for (const Stmt *C : X->children())
+            Mark(C);
+        };
+        Mark(RF->getInc());
+        if (const VarDecl *LV = RF->getLoopVariable())
+          Mark(LV->getInit());
+      }
     if (const auto *GSE = dyn_cast<GenericSelectionExpr>(S)) {
       if (!GSE->isResultDependent())
         walk(GSE->getResultExpr(), S);
@@ -529,7 +699,189 @@ private:
         ParamWrites.try_emplace(P, DRE->getExprLoc(), Address);
   }
 
+  /// Safe C++: a use of a local or parameter through which nothing after it
+  /// can write the variable other than what the analysis follows (an
+  /// assignment, ++, a container's own member, a call it is passed to by
+  /// reference). Anything else (a non-const reference or pointer bound to
+  /// it, a non-const member of a class, a capture by reference) may change it
+  /// at any later point, so the variable is not tracked at all.
+  bool cxxUseSafe(const DeclRefExpr *DRE, const VarDecl *VD) const {
+    bool Cont = cxxContKind(VD->getType()) != CxxCont::None;
+    const Expr *Cur = DRE;
+    while (true) {
+      if (cxxConstObj(Cur->getType()))
+        return true;
+      const Stmt *P = PM->getParent(Cur);
+      while (isa_and_nonnull<ParenExpr>(P)) {
+        Cur = cast<Expr>(P);
+        P = PM->getParent(Cur);
+      }
+      if (!P)
+        return true;
+      if (Cont && Cur == DRE && RangeInits.count(Cur))
+        return true;
+      if (const auto *ICE = dyn_cast<ImplicitCastExpr>(P)) {
+        if (ICE->getCastKind() == CK_LValueToRValue)
+          return true;
+        if (ICE->getCastKind() == CK_NoOp ||
+            ICE->getCastKind() == CK_DerivedToBase ||
+            ICE->getCastKind() == CK_UncheckedDerivedToBase) {
+          Cur = ICE;
+          continue;
+        }
+        return false;
+      }
+      if (const auto *CE = dyn_cast<ExplicitCastExpr>(P))
+        return CE->getCastKind() == CK_ToVoid;
+      if (const auto *ME = dyn_cast<MemberExpr>(P)) {
+        if (ME->isArrow())
+          return false;
+        if (isa<FieldDecl>(ME->getMemberDecl())) {
+          Cur = ME;
+          continue;
+        }
+        const auto *MD = dyn_cast<CXXMethodDecl>(ME->getMemberDecl());
+        const auto *Call =
+            dyn_cast_or_null<CXXMemberCallExpr>(PM->getParent(ME));
+        if (!MD || !Call)
+          return false;
+        return cxxObjectUseSafe(Cur, DRE, MD, Call, Cont);
+      }
+      if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(P)) {
+        const auto *MD = dyn_cast_or_null<CXXMethodDecl>(OCE->getDirectCallee());
+        if (MD && !MD->isExplicitObjectMemberFunction() &&
+            OCE->getNumArgs() >= 1 && OCE->getArg(0) == Cur)
+          return cxxObjectUseSafe(Cur, DRE, MD, OCE, Cont);
+      }
+      if (isa<CallExpr, CXXConstructExpr>(P)) {
+        ArrayRef<const Expr *> Args =
+            isa<CallExpr>(P)
+                ? ArrayRef(cast<CallExpr>(P)->getArgs(),
+                           cast<CallExpr>(P)->getNumArgs())
+                : ArrayRef(cast<CXXConstructExpr>(P)->getArgs(),
+                           cast<CXXConstructExpr>(P)->getNumArgs());
+        const auto *It = llvm::find(Args, Cur);
+        if (It == Args.end())
+          return false;
+        if (!cxxWritableRef(cxxParamType(cast<Expr>(P), It - Args.begin())))
+          return true;
+        if (!Cont || Cur != DRE)
+          return false;
+        // A view built from a container reads it (std::span takes R&&).
+        if (const auto *CE = dyn_cast<CXXConstructExpr>(P)) {
+          CxxCont K = cxxContKind(CE->getType());
+          return K == CxxCont::Span || K == CxxCont::StringView;
+        }
+        // Passed by non-const reference: its count dies at the call. The
+        // result may hold the reference unless it is a plain value.
+        QualType R = cast<CallExpr>(P)->getType();
+        return R->isVoidType() || (R->isScalarType() && !R->isPointerType() &&
+                                   !R->isMemberPointerType());
+      }
+      if (const auto *BO = dyn_cast<BinaryOperator>(P))
+        return (BO->isAssignmentOp() && BO->getLHS() == Cur) ||
+               (BO->getOpcode() == BO_Comma && BO->getLHS() == Cur);
+      if (const auto *UO = dyn_cast<UnaryOperator>(P))
+        return UO->isIncrementDecrementOp();
+      // 'return v;' moves it: nothing in this function runs after.
+      if (isa<ReturnStmt>(P))
+        return true;
+      return false;
+    }
+  }
+  /// Cur, which names DRE's variable, is the object of a call to MD.
+  bool cxxObjectUseSafe(const Expr *Cur, const DeclRefExpr *DRE,
+                        const CXXMethodDecl *MD, const Expr *Call,
+                        bool Cont) const {
+    if (MD->isConst() || MD->isStatic())
+      return !MD->getParent()->hasMutableFields();
+    if (!Cont || Cur != DRE)
+      return false;
+    // A container's own member: the transfer follows its count. One that
+    // returns the container itself ('operator=', '+=') may only be a
+    // statement, so the reference is not kept.
+    QualType R = MD->getReturnType();
+    if ((R->isReferenceType() || R->isPointerType()) &&
+        R->getPointeeType()->getAsCXXRecordDecl() == MD->getParent()) {
+      const Stmt *P = PM->getParent(Call);
+      while (isa_and_nonnull<ExprWithCleanups>(P))
+        P = PM->getParent(P);
+      return !P || isa<CompoundStmt>(P);
+    }
+    return true;
+  }
+
+  /// A subscript CodeGen checks under Safe C++: a static array named
+  /// directly, or main's argv (CGExpr.cpp, EmitArraySubscriptExpr).
+  bool cxxCheckedSubscript(const ArraySubscriptExpr *ASE) const {
+    const Expr *B = ASE->getBase()->IgnoreParens();
+    if (const auto *Decay = dyn_cast<ImplicitCastExpr>(B);
+        Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
+      if (const auto *DRE =
+              dyn_cast<DeclRefExpr>(Decay->getSubExpr()->IgnoreParens()))
+        if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+            VD && VD->getStorageDuration() == SD_Static)
+          return true;
+    const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+    const auto *DRE = dyn_cast<DeclRefExpr>(B->IgnoreParenImpCasts());
+    return FD && FD->isMain() && FD->getNumParams() >= 2 && DRE &&
+           DRE->getDecl() == FD->getParamDecl(1);
+  }
+
+  void classifyCXX(const Expr *E) {
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+          VD && VD->hasLocalStorage() && !cxxUseSafe(DRE, VD))
+        AddressTaken.insert(VD);
+      return;
+    }
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+      if (cxxCheckedSubscript(ASE))
+        Obls.push_back({E, OblKind::CxxIndex});
+      return;
+    }
+    if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E)) {
+      OverloadedOperatorKind Op = OCE->getOperator();
+      if (OCE->getNumArgs() == 0)
+        return;
+      if (Op == OO_Subscript && OCE->getNumArgs() == 2 &&
+          cxxContKind(OCE->getArg(0)->getType()) != CxxCont::None) {
+        Obls.push_back({E, OblKind::CxxIndex});
+        return;
+      }
+      if (llvm::is_contained({OO_Star, OO_Arrow, OO_Subscript, OO_PlusPlus,
+                              OO_MinusMinus, OO_Plus, OO_Minus, OO_PlusEqual,
+                              OO_MinusEqual},
+                             Op) &&
+          llvm::any_of(OCE->arguments(),
+                       [](const Expr *A) { return cxxIsIter(A->getType()); }) &&
+          !RangeForOps.lookup(OCE).second)
+        Obls.push_back({E, OblKind::CxxIter});
+      return;
+    }
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E)) {
+      const CXXMethodDecl *MD = MCE->getMethodDecl();
+      const Expr *Obj = MCE->getImplicitObjectArgument();
+      if (!MD || !Obj || !MD->getIdentifier())
+        return;
+      CxxCont K = cxxContKind(Obj->getType());
+      StringRef N = MD->getName();
+      if (K == CxxCont::None)
+        return;
+      if (N == "front" || N == "back" ||
+          (N == "pop_back" && (K == CxxCont::Vector || K == CxxCont::String)))
+        Obls.push_back({E, OblKind::CxxNonEmpty});
+      else if ((K == CxxCont::Span &&
+                (N == "first" || N == "last" || N == "subspan")) ||
+               (K == CxxCont::StringView &&
+                (N == "remove_prefix" || N == "remove_suffix")))
+        Obls.push_back({E, OblKind::CxxSlice});
+    }
+  }
+
   void classify(const Expr *E, const Stmt *Parent) {
+    if (CXX)
+      return classifyCXX(E);
     if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
       if (UO->getOpcode() == UO_AddrOf) {
         markAddressTaken(UO->getSubExpr());
@@ -661,6 +1013,273 @@ class Analyzer {
   bool Strict = false;
   bool InUnsafeCode = false;
   State *St = nullptr;
+
+  //===--- Safe C++ containers
+  //---------------------------------------------===//
+  //
+  // A container a local or parameter names has a ghost count, its size(). A
+  // parameter may be a reference: Safe C++'s exclusivity rules (no mutable
+  // globals, no two writable borrows of one object handed to a call) leave
+  // only this function able to change it while it runs. The count dies at
+  // anything that may change it: a member that is not const and that the
+  // API notes do not call 'reads', or the container passed by non-const
+  // reference. A container a reference, pointer or lambda can reach is not
+  // tracked (Collector::cxxUseSafe).
+  //
+  // A proof here is only worth what the optimizer makes of it: libc++ keeps
+  // its check, and a fact the optimizer cannot see leaves it in. So the
+  // model is no stronger than what -O2 was measured to fold
+  // (clang/utils/safe-cxx/bounds-proven/measure.sh). A vector's size() is
+  // (end - begin) / sizeof(T) and empty() is begin == end, which the
+  // optimizer does not relate: a vector gets a second count for what
+  // empty() said, which front(), back() and pop_back() need. After
+  // push_back, resize or pop_back the optimizer reloads the vector's ends
+  // and knows nothing, so the counts die there; only a view's own update
+  // (remove_prefix, assigning a span) is followed.
+  bool CXX = false;
+  llvm::DenseMap<const VarDecl *, VarId> CxxCnt, CxxEmpty;
+  /// Element counts are bounded by the address space (at most 2^57 bytes on
+  /// any 64-bit target), well inside what facts hold. It lets 'i + 1' be
+  /// exact for any i below a size.
+  static constexpr int64_t MaxCount = int64_t(1) << 60;
+
+  static bool cxxMember(const CXXMemberCallExpr *MCE, StringRef Name) {
+    const CXXMethodDecl *MD = MCE->getMethodDecl();
+    const Expr *Obj = MCE->getImplicitObjectArgument();
+    return MD && Obj && MD->getIdentifier() && MD->getName() == Name &&
+           cxxContKind(Obj->getType()) != CxxCont::None;
+  }
+  /// The variable whose count E reads, if it is tracked.
+  const VarDecl *cxxTracked(const Expr *E) const {
+    E = E->IgnoreParens();
+    while (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
+      if (ICE->getCastKind() != CK_NoOp)
+        break;
+      E = ICE->getSubExpr()->IgnoreParens();
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    return cxxTracked(DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr);
+  }
+  const VarDecl *cxxTracked(const VarDecl *VD) const {
+    if (!VD || !VD->hasLocalStorage() || Col.AddressTaken.count(VD) ||
+        VD->getType().isVolatileQualified() ||
+        VD->getDeclContext() != dyn_cast<DeclContext>(D))
+      return nullptr;
+    // A local reference names some other object, which may change through
+    // its own name.
+    if (VD->getType()->isReferenceType() && !isa<ParmVarDecl>(VD))
+      return nullptr;
+    std::optional<int64_t> Fixed;
+    if (cxxContKind(VD->getType(), &Fixed) == CxxCont::None || Fixed)
+      return nullptr;
+    return VD;
+  }
+  VarId cxxCntVar(const VarDecl *VD) {
+    auto [It, New] = CxxCnt.try_emplace(VD, 0);
+    if (New)
+      It->second = newVar(Ctx.getSizeType());
+    return It->second;
+  }
+  void cxxCountRange(VarId C) {
+    St->addLE(Zero, C, 0);
+    St->addLE(C, Zero, MaxCount);
+  }
+  /// A vector's count as empty() sees it.
+  VarId cxxEmptyVar(const VarDecl *VD) {
+    auto [It, New] = CxxEmpty.try_emplace(VD, 0);
+    if (New)
+      It->second = newVar(Ctx.getSizeType());
+    return It->second;
+  }
+  void cxxSetCount(const VarDecl *VD, Term T) {
+    VarId C = cxxCntVar(VD);
+    assignInt(C, Ctx.getSizeType(), T);
+    cxxCountRange(C);
+    if (cxxContKind(VD->getType()) == CxxCont::Vector) {
+      VarId E = cxxEmptyVar(VD);
+      assignInt(E, Ctx.getSizeType(), T.isConst() ? T : Term());
+      cxxCountRange(E);
+    }
+  }
+  void cxxEntryRange(const VarDecl *VD) {
+    cxxCountRange(cxxCntVar(VD));
+    if (cxxContKind(VD->getType()) == CxxCont::Vector)
+      cxxCountRange(cxxEmptyVar(VD));
+  }
+  /// The count of the container Obj as its empty() reads it.
+  Term emptyCountOf(const Expr *Obj) {
+    if (cxxContKind(Obj->getType()) != CxxCont::Vector)
+      return countOf(Obj);
+    if (const VarDecl *VD = cxxTracked(Obj))
+      return Term::var(cxxEmptyVar(VD));
+    return {};
+  }
+
+  /// The size of the container E evaluates to, as a term.
+  Term countOf(const Expr *E) {
+    while (true) {
+      E = E->IgnoreParens();
+      if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
+          ICE && (ICE->getCastKind() == CK_NoOp ||
+                  ICE->getCastKind() == CK_ConstructorConversion ||
+                  ICE->getCastKind() == CK_UserDefinedConversion ||
+                  ICE->getCastKind() == CK_LValueToRValue))
+        E = ICE->getSubExpr();
+      else if (const auto *FCE = dyn_cast<CXXFunctionalCastExpr>(E);
+               FCE && (FCE->getCastKind() == CK_NoOp ||
+                       FCE->getCastKind() == CK_ConstructorConversion))
+        E = FCE->getSubExpr();
+      else if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(E))
+        E = MTE->getSubExpr();
+      else if (const auto *BTE = dyn_cast<CXXBindTemporaryExpr>(E))
+        E = BTE->getSubExpr();
+      else if (const auto *FE = dyn_cast<FullExpr>(E))
+        E = FE->getSubExpr();
+      else
+        break;
+    }
+    std::optional<int64_t> Fixed;
+    CxxCont K = cxxContKind(E->getType(), &Fixed);
+    if (K == CxxCont::None)
+      return {};
+    if (Fixed)
+      return Term::cst(*Fixed);
+    if (const VarDecl *VD = cxxTracked(E))
+      return Term::var(cxxCntVar(VD));
+    if (const auto *CE = dyn_cast<CXXConstructExpr>(E)) {
+      const CXXConstructorDecl *Ctor = CE->getConstructor();
+      unsigned N = 0;
+      for (const Expr *A : CE->arguments())
+        if (!isa<CXXDefaultArgExpr>(A))
+          ++N;
+      bool View = K == CxxCont::Span || K == CxxCont::StringView;
+      // A copied view is two words; a copied container is a new buffer whose
+      // size the optimizer does not carry over.
+      if (Ctor->isCopyOrMoveConstructor() && N == 1)
+        return View ? countOf(CE->getArg(0)) : Term();
+      if (N == 0)
+        return Term::cst(0);
+      auto Param = [&](unsigned I) {
+        return Ctor->getParamDecl(I)->getType().getNonReferenceType();
+      };
+      if (const auto *IL = dyn_cast<CXXStdInitializerListExpr>(
+              CE->getArg(0)->IgnoreImplicit()))
+        if (const auto *AT = Ctx.getAsConstantArrayType(
+                IL->getSubExpr()->IgnoreImplicit()->getType()))
+          return N == 1 && (K == CxxCont::Vector || K == CxxCont::String)
+                     ? Term::cst(int64_t(AT->getZExtSize()))
+                     : Term();
+      // span(ptr, n), string_view(ptr, n). (vector(n) is not followed: the
+      // optimizer does not see through the allocation.)
+      if (N == 2 && View && Param(0)->isPointerType() &&
+          Param(1)->isIntegerType())
+        return evalInt(CE->getArg(1));
+      // A view of a whole container or array.
+      if (N == 1 && View) {
+        const Expr *A = CE->getArg(0);
+        if (cxxContKind(A->getType()) != CxxCont::None)
+          return countOf(A);
+        if (K == CxxCont::Span)
+          if (const auto *AT = Ctx.getAsConstantArrayType(
+                  A->IgnoreParenImpCasts()->getType()))
+            return Term::cst(int64_t(AT->getZExtSize()));
+      }
+      return {};
+    }
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E)) {
+      const CXXMethodDecl *MD = MCE->getMethodDecl();
+      const Expr *Obj = MCE->getImplicitObjectArgument();
+      if (!MD || !Obj)
+        return {};
+      CxxCont OK = cxxContKind(Obj->getType());
+      // A string as a string_view.
+      if (isa<CXXConversionDecl>(MD) && OK == CxxCont::String)
+        return countOf(Obj);
+      if (OK != CxxCont::Span || !MD->getIdentifier())
+        return {};
+      StringRef Name = MD->getName();
+      llvm::SmallVector<const Expr *, 2> Args;
+      for (const Expr *A : MCE->arguments())
+        if (!isa<CXXDefaultArgExpr>(A))
+          Args.push_back(A);
+      if (Name == "first" || Name == "last")
+        return Args.size() == 1 ? evalInt(Args[0]) : Term();
+      if (Name == "subspan") {
+        if (Args.size() == 2)
+          return evalInt(Args[1]);
+        if (Args.size() == 1)
+          return binop(BO_Sub, countOf(Obj), evalInt(Args[0]),
+                       Ctx.getSizeType(), MCE);
+      }
+    }
+    return {};
+  }
+
+  /// A call or construction: what it does to the counts.
+  void cxxTransfer(const Expr *E) {
+    const Expr *Obj = nullptr;
+    const CXXMethodDecl *MD = nullptr;
+    llvm::SmallVector<const Expr *, 4> Args;
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E)) {
+      Obj = MCE->getImplicitObjectArgument();
+      MD = MCE->getMethodDecl();
+      Args.append(MCE->arg_begin(), MCE->arg_end());
+    } else if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E);
+               OCE && OCE->getNumArgs() >= 1 &&
+               isa_and_nonnull<CXXMethodDecl>(OCE->getDirectCallee()) &&
+               !cast<CXXMethodDecl>(OCE->getDirectCallee())
+                    ->isExplicitObjectMemberFunction()) {
+      Obj = OCE->getArg(0);
+      MD = cast<CXXMethodDecl>(OCE->getDirectCallee());
+      Args.append(OCE->arg_begin() + 1, OCE->arg_end());
+    }
+    const VarDecl *Self = Obj && MD ? cxxTracked(Obj) : nullptr;
+    // What the call sets the count to, computed before anything dies.
+    std::optional<Term> New;
+    if (Self) {
+      VarId C = cxxCntVar(Self);
+      StringRef N = MD->getIdentifier() ? MD->getName() : StringRef();
+      CxxCont K = cxxContKind(Self->getType());
+      bool View = K == CxxCont::Span || K == CxxCont::StringView;
+      if (cxxReads(MD))
+        Self = nullptr; // the size stays
+      else if (K == CxxCont::StringView &&
+               (N == "remove_prefix" || N == "remove_suffix") &&
+               Args.size() == 1)
+        New = binop(BO_Sub, Term::var(C), evalInt(Args[0]),
+                    Ctx.getSizeType(), E);
+      else if (View && MD->getOverloadedOperator() == OO_Equal &&
+               Args.size() == 1)
+        New = countOf(Args[0]);
+      else
+        New = Term();
+    }
+    // A tracked container bound to a non-const reference parameter may come
+    // back any size (a view built from it only reads it).
+    llvm::SmallVector<const VarDecl *, 2> Dead;
+    CxxCont Built = isa<CXXConstructExpr>(E) ? cxxContKind(E->getType())
+                                              : CxxCont::None;
+    if (Built != CxxCont::Span && Built != CxxCont::StringView) {
+      ArrayRef<const Expr *> All =
+          isa<CallExpr>(E) ? ArrayRef(cast<CallExpr>(E)->getArgs(),
+                                      cast<CallExpr>(E)->getNumArgs())
+          : isa<CXXConstructExpr>(E)
+              ? ArrayRef(cast<CXXConstructExpr>(E)->getArgs(),
+                         cast<CXXConstructExpr>(E)->getNumArgs())
+              : ArrayRef<const Expr *>();
+      for (unsigned I = 0; I < All.size(); ++I) {
+        if (All[I] == Obj)
+          continue;
+        if (const VarDecl *VD = cxxTracked(All[I]);
+            VD && cxxWritableRef(cxxParamType(E, I)))
+          Dead.push_back(VD);
+      }
+    }
+    for (const VarDecl *VD : Dead)
+      cxxSetCount(VD, Term());
+    if (Self)
+      cxxSetCount(Self, New ? *New : Term());
+  }
 
   /// Per obligation: visited in the final pass, and proven at every visit.
   llvm::DenseMap<const Expr *, bool> Verdict;
@@ -1522,6 +2141,12 @@ private:
       if (!addOv(C, T.C, R) && R <= 0 && !Vars[Y].Ty.isNull() &&
           Ctx.getIntWidth(Vars[Y].Ty) <= Ctx.getIntWidth(Ty))
         return true;
+      // At most a bounded variable plus a constant: within what facts hold,
+      // far inside the type (as for a bounded T.V above).
+      int64_t M;
+      if (!addOv(C, T.C, R))
+        if (auto U = St->ub(Y); U && !addOv(*U, R, M))
+          return true;
     }
     return false;
   }
@@ -1948,6 +2573,11 @@ private:
         if (auto L = strLenOf(CE->getArg(0)))
           return Term::var(*L);
     }
+    // A container's size.
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E);
+        CXX && MCE && (cxxMember(MCE, "size") || cxxMember(MCE, "length")))
+      if (Term N = countOf(MCE->getImplicitObjectArgument()); N.Known)
+        return N;
     // A call whose library fact the call's transfer recorded.
     if (const auto *CE = dyn_cast<CallExpr>(E))
       if (auto It = CallResults.find(CE); It != CallResults.end()) {
@@ -2538,6 +3168,12 @@ private:
            ID == Builtin::BI__builtin_expect_with_probability) &&
           CE->getNumArgs() >= 1)
         return assume(CE->getArg(0), Truth);
+    }
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E);
+        CXX && MCE && cxxMember(MCE, "empty")) {
+      Term N = emptyCountOf(MCE->getImplicitObjectArgument());
+      return Truth ? assertLE(N, Term::cst(0), 0)
+                   : assertLE(Term::cst(1), N, 0);
     }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       BinaryOperatorKind Op = BO->getOpcode();
@@ -3178,6 +3814,10 @@ private:
         killRooted(VD);
         if (!isLocal(VD) && VD->getInit())
           killStore(VD->getType());
+        if (CXX && cxxTracked(VD)) {
+          cxxSetCount(VD, VD->getInit() ? countOf(VD->getInit()) : Term());
+          continue;
+        }
         // A VLA written in the declaration (not through a typedef, whose size
         // was taken earlier) holds the size it has now, at least 1 (Safe C
         // traps a size below 1).
@@ -3202,6 +3842,8 @@ private:
       return killPaths([](const VarInfo &) { return true; });
     if (!E)
       return;
+    if (CXX && isa<CallExpr, CXXConstructExpr>(E))
+      cxxTransfer(E);
     if (const auto *CE = dyn_cast<CallExpr>(E))
       return transferCall(CE);
     if (const auto *BO = dyn_cast<BinaryOperator>(E);
@@ -3362,6 +4004,192 @@ private:
     return !F.LowerFails && !F.UpperFails;
   }
 
+  /// The bound a checked C++ subscript is compared with: the container's
+  /// size, a static array's length, or main's argc.
+  Term cxxBound(const Expr *E) {
+    if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E))
+      return countOf(OCE->getArg(0));
+    const Expr *B = cast<ArraySubscriptExpr>(E)->getBase()->IgnoreParens();
+    if (const auto *Decay = dyn_cast<ImplicitCastExpr>(B);
+        Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
+      if (const auto *AT =
+              Ctx.getAsConstantArrayType(Decay->getSubExpr()->getType()))
+        return Term::cst(int64_t(AT->getZExtSize()));
+    if (const auto *FD = dyn_cast<FunctionDecl>(D);
+        FD && FD->isMain() && FD->getNumParams() >= 2)
+      if (auto X = intVar(FD->getParamDecl(0)))
+        return Term::var(*X);
+    return {};
+  }
+  static const Expr *cxxIndexOf(const Expr *E) {
+    if (const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E))
+      return OCE->getArg(1);
+    return cast<ArraySubscriptExpr>(E)->getIdx();
+  }
+  /// The non-default arguments of a member call, or its template's constant
+  /// arguments ('first<4>()').
+  llvm::SmallVector<Term, 2> cxxArgs(const CXXMemberCallExpr *MCE) {
+    llvm::SmallVector<Term, 2> R;
+    for (const Expr *A : MCE->arguments())
+      if (!isa<CXXDefaultArgExpr>(A))
+        R.push_back(evalInt(A));
+    if (R.empty())
+      if (const TemplateArgumentList *TA =
+              MCE->getMethodDecl()->getTemplateSpecializationArgs())
+        for (const TemplateArgument &A : TA->asArray()) {
+          if (A.getKind() == TemplateArgument::Integral &&
+              A.getAsIntegral().isMaxValue())
+            break; // dynamic_extent: the count is what is left
+          if (A.getKind() != TemplateArgument::Integral ||
+              A.getAsIntegral().getActiveBits() > 61)
+            return {};
+          R.push_back(Term::cst(int64_t(A.getAsIntegral().getZExtValue())));
+        }
+    // subspan<O>() leaves its count at dynamic_extent: no second check.
+    return R;
+  }
+
+  bool proveCXX(const Obligation &O, Failure &F) {
+    const Expr *E = O.E;
+    switch (O.Kind) {
+    case OblKind::CxxIndex: {
+      Term N = cxxBound(E);
+      const Expr *Idx = cxxIndexOf(E);
+      Term I = evalInt(Idx);
+      F.Index = Idx;
+      F.BoundsKnown = N.Known;
+      // The check compares the index as the parameter's type takes it (a
+      // negative int is a huge size_t); the error says to check for < 0 too.
+      const Expr *Src = Idx->IgnoreParenImpCasts();
+      F.LowerFails = !proveLE(Term::cst(0), I, 0) ||
+                     (Src->getType()->isSignedIntegerOrEnumerationType() &&
+                      !proveLE(Term::cst(0), evalInt(Src), 0));
+      F.UpperFails = !proveLE(I, N, -1);
+      return !F.LowerFails && !F.UpperFails;
+    }
+    case OblKind::CxxNonEmpty: {
+      Term N = emptyCountOf(
+          cast<CXXMemberCallExpr>(E)->getImplicitObjectArgument());
+      F.BoundsKnown = N.Known;
+      return proveLE(Term::cst(1), N, 0);
+    }
+    case OblKind::CxxSlice: {
+      const auto *MCE = cast<CXXMemberCallExpr>(E);
+      Term N = countOf(MCE->getImplicitObjectArgument());
+      F.BoundsKnown = N.Known;
+      llvm::SmallVector<Term, 2> A = cxxArgs(MCE);
+      if (A.empty() || !proveLE(A[0], N, 0))
+        return false;
+      if (A.size() < 2)
+        return true;
+      return proveLE(A[1], diffTerm(N, A[0], MCE), 0);
+    }
+    case OblKind::CxxIter:
+      return false;
+    default:
+      return false;
+    }
+  }
+  /// N - X, for a proven X <= N.
+  Term diffTerm(Term N, Term X, const Expr *Key) {
+    return binop(BO_Sub, N, X, Ctx.getSizeType(), Key);
+  }
+
+  llvm::DenseSet<const CXXForRangeStmt *> ReportedLoops;
+  void reportCXX(const Obligation &O, const Failure &F) {
+    const Expr *E = O.E;
+    SourceLocation Loc = E->getExprLoc();
+    auto Size = [&](const Expr *Obj) {
+      return text(Obj->IgnoreImpCasts()) + ".size()";
+    };
+    auto Unknown = [&](const Expr *Obj) {
+      S.SafeCDiag(Loc, "cxx-bounds-unknown")
+          << text(E) << text(Obj->IgnoreImpCasts());
+      S.SafeCDiag(Loc, "cxx-bounds-note-unknown");
+    };
+    switch (O.Kind) {
+    case OblKind::CxxIndex: {
+      const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E);
+      if (OCE && !F.BoundsKnown)
+        return Unknown(OCE->getArg(0));
+      std::string I = text(cxxIndexOf(E)->IgnoreImpCasts());
+      std::string N;
+      if (OCE)
+        N = Size(OCE->getArg(0));
+      else if (Term B = cxxBound(E); B.isConst())
+        N = std::to_string(B.C);
+      else
+        N = "argc";
+      std::string Cond = (F.LowerFails ? "0 <= " + I + " && " : "") + I +
+                         " < " + N;
+      std::string Check = "if (" +
+                          (F.LowerFails ? I + " < 0 || " : std::string()) +
+                          I + " >= " + N + ") return ...;";
+      // 'v[v.size() - k]': the subtraction wraps on a short container.
+      if (StringRef(I).starts_with(N + " - ")) {
+        std::string K = I.substr(N.size() + 3);
+        Cond = N + " >= " + K;
+        Check = "if (" + N + " < " + K + ") return ...;";
+      }
+      S.SafeCDiag(Loc, "cxx-bounds-index") << Cond << text(E);
+      S.SafeCDiag(Loc, "cxx-bounds-note-check") << Check;
+      return;
+    }
+    case OblKind::CxxNonEmpty: {
+      const Expr *Obj =
+          cast<CXXMemberCallExpr>(E)->getImplicitObjectArgument();
+      if (!F.BoundsKnown)
+        return Unknown(Obj);
+      std::string V = text(Obj->IgnoreImpCasts());
+      S.SafeCDiag(Loc, "cxx-bounds-index") << "!" + V + ".empty()" << text(E);
+      S.SafeCDiag(Loc, "cxx-bounds-note-check")
+          << "if (" + V + ".empty()) return ...;";
+      return;
+    }
+    case OblKind::CxxSlice: {
+      const auto *MCE = cast<CXXMemberCallExpr>(E);
+      const Expr *Obj = MCE->getImplicitObjectArgument();
+      if (!F.BoundsKnown)
+        return Unknown(Obj);
+      std::string N = Size(Obj);
+      llvm::SmallVector<std::string, 2> A;
+      for (const Expr *X : MCE->arguments())
+        if (!isa<CXXDefaultArgExpr>(X))
+          A.push_back(text(X->IgnoreImpCasts()));
+      std::string Cond, Check;
+      if (A.size() == 2) {
+        Cond = A[0] + " <= " + N + " && " + A[1] + " <= " + N + " - " + A[0];
+        Check = "if (" + A[0] + " > " + N + " || " + A[1] + " > " + N + " - " +
+                A[0] + ") return ...;";
+      } else if (A.size() == 1) {
+        Cond = A[0] + " <= " + N;
+        Check = "if (" + A[0] + " > " + N + ") return ...;";
+      } else {
+        Cond = "the template arguments fit " + N;
+        Check = "static_assert or an 'if' on " + N;
+      }
+      S.SafeCDiag(Loc, "cxx-bounds-index") << Cond << text(E);
+      S.SafeCDiag(Loc, "cxx-bounds-note-check") << Check;
+      return;
+    }
+    case OblKind::CxxIter:
+      if (auto It = Col.RangeForOps.find(E); It != Col.RangeForOps.end()) {
+        const CXXForRangeStmt *RF = It->second.first;
+        if (!ReportedLoops.insert(RF).second)
+          return;
+        const Expr *R = RF->getRangeInit();
+        S.SafeCDiag(R->getExprLoc(), "cxx-bounds-range-for") << text(R);
+        S.SafeCDiag(R->getExprLoc(), "cxx-bounds-note-iter");
+        return;
+      }
+      S.SafeCDiag(Loc, "cxx-bounds-iter") << text(E);
+      S.SafeCDiag(Loc, "cxx-bounds-note-iter");
+      return;
+    default:
+      return;
+    }
+  }
+
   bool prove(const Obligation &O, Failure &F) {
     const Expr *E = O.E;
     switch (O.Kind) {
@@ -3421,6 +4249,11 @@ private:
       return literalHoldsTerminator(cast<TerminatedByFromIndexableExpr>(E));
     case OblKind::TermStep:
       return proveTermStep(E);
+    case OblKind::CxxIndex:
+    case OblKind::CxxNonEmpty:
+    case OblKind::CxxSlice:
+    case OblKind::CxxIter:
+      return proveCXX(O, F);
     case OblKind::FlexCount:
     case OblKind::TermAssign:
       return false;
@@ -3526,6 +4359,10 @@ private:
     for (const ParmVarDecl *P : getParams())
       if (auto X = intVar(P))
         addRange(*X, P->getType());
+    if (CXX)
+      for (const ParmVarDecl *P : getParams())
+        if (cxxTracked(P))
+          cxxEntryRange(P);
   }
   ArrayRef<ParmVarDecl *> getParams() const {
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
@@ -3540,6 +4377,11 @@ private:
 };
 
 void Analyzer::run() {
+  CXX = S.getLangOpts().SafeCXX && !S.getLangOpts().SafeC;
+  ParentMap PM(D->getBody());
+  Col.CXX = CXX;
+  Col.D = D;
+  Col.PM = &PM;
   Col.walk(D->getBody(), nullptr);
   findFreshVars(D->getBody());
   findArms(D->getBody());
@@ -3656,6 +4498,11 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
   SourceLocation Loc = E->getExprLoc();
   auto Note = [&](StringRef Key) { return S.SafeCDiag(Loc, Key); };
   switch (O.Kind) {
+  case OblKind::CxxIndex:
+  case OblKind::CxxNonEmpty:
+  case OblKind::CxxSlice:
+  case OblKind::CxxIter:
+    return reportCXX(O, F);
   case OblKind::Subscript: {
     const auto *ASE = cast<ArraySubscriptExpr>(E);
     std::string I = text(ASE->getIdx()->IgnoreImpCasts());
