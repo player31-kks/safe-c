@@ -364,51 +364,50 @@ r = 6;
 ## 4. Borrows carry the lifetimes of what they borrow from
 
 <!-- example: 4 -->
-**Returning a borrow of a local.** `pick` returns its first argument, so `pick(tmp, kept)` returns a view of `tmp`, which is destroyed when `dangles` returns.
+**Returning a borrow of a local.** `before` returns the part of `s` before `sep`, so `before(trimmed, "=")` returns a view of `trimmed`, which is destroyed when `dangles` returns.
 
 ```cpp
-std::string_view pick(const std::string &a,
-                      const std::string &b) {
-  return a;
+std::string_view before(const std::string &s,
+                        const std::string &sep) {
+  return std::string_view(s).substr(0, s.find(sep));
 }
-std::string_view dangles(const std::string &kept) {
-  std::string tmp = "tmp";
-  return pick(tmp, kept);
+std::string_view dangles(const std::string &line) {
+  std::string trimmed = line.substr(1);
+  return before(trimmed, "=");
 }
 ```
 
 ```text
-example.cpp:16:15: error: stack memory associated with local variable 'tmp' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
-   16 |   return pick(tmp, kept);  // error: the result borrows from tmp
-      |               ^~~
-example.cpp:16:10: note: returned here
-   16 |   return pick(tmp, kept);  // error: the result borrows from tmp
-      |          ^~~~~~~~~~~~~~~
+example.cpp:16:17: error: stack memory associated with local variable 'trimmed' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+   16 |   return before(trimmed, "=");  // error: the result borrows from trimmed
+      |                 ^~~~~~~
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.rZFBTsMwEEX3PsVXK6FERM0-gR6hV0B24hYr8YxlT6gK4u7IoUBEI1bsrG_Pf2_kraNunHqLhyTR0Wmvtr-Spxdnz3ul6hoHhiZi0eKYGsizheH-gmhlipSgKySe42jTNAoMx8jnBKbxgmNkD71TSfqmWXQjuG4oOqYkWNzhTldYSU2JN4UrE7pV7-q2klcLBxvkc3oZiw94xEZ82LQ_xbNUHqjyg7IF6hpHR7b5e8HBBllV6jWdRpv-xUt8qGbS1cvGyHFVbHYSH7KSI4HXjopbls4kvalg8sEsgTwUutwl92qLEvffa5ivLH_ABw)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.jZFBboMwEEX3PsVXIlVYRdBuQ8kReoXKwJBYARvNmERp1btXTklLExbdjb7nz7w_XltXd2NDeJHA1u22an2jvB0tnbZK5TlePYxzPphgvdsg7AlMMnYBVmAwWKoJvoUUEBqi6F13hpDhek8NWs-ZktBsNrPRqKj1TEntnQTMXvEgKZZUGjQ-FMAURna4HZiIzmSsJHDylEKy1romiSZdqE91v_9A56XlnXX0vWcux1wlVuWq-AWYAkRDGht0AeQ5Wuvoz5Eqz-xP01Fa9j2iZZGpMW7XkfyfK7Dte2pQXmZe8z_re8ypM40hJlJi9ryIeqGcHBHUuoDeWJfcE5h4l0N5XKWoYolYz9bHMxudiX2nROPxJ2J11eLvfAE)
 
 <details><summary>Rust equivalent</summary>
 
 ```rust
-fn pick<'a>(a: &'a str, _b: &str)
-    -> &'a str { a }
+fn before<'a>(s: &'a str, sep: &str) -> &'a str {
+    match s.find(sep) { Some(i) => &s[..i], None => s }
+}
 
-fn dangles(kept: &str) -> &str {
-    let tmp = String::from("tmp");
-    pick(&tmp, kept)
+fn dangles(line: &str) -> &str {
+    let trimmed = line[1..].to_string();
+    before(&trimmed, "=")
 }
 // error[E0515]: cannot return value
-// referencing local variable `tmp`
+// referencing local variable `trimmed`
 ```
 
-[Open in the Rust Playground](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=%2F%2F%20Rust%20needs%20a%20lifetime%20here%3A%20with%20two%20reference%20parameters%20it%20can%27t%0A%2F%2F%20tell%20which%20one%20the%20result%20borrows%20from.%20Remove%20%3C%27a%3E%20and%20the%20%27a%20marks%0A%2F%2F%20to%20see%20error%5BE0106%5D%3A%20missing%20lifetime%20specifier.%0Afn%20pick%3C%27a%3E%28a%3A%20%26%27a%20str%2C%20_b%3A%20%26str%29%20-%3E%20%26%27a%20str%20%7B%0A%20%20%20%20a%0A%7D%0A%0Afn%20ok%28kept%3A%20%26str%29%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20tmp%20%3D%20String%3A%3Afrom%28%22tmp%22%29%3B%0A%20%20%20%20pick%28kept%2C%20%26tmp%29%20%2F%2F%20fine%3A%20the%20result%20borrows%20only%20from%20kept%0A%7D%0A%0Afn%20dangles%28kept%3A%20%26str%29%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20tmp%20%3D%20String%3A%3Afrom%28%22tmp%22%29%3B%0A%20%20%20%20pick%28%26tmp%2C%20kept%29%20%2F%2F%20error%3A%20the%20result%20borrows%20from%20tmp%0A%7D%0A%0Afn%20main%28%29%20%7B%0A%20%20%20%20println%21%28%22%7B%7D%20%7B%7D%22%2C%20ok%28%22a%22%29%2C%20dangles%28%22b%22%29%29%3B%0A%7D%0A)
+[Open in the Rust Playground](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=%2F%2F%20Rust%20needs%20a%20lifetime%20here%3A%20with%20two%20reference%20parameters%20it%20can%27t%0A%2F%2F%20tell%20which%20one%20the%20result%20borrows%20from.%20Remove%20%3C%27a%3E%20and%20the%20%27a%20marks%0A%2F%2F%20to%20see%20error%5BE0106%5D%3A%20missing%20lifetime%20specifier.%0Afn%20before%3C%27a%3E%28s%3A%20%26%27a%20str%2C%20sep%3A%20%26str%29%20-%3E%20%26%27a%20str%20%7B%0A%20%20%20%20match%20s.find%28sep%29%20%7B%0A%20%20%20%20%20%20%20%20Some%28i%29%20%3D%3E%20%26s%5B..i%5D%2C%0A%20%20%20%20%20%20%20%20None%20%3D%3E%20s%2C%0A%20%20%20%20%7D%0A%7D%0A%0Afn%20key%28line%3A%20%26str%29%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20sep%20%3D%20String%3A%3Afrom%28%22%3D%22%29%3B%0A%20%20%20%20before%28line%2C%20%26sep%29%20%2F%2F%20fine%3A%20the%20result%20borrows%20only%20from%20line%0A%7D%0A%0Afn%20dangles%28line%3A%20%26str%29%20-%3E%20%26str%20%7B%0A%20%20%20%20let%20trimmed%20%3D%20line%5B1..%5D.to_string%28%29%3B%0A%20%20%20%20before%28%26trimmed%2C%20%22%3D%22%29%20%2F%2F%20error%3A%20the%20result%20borrows%20from%20trimmed%0A%7D%0A%0Afn%20main%28%29%20%7B%0A%20%20%20%20println%21%28%22%7B%7D%20%7B%7D%22%2C%20key%28%22k%3Dv%22%29%2C%20dangles%28%22%20k%3Dv%22%29%29%3B%0A%7D%0A)
 
 </details>
 
-Without `<'a>`, Rust refuses `pick` itself (`error[E0106]: missing lifetime specifier`): with two reference
+Without `<'a>`, Rust refuses `before` itself (`error[E0106]: missing lifetime specifier`): with two reference
 parameters it can't tell which one the result borrows from. Safe C++ infers lifetimes from function bodies in the same
-file, so `pick` needs no annotation, and `pick(kept, tmp)` compiles in both. A declaration with no body borrows from
+file. `before` only searches `sep` and returns a piece of `s`, so it needs no annotation, and `before(line, sep)`
+compiles in both. A declaration with no body borrows from
 all its reference arguments unless it is marked. That can refuse valid code, but it never accepts a dangling borrow.
 
 <!-- example: 4b -->
