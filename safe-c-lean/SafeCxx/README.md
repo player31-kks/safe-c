@@ -16,6 +16,10 @@ the proofs assume about the library.
 | `Compose.lean` | Programs of functions and calls, the checker at a call, runs of a whole program, and `program_sound` |
 | `Recv.lean` | One recipient judgement (`Recv.check`), programs written with every recipient the compiler lists (`RIns`), and `recipients_sound` |
 | `Recipients.lean` | The compiler's `Merge` kinds, each with the constructs and theorems that cover it; `check.sh` fails on a kind with no row |
+| `Join.lean` | The order on loan states, the join at an `if` and a loop head, the loop fixpoint, and monotone checker steps |
+| `Range.lean` | Iterator ranges: one container per end pair, rule 5 on a range end, and the callee rule (partial) |
+| `Shared.lean` | `shared_ptr`: copies share one read-only object; no borrow through a copy outlives it |
+| `Flow.lean` | `if` and loops: the join and the fixpoint reject what they must, and checking a loop body once is unsound |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
 ## What is modeled
@@ -83,6 +87,46 @@ the proofs assume about the library.
   call-site rule with the captures as extra arguments (`alg_step`, by definition), so `call_bridge` and
   `program_sound` cover it (`alg_bridge`). Rule 5 then compares each capture with the range and each pair
   of captures (finding 9).
+- **Control flow** (`Join.lean`, `PIns.br`, `PIns.loop`). The checker is a dataflow analysis over `if` and
+  loops, as the compiler's is. At the end of an `if` a borrow holds the union of what each branch gave it, a
+  loan ended on either path is ended, and a variable dead on either path is dead (`join`). At a loop the state
+  at the head is a fixpoint: the entry state joined with what each pass of the body gives, until a pass adds
+  nothing (`iterFix`, at most `loopFuel` rounds, else the loop is rejected); the body and the code after the
+  loop are checked from it. A run takes one branch, or runs the body any number of times. `enterScope b`
+  begins a new lifetime of a variable declared in a loop body. The proof runs on the state of the path the run
+  took, which is below the checker's joined state (`Le`): every step of the checker is monotone (`stepA_mono`,
+  `stepP_call_mono`), so the straight-line proof and the call bridge apply to the path's state unchanged
+  (`prun_sound`, `prog_run_sound`). The fixpoint test compares states on the names the function writes
+  (`Dom`, `leOn_le`). `Flow.lean`: the join rejects `if (c) r = &v[0]; else r = &w[0]; v.push_back(1); *r`
+  (`if_join_rejects`) and a push on one path (`if_kill_one_path`); `int& r = v[0]; while (c) { *r;
+  v.push_back(1); }` is rejected (`loop_fix_rejects`), checking its body once accepts it
+  (`loop_one_pass_accepts`), and its run of two passes reads freed memory (`loop_bad`). A borrow taken again
+  each pass, a loop-local variable, and a borrow that grows each pass up to the depth cap are accepted.
+- **Indirect calls** (`PIns.icall ps args`). A call through a function pointer, a virtual function or a
+  `std::function`: the run calls any function of the program whose parameters are `ps`, and the checker knows
+  only `ps` (`stepI`). It is the direct call's step, except that rule 5 is not needed where no parameter owns
+  anything (`noOwn`: references to numbers or enums, what the compiler allows through a function pointer;
+  SCX0152 refuses any other), since a write through such a parameter moves nothing. `icall_bridge`: at a call
+  the step accepts, the frame of every function with that signature is right, so `program_sound` holds with
+  indirect calls. `fp_ints_ok`, `virtual_overlap`, `function_kills` in `Flow.lean`; the compiler gives the same
+  verdicts (`fp(x, x)` with `int&` parameters accepted, `b.push(v, v[0])` and a `std::function` that may
+  change `v` rejected).
+- **`shared_ptr`** (`Shared.lean`). Copies of one pointer share one object; a borrow taken through a copy is a
+  loan on that copy; `b = a`, `a.reset()`, a move or a scope end change the copy and end its loans (rule 4);
+  nothing may change the object through any copy (SCX0085). The run counts the copies that point to the object
+  and frees it when the last one lets go. `shared_sound`: no accepted sequence uses a borrow into the object
+  after it is freed or its contents move, however many copies share it and in whatever order they let go. A
+  read-only alias is never compared by rule 5 (`readonly_compat`), so it cannot break exclusivity.
+- **Returned borrows** (`PIns.callR r f args`, `checkFn`). `T& r = f(args)`: the callee's result is what its
+  borrow `retB` holds when its body ends. The callee's side (`retOk`): every loan of the result is valid and on
+  a reference parameter, never on its own variables or temporaries, the compiler's rule that a returned borrow
+  comes from a `[[clang::lifetimebound]]` parameter, with every reference parameter taken as one. The caller's
+  side (`retStep`): `r` holds the arguments' loans, each extended by `**` (rule 2's call). A view returned by a
+  function, or a struct holding borrows, is such a result, holding the loans of its fields (`multi`).
+  `callR_rel`: after the call every place `r` points to is below a loan of an argument and was valid when the
+  call returned, so rule 4 and 6 in the caller end `r` before what it borrows from moves or goes out of scope;
+  `program_sound_ret` is `program_sound` with results (`program_sound` is the case of bodies that return no
+  borrow). `Flow.lean`: `first_ok`, `local_rejected`, `first_then_push` (rejected), `first_other_safe`.
 - **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
   on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
   `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
@@ -110,7 +154,7 @@ the proofs assume about the library.
 ## Calls
 
 `Compose.lean` runs whole programs. A program is a set of functions, each a parameter list and a body; a
-body is the instructions above plus `call f args`. A parameter is a reference with a kind (`T&` or
+body is the instructions above plus `call f args`, `br t e` (`if`) and `loop b`. A parameter is a reference with a kind (`T&` or
 `const T&`, and whether `T` may own memory) or a value holding several borrows with a kind per element.
 An argument is a borrow expression, or one per element.
 
@@ -199,11 +243,19 @@ theorem that does not exist.
   and moves nothing), runs the lambda only during the call, and keeps no copy of it. The range
   `[first, last)` is one argument holding the loans of both ends, so the iterator-range exemption below is
   not needed for it.
-- **The iterator-range exemption is not used.** The checker at a call applies rule 5 to every pair of
-  arguments (`callOk`, not `callOkR`), so `program_sound` says nothing about a call that relies on the
-  exemption. Two iterators of one range may point to the same element, so the callee's picture is not
-  `Faithful` there; the compiler instead gives each iterator the loans of the others and checks at the
-  call that the two ends have the same loan path. A proof would need a relation that allows that aliasing.
+- **The iterator-range exemption is proved only in part** (`Range.lean`). `program_sound` covers calls checked
+  with `callOk`. Proved: the compiler's check on a range end pair (one path, at most one element step,
+  SCX0003) puts both ends in one container (`range_one_container`), and rule 5 against the other arguments sees
+  the range end as its container (`ov_fieldsStar`). So `f(first, last, x)` with one pair reads as `f(c, x)`,
+  the callee reaching each iterator as an element of `c`, and `program_sound` covers that reading (with rule 4
+  at the call ending borrows of `c` itself, stricter than the compiler's `c.*`). The callee rule, all
+  iterator parameters of one type are one range, is what rejects a callee that keeps one pair and changes
+  memory through the other (`range_callee_rejects`; checked one parameter per iterator it is accepted,
+  `range_split_callee_accepts`). Not proved: several pairs of one type, from different containers or from one
+  container twice. The callee names them all as elements of one container, while at run time they are
+  elements of up to one container per pair, an element possibly reached through two pairs. A frame picture for
+  that needs a binding from the callee's elements of the range to elements of several containers, shared
+  between pairs. The call itself is not refused, so across pairs the exemption rests on the callee check.
 - **A library function that forwards arguments to a constructor runs that constructor on them** (`emplace_back`,
   `emplace`, `std::in_place`) and does nothing else with them, so the recipient is the constructor and its
   parameter kinds are the ones checked (`RIns.fwd`). Reading the forwarded arguments as read-only, because the
@@ -283,7 +335,12 @@ For a function given a value holding several borrows, the proofs also assume:
 | `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value whose elements are apart never uses a dangling borrow; for `atElems`, if the value passes the overlap rule and each element points inside its own loans. |
 | `call_bridge`, `call_faithful` | (f) At a call the caller's checker accepts, the callee's frame is right (`FrOk`): its parameters are as apart as it assumes, and every write it may make is `Faithful`. |
 | `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
-| `program_sound` | (f) If every function body passes the checker, no run of the program, at any call depth, uses a dangling borrow. |
+| `stepA_mono`, `stepP_call_mono` | Every checker step is monotone: from a state below (fewer loans, fewer ended), it succeeds and ends below. |
+| `iterFix_spec`, `leOn_le`, `loop_inv` | A loop head state found by `iterFix` is above the entry state and a fixpoint of the body. |
+| `icall_bridge` | At an indirect call the step accepts from the signature alone, the frame of every function with that signature is right. |
+| `callR_rel`, `program_sound_ret` | A borrow a call returns points below a loan of an argument and is valid at the return; no run of a program whose functions pass `checkFn` uses a dangling borrow. |
+| `prun_sound` | A run along any path through `if` and loops ends in a state below the checker's, related to it by `Rel`. |
+| `program_sound` | (f) If every function body passes the checker, no run of the program, along any path through its `if`s and loops, at any call depth, uses a dangling borrow. |
 | `ov_pass_ne`, `pass_apart` | (g) Loans of different range-for passes, below a common field prefix, do not may-overlap, and places inside them are apart. |
 | `passes_multiOk`, `passes_apart` | (g) A container filled with one view per pass passes the overlap rule, whatever the kind, so its elements are `Apart` at run time. |
 | `modify_range_kills_iter`, `modify_elem_keeps_iter` | (g) A change to the container invalidates the loop's iterator; a change to the pass's element does not. |
@@ -363,9 +420,10 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
    4 stands for anything under `s.a.b.c`, elements included). No clause is needed for `P` at the cap.
 5. **Rule 6 says nothing about borrowing a variable after its scope ended.** The model makes such a loan
    invalid from the start.
-6. **Shared ownership is outside the model.** `auto b = a; int& y = (*a)[0]; b->push_back(1); y;` with
-   `shared_ptr` puts the loans on different bases, and the checker accepts it (`shared_accepted`). The heap
-   gives each base its own storage, so nothing here covers it.
+6. **Shared ownership needs SCX0085.** `auto b = a; int& y = (*a)[0]; b->push_back(1); y;` with
+   `shared_ptr` puts the loans on different bases, and rules 2 to 6 accept it (`shared_accepted`,
+   `Shared.write_accepted_without_ro`); the run reads moved memory (`Shared.write_unsound`). The compiler
+   refuses any change through a `shared_ptr` (SCX0085), and with that rule no run is bad (`Shared.shared_sound`).
 7. **The overlap rule must compare in both directions.** An element that cannot move memory (a const
    span) put into a value next to one that can must still be compared with it, whichever goes in first.
    `{span<Node>(roots), span<const Node>(roots[0].children)}` handed to `visit`, which takes
@@ -394,24 +452,29 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 - The library's own correctness, and the library assumption above (in particular `std::string`'s short
   buffer, `std::optional`'s inline payload and `std::array` are treated as element steps, which is
   conservative only if the assumption holds for them).
-- Shared ownership (`shared_ptr`, any type whose copies share storage).
-- View classes (user-written view types, view fields, lifetimebound annotations and their checks).
+- Shared ownership beyond `shared_ptr` of a read-only object (`Shared.lean`): another type whose copies share
+  storage, and the `Shared` model joined to the heap and calls of `program_sound` (it is its own small model of
+  copies, borrows through them and the object's lifetime).
+- View classes' own checks (a view field pointing into its own object, a view method returning `*this`), and
+  `lifetimebound` on some parameters only: the model gives a result the loans of every argument (sound, and
+  stricter than the annotation); the subset is the same proof with the subset, not written.
 - `__unsafe` blocks and signatures.
 - Lambdas beyond one that runs only during a call (`RIns.lam`; the compiler refuses a lambda that borrows and
   may outlive the call), coroutines beyond `co_await` (a `suspend` step: other code runs that
   writes only storage of its own, so every loan stays as it was), and borrows stored in objects or globals.
-- Templates: the model is of one instantiated function.
-- Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
-  in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
-  frame) is not modeled; the iterator-range exemption of rule 5; calls into the library, which are
-  `modify` and `bor` steps under the library assumption, not runs of library code; function pointers and
-  virtual calls (a call names its callee).
+- Templates: no model needed. The checker runs on each instantiation, and the model is of one instantiated
+  function.
+- Of calls (see "Calls" above): a returned borrow into a value parameter's elements (a `.many` parameter;
+  `retOk` refuses it); the iterator-range exemption across several pairs of one type (see above); calls into
+  the library, which are
+  `modify` and `bor` steps under the library assumption, not runs of library code.
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
-- Control flow: the checker runs straight-line code. Branches, loops and the join of loan sets are not
-  modeled, except a range-for unrolled for a given number of passes (that the compiler's single check of the
-  body accepts only what every unrolling accepts is not proved); an exception into a handler is modeled only
-  as the `endScope` of each variable it leaves.
+- Control flow beyond `if` and loops (those are covered: `program_sound`, `prun_sound`): `break`, `continue`,
+  early `return` and `goto` are not edges of the model, so the state a `break` leaves the loop with is not
+  joined into the loop's exit state; `switch` is a chain of `if`s only without fallthrough. Range-for is still
+  checked unrolled where pass indices matter (`rangeFor`). An exception into a handler is modeled only as the
+  `endScope` of each variable it leaves.
 - Temporaries' lifetime rules (end of full expression, lifetime extension when bound to a reference): a
   temporary is a base whose `endScope` the program must place.
 - Reassigning a reference or a view (rebinding) beyond replacing a borrow's loans with `bor`.

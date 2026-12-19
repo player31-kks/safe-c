@@ -150,6 +150,9 @@ inductive RIns
   /-- `f(args)` where an argument is marked `[[clang::lifetime_capture_by(out)]]`: the call, then the value
   `x` that `out` refers to receives the borrows `es`. -/
   | captureBy (f : Nat) (args : List CArg) (x : Nat) (kx : ElemKind) (es : List (Nat × ElemKind))
+  /-- `if` and loops (`PIns.br`, `PIns.loop`). The recipients inside a branch or a loop body are the calls and
+  values built there, which the checker checks as it does anywhere else, from the joined state. -/
+  | flow (p : PIns)
   deriving Repr
 
 structure RFn where
@@ -176,6 +179,7 @@ def RIns.elab (P : RProg) : RIns → List PIns
   | .lam f caps args => [.call f (caps ++ args)]
   | .callback f e => [.call f ((P f).params.map fun _ => .ref e)]
   | .captureBy f args x kx es => [.call f args, .ins (.multi x ((x, kx) :: es))]
+  | .flow p => [p]
 
 def RProg.elab (P : RProg) : Prog := fun f => ⟨(P f).params, (P f).body.flatMap (RIns.elab P)⟩
 
@@ -193,19 +197,20 @@ def RIns.recv (P : RProg) : RIns → Option Recv
   | .lam f caps args => some ⟨caps ++ args, (P f).params⟩
   | .callback f e => some ⟨(P f).params.map fun _ => .ref e, (P f).params⟩
   | .captureBy f args _ _ _ => some ⟨args, (P f).params⟩
+  | .flow _ => none
 
 /-- Every recipient the checker accepts passes the overlap check on its inputs, with the recipient's kinds. -/
-theorem recv_checked {cap : Nat} {P : RProg} {st : St} {i : RIns} {rest : List PIns} {r : Recv}
-    (hrun : runP cap P.elab st (i.elab P ++ rest) = true) (hr : i.recv P = some r) :
+theorem recv_checked {cap : Nat} {P : RProg} {rs : List Nat} {bs : List Base} {st : St} {i : RIns} {rest : List PIns} {r : Recv}
+    (hrun : runP cap P.elab rs bs st (i.elab P ++ rest) = true) (hr : i.recv P = some r) :
     (r.check cap st).isSome = true := by
-  have hcall : ∀ f args is, runP cap P.elab st (.call f args :: is) = true →
+  have hcall : ∀ f args is, runP cap P.elab rs bs st (.call f args :: is) = true →
       ((⟨args, (P.elab f).params⟩ : Recv).check cap st).isSome = true := fun f args is h => by
     obtain ⟨a', ha, -⟩ := runP_cons h
-    rw [← call_recv, ha]; rfl
-  have hmulti : ∀ x es is, runP cap P.elab st (.ins (.multi x es) :: is) = true →
+    rw [← call_recv, ← chk1_call cap P.elab rs bs, ha]; rfl
+  have hmulti : ∀ x es is, runP cap P.elab rs bs st (.ins (.multi x es) :: is) = true →
       ((valRecv es).check cap st).isSome = true := fun x es is h => by
     obtain ⟨a', ha, -⟩ := runP_cons h
-    rw [← multi_recv cap (flag cap), stepP_ins ha]; rfl
+    rw [← multi_recv cap (flag cap), stepP_ins (chk1_ins ha).2]; rfl
   cases i with
   | ins j =>
     cases j <;> simp only [RIns.recv, reduceCtorEq, Option.some.injEq] at hr
@@ -218,6 +223,7 @@ theorem recv_checked {cap : Nat} {P : RProg} {st : St} {i : RIns} {rest : List P
   | lam f caps args => simp only [RIns.recv, Option.some.injEq] at hr; subst hr; exact hcall _ _ _ hrun
   | callback f e => simp only [RIns.recv, Option.some.injEq] at hr; subst hr; exact hcall _ _ _ hrun
   | captureBy f args x kx es => simp only [RIns.recv, Option.some.injEq] at hr; subst hr; exact hcall _ _ _ hrun
+  | flow p => simp [RIns.recv] at hr
 
 /-- Soundness over every recipient. If every function body, written with the compiler's recipients (calls,
 constructors direct or run by the library, aggregates, containers and stores of views, lambdas, library
@@ -229,15 +235,15 @@ theorem recipients_sound {cap : Nat} {P : RProg} (hP : ∀ f, checkR cap P (P f)
 
 /-- A program of plain instructions and calls, as recipients. -/
 def RProg.ofProg (P : Prog) : RProg := fun f =>
-  ⟨(P f).params, (P f).body.map fun | .ins i => .ins i | .call g args => .call g args⟩
+  ⟨(P f).params, (P f).body.map .flow⟩
 
 theorem ofProg_elab (P : Prog) : (RProg.ofProg P).elab = P := by
   funext f
-  have : ∀ l : List PIns, (l.map fun | .ins i => RIns.ins i | .call g args => .call g args).flatMap
+  have : ∀ l : List PIns, (l.map RIns.flow).flatMap
       (RIns.elab (RProg.ofProg P)) = l := by
     intro l; induction l with
     | nil => rfl
-    | cons i l ih => cases i <;> simp [RIns.elab, ih]
+    | cons i l ih => simp [RIns.elab, ih]
   simp only [RProg.elab, RProg.ofProg, this]
 
 /-- `recipients_sound` implies `program_sound`: a program of plain calls is a program of recipients. -/

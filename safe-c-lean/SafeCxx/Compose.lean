@@ -1,6 +1,6 @@
 -- Safe C++ borrow rules compose across calls: if every function passes the checker, no run of the whole
 -- program, at any call depth, uses a dangling borrow.
-import SafeCxx.Sound
+import SafeCxx.Join
 namespace SafeCxx
 
 /-! ## Programs -/
@@ -19,8 +19,17 @@ def CArg.exs : CArg → List Ex
   | .ref e => [e]
   | .many es => es
 
-/-- An instruction of a function body: one of the straight-line instructions, or a call. -/
-inductive PIns | ins (i : Ins) | call (f : Nat) (args : List CArg)
+/-- An instruction of a function body: one of the straight-line instructions, a call, `if (c) t else e`
+(`br t e`: either branch runs; the condition is part of the code before it), or a loop (`loop b`: the body
+runs any number of times, zero included: `while`, `for`, `do`, a range-for, `goto` back). -/
+inductive PIns
+  | ins (i : Ins) | call (f : Nat) (args : List CArg) | br (t e : List PIns) | loop (b : List PIns)
+  /-- A call through a function pointer, a virtual function or a `std::function`: the callee is any function of
+  the program whose parameters are `ps`. -/
+  | icall (ps : List Par) (args : List CArg)
+  /-- `T& r = f(args)`: a call whose result is a borrow. The callee's result is what its borrow `retB` holds when its
+  body ends; the caller's `r` then holds it. -/
+  | callR (r f : Nat) (args : List CArg)
   deriving Repr
 
 structure Fn where
@@ -74,15 +83,107 @@ def stepP (cap : Nat) (P : Prog) (st : St) : PIns → Option St
   | .call f args => match evalArgs cap st args (P f).params with
     | some as => if callOk as then some (kill st (callKill cap as)) else none
     | none => none
+  | .br _ _ | .loop _ | .icall _ _ | .callR _ _ _ => none
 
-def runP (cap : Nat) (P : Prog) : St → List PIns → Bool
-  | _, [] => true
-  | st, i :: is => match stepP cap P st i with
-    | some st' => runP cap P st' is
-    | none => false
+/-- Every parameter is a reference to something that owns nothing (a number, an enum, a trivially destructible
+object): what the compiler requires of a call through a function pointer (SCX0152 refuses any other). -/
+def noOwn (ps : List Par) : Bool := ps.all fun | .ref k => !k.owns | .many _ => false
 
-/-- The checker on one function body. -/
-def checkP (cap : Nat) (P : Prog) (body : List PIns) : Bool := runP cap P St.init body
+/-- The checker at an indirect call: the step of a direct call, from the signature `ps` alone. Rule 5 is not
+needed where no parameter owns anything, since a write through such a parameter moves nothing. -/
+def stepI (cap : Nat) (ps : List Par) (st : St) (args : List CArg) : Option St :=
+  match evalArgs cap st args ps with
+  | some as => if callOk as || noOwn ps then some (kill st (callKill cap as)) else none
+  | none => none
+
+/-- The borrow names and variables an instruction writes: `rs` and `bs` of `Dom`. -/
+def Ins.names : Ins → List Nat × List Base
+  | .bor r _ | .multi r _ => ([r], [])
+  | .outFlow outs _ => (outs, [])
+  | .endScope b | .enterScope b => ([], [b])
+  | _ => ([], [])
+
+mutual
+def PIns.names : PIns → List Nat × List Base
+  | .ins i => i.names
+  | .call _ _ | .icall _ _ => ([], [])
+  | .callR r _ _ => ([r], [])
+  | .br t e => ((namesL t).1 ++ (namesL e).1, (namesL t).2 ++ (namesL e).2)
+  | .loop b => namesL b
+def namesL : List PIns → List Nat × List Base
+  | [] => ([], [])
+  | i :: is => (i.names.1 ++ (namesL is).1, i.names.2 ++ (namesL is).2)
+end
+
+
+/-! ### Returned borrows
+
+A function's result is the borrow `retB` when its body ends. The callee's side (`retOk`): every loan of it is
+valid and on a reference parameter, never on the callee's own variables or temporaries: the compiler's rule that
+a returned borrow comes from a `[[clang::lifetimebound]]` parameter (here every reference parameter is one). The
+caller's side (`retStep`): the result holds the loans of the arguments, each extended by `**` (rule 2's call). -/
+
+def retB : Nat := 1000
+
+def Par.isRef : Par → Bool
+  | .ref _ => true
+  | .many _ => false
+
+def retOk (ps : List Par) (a : St) : Bool :=
+  (a.bor retB).all fun x => x.2 && match x.1.base with
+    | .param i => ((ps[i]?).map Par.isRef).getD false
+    | _ => false
+
+def retStep (cap r : Nat) (a : St) (as : List Arg) : St :=
+  { a with bor := upd a.bor r ((as.flatMap (·.loans)).map fun L => (Op.call.apply cap L, !a.dead L.base)) }
+/-- Rounds a loop's fixpoint search may take before the loop is rejected. -/
+def loopFuel : Nat := 8
+
+/-! ### Control flow
+
+The checker is a dataflow analysis, as the compiler's is. At the end of an `if`, the state is the join of the
+two branches' (`join`: a borrow may hold what either branch gave it, a loan ended on either path is ended). At
+a loop, the state at the head is a fixpoint: the entry state joined with what each pass of the body gives,
+until a pass adds nothing (`iterFix`). The body and the code after the loop are checked from that state.
+An instruction that writes a name outside the function's domain is rejected (`insOk`); the domain is what
+the body writes (`namesL`), so this never rejects a body checked on its own. -/
+
+mutual
+def chk (cap : Nat) (P : Prog) (rs : List Nat) (bs : List Base) : St → List PIns → Option St
+  | a, [] => some a
+  | a, i :: is => match chk1 cap P rs bs a i with
+    | some a' => chk cap P rs bs a' is
+    | none => none
+def chk1 (cap : Nat) (P : Prog) (rs : List Nat) (bs : List Base) : St → PIns → Option St
+  | a, .ins i => if insOk rs bs i then stepP cap P a (.ins i) else none
+  | a, .call f args => stepP cap P a (.call f args)
+  | a, .icall ps args => stepI cap ps a args
+  | a, .callR r f args => if rs.contains r then
+      match stepP cap P a (.call f args), evalArgs cap a args (P f).params with
+      | some a1, some as => some (retStep cap r a1 as)
+      | _, _ => none
+    else none
+  | a, .br t e => match chk cap P rs bs a t, chk cap P rs bs a e with
+    | some x, some y => some (join x y)
+    | _, _ => none
+  | a, .loop b => iterFix rs bs (fun x => chk cap P rs bs x b) loopFuel a
+end
+
+def runP (cap : Nat) (P : Prog) (rs : List Nat) (bs : List Base) (a : St) (is : List PIns) : Bool :=
+  (chk cap P rs bs a is).isSome
+
+/-- The checker on one function body. A body that sets `retB` is checked with `checkFn`, which knows the
+parameters; here it is rejected. -/
+def checkP (cap : Nat) (P : Prog) (body : List PIns) : Bool :=
+  match chk cap P (namesL body).1 (namesL body).2 St.init body with
+  | some a => retOk [] a
+  | none => false
+
+/-- The checker on one function, its result included. -/
+def checkFn (cap : Nat) (P : Prog) (fn : Fn) : Bool :=
+  match chk cap P (namesL fn.body).1 (namesL fn.body).2 St.init fn.body with
+  | some a => retOk fn.params a
+  | none => false
 
 /-! ## Running a program
 
@@ -125,6 +226,7 @@ inductive FStep (F : Fr) : CSt → Ins → CSt → Prop
       FStep F s (.bor r e) { s with bor := upd s.bor r (cs.map fun c => (c.1, c.2, (s.h.view F.σ).addr c.1 c.2)) }
   | modify {s e cs b p h'} : EvC s e cs → (b, p) ∈ cs → FW F b p s.h h' → FStep F s (.modify e) { s with h := h' }
   | endScope {s b} : FStep F s (.endScope b) { s with alive := updB s.alive b false }
+  | enterScope {s b} : FStep F s (.enterScope b) { s with alive := updB s.alive b true }
   | use {s r} : FStep F s (.use r) s
   | multi {s r es} : FStep F s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
   | outFlow {s outs ins} : FStep F s (.outFlow outs ins)
@@ -185,14 +287,31 @@ to a place of a non-const `T`; a parameter that owns nothing to a place that own
 def Typed (F : Fr) (ps : List Par) (bs : List Bnd) : Prop :=
   ∀ b c t, callAt bs b c = some t → KLe (parKind ps b c) (F.kd t.1 t.2)
 
-/-- A run of a function body to its end, with the heap it leaves. A call runs the callee's body in its own
+/-- A place the callee's result points to, seen by the caller: the result's places are reached through the
+callee's parameters, so each is a caller place (a callee that returned its own storage has no such run, and the
+callee's check, `retOk`, rejects it). -/
+def Lift (bs : List Bnd) (x y : Base × List CEl × Nat) : Prop :=
+  ∃ i t, x.1 = .param i ∧ callAt bs (.param i) x.2.1 = some t ∧ y = (t.1, t.2, x.2.2)
+
+/-- A run of a function body to its end, with the state it ends in. A call runs the callee's body in its own
 frame, from no borrows, on the same heap. -/
-inductive PRun (P : Prog) : Fr → CSt → List PIns → Heap → Prop
-  | nil {F s} : PRun P F s [] s.h
-  | ins {F s s' i is G} : FStep F s i s' → PRun P F s' is G → PRun P F s (.ins i :: is) G
-  | call {F s f args bs is G1 G} : Binds s args (P f).params bs → Typed F (P f).params bs →
-      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body G1 →
-      PRun P F { s with h := G1 } is G → PRun P F s (.call f args :: is) G
+inductive PRun (P : Prog) : Fr → CSt → List PIns → CSt → Prop
+  | nil {F s} : PRun P F s [] s
+  | ins {F s s' i is s''} : FStep F s i s' → PRun P F s' is s'' → PRun P F s (.ins i :: is) s''
+  | call {F s f args bs is s1 s''} : Binds s args (P f).params bs → Typed F (P f).params bs →
+      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body s1 →
+      PRun P F { s with h := s1.h } is s'' → PRun P F s (.call f args :: is) s''
+  | icall {F s ps f args bs is s1 s''} : (P f).params = ps → Binds s args ps bs → Typed F ps bs →
+      PRun P (callFr F ps bs) (CSt.init s.h) (P f).body s1 →
+      PRun P F { s with h := s1.h } is s'' → PRun P F s (.icall ps args :: is) s''
+  | callR {F s r f args bs is s1 ys s''} : Binds s args (P f).params bs → Typed F (P f).params bs →
+      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body s1 → All2 (Lift bs) (s1.bor retB) ys →
+      PRun P F { s with h := s1.h, bor := upd s.bor r ys } is s'' → PRun P F s (.callR r f args :: is) s''
+  | brT {F s t e is s1 s''} : PRun P F s t s1 → PRun P F s1 is s'' → PRun P F s (.br t e :: is) s''
+  | brE {F s t e is s1 s''} : PRun P F s e s1 → PRun P F s1 is s'' → PRun P F s (.br t e :: is) s''
+  | loopExit {F s b is s''} : PRun P F s is s'' → PRun P F s (.loop b :: is) s''
+  | loopNext {F s b is s1 s''} : PRun P F s b s1 → PRun P F s1 (.loop b :: is) s'' →
+      PRun P F s (.loop b :: is) s''
 
 /-- Some run reaches a use of a dangling borrow, in the function or in any function it calls, at any depth. -/
 inductive PBad (P : Prog) : Fr → CSt → List PIns → Prop
@@ -204,9 +323,30 @@ inductive PBad (P : Prog) : Fr → CSt → List PIns → Prop
   | ins {F s s' i is} : FStep F s i s' → PBad P F s' is → PBad P F s (.ins i :: is)
   | callIn {F s f args bs is} : Binds s args (P f).params bs → Typed F (P f).params bs →
       PBad P (callFr F (P f).params bs) (CSt.init s.h) (P f).body → PBad P F s (.call f args :: is)
-  | call {F s f args bs is G1} : Binds s args (P f).params bs → Typed F (P f).params bs →
-      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body G1 →
-      PBad P F { s with h := G1 } is → PBad P F s (.call f args :: is)
+  | call {F s f args bs is s1} : Binds s args (P f).params bs → Typed F (P f).params bs →
+      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body s1 →
+      PBad P F { s with h := s1.h } is → PBad P F s (.call f args :: is)
+  | argI {F s ps args r os x is} : ⟨.held r, os⟩ ∈ args.flatMap CArg.exs → x ∈ s.bor r → Dangles (vw F s) x →
+      PBad P F s (.icall ps args :: is)
+  | callInI {F s ps f args bs is} : (P f).params = ps → Binds s args ps bs → Typed F ps bs →
+      PBad P (callFr F ps bs) (CSt.init s.h) (P f).body → PBad P F s (.icall ps args :: is)
+  | callI {F s ps f args bs is s1} : (P f).params = ps → Binds s args ps bs → Typed F ps bs →
+      PRun P (callFr F ps bs) (CSt.init s.h) (P f).body s1 →
+      PBad P F { s with h := s1.h } is → PBad P F s (.icall ps args :: is)
+  | argR {F s r' f args r os x is} : ⟨.held r, os⟩ ∈ args.flatMap CArg.exs → x ∈ s.bor r → Dangles (vw F s) x →
+      PBad P F s (.callR r' f args :: is)
+  | callInR {F s r f args bs is} : Binds s args (P f).params bs → Typed F (P f).params bs →
+      PBad P (callFr F (P f).params bs) (CSt.init s.h) (P f).body → PBad P F s (.callR r f args :: is)
+  | callR {F s r f args bs is s1 ys} : Binds s args (P f).params bs → Typed F (P f).params bs →
+      PRun P (callFr F (P f).params bs) (CSt.init s.h) (P f).body s1 → All2 (Lift bs) (s1.bor retB) ys →
+      PBad P F { s with h := s1.h, bor := upd s.bor r ys } is → PBad P F s (.callR r f args :: is)
+  | brT {F s t e is} : PBad P F s t → PBad P F s (.br t e :: is)
+  | brE {F s t e is} : PBad P F s e → PBad P F s (.br t e :: is)
+  | brTNext {F s t e is s1} : PRun P F s t s1 → PBad P F s1 is → PBad P F s (.br t e :: is)
+  | brENext {F s t e is s1} : PRun P F s e s1 → PBad P F s1 is → PBad P F s (.br t e :: is)
+  | loopIn {F s b is} : PBad P F s b → PBad P F s (.loop b :: is)
+  | loopNext {F s b is s1} : PRun P F s b s1 → PBad P F s1 (.loop b :: is) → PBad P F s (.loop b :: is)
+  | loopExit {F s b is} : PBad P F s is → PBad P F s (.loop b :: is)
 
 /-! ## Frames whose picture is right
 
@@ -264,6 +404,7 @@ theorem fstep_view {F s i s'} (hF : FrOk F) (h : FStep F s i s') : StepC (vw F s
   | bor he => exact .bor (evC_vw he)
   | modify he hm hw => exact .modify (evC_vw he) hm (hF.faithful _ _ _ _ hw)
   | endScope => exact .endScope
+  | enterScope => exact .enterScope
   | use => exact .use
   | multi => exact .multi
   | outFlow => exact .outFlow
@@ -307,11 +448,15 @@ theorem fstep_eff {F s i s'} (h : FStep F s i s') : Steps (Eff F) s.h s'.h := by
   | suspend hs => exact hs.mono fun h => .inr h
   | _ => exact .refl
 
-theorem prun_eff {P F s is G} (h : PRun P F s is G) : Steps (Eff F) s.h G := by
+theorem prun_eff {P F s is s'} (h : PRun P F s is s') : Steps (Eff F) s.h s'.h := by
   induction h with
   | nil => exact .refl
   | ins hs _ ih => exact (fstep_eff hs).trans ih
   | call _ ht _ _ ih1 ih2 => exact (ih1.mono (eff_lift ht)).trans ih2
+  | icall _ _ ht _ _ ih1 ih2 => exact (ih1.mono (eff_lift ht)).trans ih2
+  | callR _ ht _ _ _ ih1 ih2 => exact (ih1.mono (eff_lift ht)).trans ih2
+  | brT _ _ ih1 ih2 | brE _ _ ih1 ih2 | loopNext _ _ ih1 ih2 => exact ih1.trans ih2
+  | loopExit _ ih => exact ih
 
 /-! ## Arguments and their loans -/
 
@@ -468,7 +613,7 @@ call well typed, the callee's frame is right: every write the callee may make mo
 what a write at the place it named may move. So the callee's parameters are as apart as it assumes, the
 places reached through a value's elements stand where `Standing` says, and every write is `Faithful`. -/
 theorem call_bridge (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a args ps = some as)
-    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) :
+    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true ∨ noOwn ps = true) :
     FrOk (callFr F ps bs) := by
   refine ⟨fun b c => ?_, fun b p G G' hw b' q hne => ?_⟩
   · cases hc : callAt bs b c with
@@ -546,30 +691,97 @@ theorem call_bridge (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a
                   (List.prefix_or_prefix_of_prefix ((List.prefix_append _ r).trans (underBuf_prefix hu))
                     (List.prefix_append _ r'))
       · exfalso
-        have hc5 := callOk_get hok hA hB hij
-        rw [ht2] at hu; rw [ht2'] at hu
-        exact excl_contra hc5 hAm hL hL' (hLb.trans (hbt.symm.trans hLb'.symm)) hLc hLc'
-          ((List.prefix_append p0 c0).trans (underBuf_prefix hu))
-          (List.prefix_append p0' c0')
+        rcases hok with hok | hno
+        · have hc5 := callOk_get hok hA hB hij
+          rw [ht2] at hu; rw [ht2'] at hu
+          exact excl_contra hc5 hAm hL hL' (hLb.trans (hbt.symm.trans hLb'.symm)) hLc hLc'
+            ((List.prefix_append p0 c0).trans (underBuf_prefix hu))
+            (List.prefix_append p0' c0')
+        · -- A signature whose parameters own nothing: a write through one moves nothing, so rule 5 is not needed.
+          apply ho; rw [hkp]
+          have := List.all_eq_true.1 hno p' (List.mem_of_getElem? hp)
+          cases p' with
+          | ref k => simpa [Par.kindAt, noOwn] using this
+          | many _ => simp [noOwn] at this
 /-- The bridge in the terms of `callee_sound`: at an accepted, well-typed call, the callee's picture of its
 places is `Faithful` for every write it may make. -/
 theorem call_faithful (hF : FrOk F) (hr : Rel cap a (vw F s)) (he : evalArgs cap a args ps = some as)
-    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true) :
+    (hb : Binds s args ps bs) (ht : Typed F ps bs) (hok : callOk as = true ∨ noOwn ps = true) :
     Faithful (callFr F ps bs).σ (FW (callFr F ps bs)) :=
   (call_bridge hF hr he hb ht hok).faithful
 end bridge
 
 /-! ## The whole program -/
 
-theorem runP_cons {cap P a i is} (h : runP cap P a (i :: is) = true) :
-    ∃ a', stepP cap P a i = some a' ∧ runP cap P a' is = true := by
-  simp only [runP] at h; split at h
+theorem chk_cons {cap P rs bs a a' i is} (h : chk cap P rs bs a (i :: is) = some a') :
+    ∃ a1, chk1 cap P rs bs a i = some a1 ∧ chk cap P rs bs a1 is = some a' := by
+  simp only [chk] at h; split at h
   · exact ⟨_, ‹_›, h⟩
+  · cases h
+
+theorem runP_cons {cap P rs bs a i is} (h : runP cap P rs bs a (i :: is) = true) :
+    ∃ a', chk1 cap P rs bs a i = some a' ∧ runP cap P rs bs a' is = true := by
+  simp only [runP, Option.isSome_iff_exists] at h
+  obtain ⟨a', h⟩ := h
+  obtain ⟨a1, h1, h2⟩ := chk_cons h
+  exact ⟨a1, h1, by simp [runP, h2]⟩
+
+theorem chk1_call (cap P rs bs a f args) : chk1 cap P rs bs a (.call f args) = stepP cap P a (.call f args) := by
+  simp [chk1]
+
+theorem chk1_ins {cap P rs bs a a' i} (h : chk1 cap P rs bs a (.ins i) = some a') :
+    insOk rs bs i = true ∧ stepP cap P a (.ins i) = some a' := by
+  simp only [chk1] at h; split at h
+  · exact ⟨‹_›, h⟩
+  · cases h
+
+theorem chk1_br {cap P rs bs a a' t e} (h : chk1 cap P rs bs a (.br t e) = some a') :
+    ∃ x y, chk cap P rs bs a t = some x ∧ chk cap P rs bs a e = some y ∧ a' = join x y := by
+  simp only [chk1] at h; split at h
+  · cases h; exact ⟨_, _, ‹_›, ‹_›, rfl⟩
+  · cases h
+
+theorem chk1_loop {cap P rs bs a a' b} (h : chk1 cap P rs bs a (.loop b) = some a') :
+    iterFix rs bs (fun x => chk cap P rs bs x b) loopFuel a = some a' := by
+  simp only [chk1] at h; exact h
+
+theorem retStep_dom {cap rs bs r a as} (hd : Dom rs bs a) (hr : rs.contains r = true) : Dom rs bs (retStep cap r a as) := by
+  simp only [List.contains_iff_mem] at hr
+  exact ⟨fun r' hr' => by simp only [retStep, upd]; rw [if_neg (by rintro rfl; exact hr' hr)]; exact hd.1 r' hr', hd.2⟩
+
+theorem chk1_callR {cap P rs bs a a' r f args} (h : chk1 cap P rs bs a (.callR r f args) = some a') :
+    rs.contains r = true ∧ ∃ a1 as, stepP cap P a (.call f args) = some a1 ∧
+      evalArgs cap a args (P f).params = some as ∧ a' = retStep cap r a1 as := by
+  simp only [chk1] at h; split at h
+  · rename_i hrs; refine ⟨hrs, ?_⟩; split at h
+    · rename_i a1 as h1 h2; cases h; exact ⟨a1, as, h1, h2, rfl⟩
+    · cases h
   · cases h
 
 theorem stepP_ins {cap P a a' i} (h : stepP cap P a (.ins i) = some a') :
     stepA cap (flag cap) multiOk a i = some a' := h
 
+theorem stepI_spec {cap ps a a' args} (h : stepI cap ps a args = some a') :
+    ∃ as, evalArgs cap a args ps = some as ∧ (callOk as = true ∨ noOwn ps = true) ∧ a' = kill a (callKill cap as) := by
+  simp only [stepI] at h; split at h
+  · rename_i as hev; split at h
+    · rename_i hc; simp only [Option.some.injEq, Bool.or_eq_true] at h hc
+      exact ⟨as, hev, hc, h.symm⟩
+    · cases h
+  · cases h
+
+theorem chk1_icall (cap P rs bs a ps args) : chk1 cap P rs bs a (.icall ps args) = stepI cap ps a args := by
+  simp [chk1]
+
+
+/-- An indirect call (a function pointer, a virtual function, a `std::function`) is checked from the signature
+alone, and that is enough: at a call the step accepts, the frame of every function with that signature is right. -/
+theorem icall_bridge {cap a a' F s ps args bs} {P : Prog} {f : Nat} (hF : FrOk F) (hr : Rel cap a (vw F s))
+    (hs : stepI cap ps a args = some a') (hf : (P f).params = ps) (hb : Binds s args (P f).params bs)
+    (ht : Typed F (P f).params bs) : FrOk (callFr F (P f).params bs) := by
+  obtain ⟨as, hev, hok, -⟩ := stepI_spec hs
+  subst hf
+  exact call_bridge hF hr hev hb ht hok
 theorem stepP_call {cap P a a' f args} (h : stepP cap P a (.call f args) = some a') :
     ∃ as, evalArgs cap a args (P f).params = some as ∧ callOk as = true ∧ a' = kill a (callKill cap as) := by
   simp only [stepP] at h; split at h
@@ -614,48 +826,409 @@ theorem held_valid {cap a r os l} (h : evalA cap a ⟨.held r, os⟩ = some l) :
   · assumption
   · cases h
 
-theorem prog_run_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) {F s is} (hb : PBad P F s is) :
-    ∀ {a}, FrOk F → Rel cap a (vw F s) → runP cap P a is = true → False := by
+/-! ### Monotone at a call -/
+
+theorem evalElems_mono {cap a0 a} (hle : Le a0 a) : ∀ {es ks ls}, evalElems cap a es ks = some ls →
+    ∃ ls0, evalElems cap a0 es ks = some ls0 ∧ All2 (fun e0 e => e0.1 = e.1 ∧ ∀ L ∈ e0.2, L ∈ e.2) ls0 ls
+  | [], [], ls, h => by simp only [evalElems, Option.some.injEq] at h; subst h; exact ⟨[], rfl, .nil⟩
+  | [], _ :: _, _, h => by simp [evalElems] at h
+  | _ :: _, [], _, h => by simp [evalElems] at h
+  | e :: es, k :: ks, ls, h => by
+    simp only [evalElems] at h; split at h
+    · rename_i l ls' h1 h2
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨l0, h1', hs⟩ := evalA_mono hle h1
+      obtain ⟨ls0, h2', hall⟩ := evalElems_mono hle h2
+      exact ⟨(k, l0) :: ls0, by simp [evalElems, h1', h2'], .cons ⟨rfl, hs⟩ hall⟩
+    · cases h
+
+theorem All2.any_eq {α β} {R : α → β → Prop} {f : α → Bool} {g : β → Bool} (H : ∀ x y, R x y → f x = g y) :
+    ∀ {l1 l2}, All2 R l1 l2 → l1.any f = l2.any g
+  | _, _, .nil => rfl
+  | _, _, .cons h hs => by simp only [List.any_cons, H _ _ h, All2.any_eq H hs]
+
+theorem evalArg_mono {cap a0 a} (hle : Le a0 a) {x p A} (h : evalArg cap a x p = some A) :
+    ∃ A0, evalArg cap a0 x p = some A0 ∧ ArgLe A0 A := by
+  match x, p, h with
+  | .ref e, .ref k, h =>
+    simp only [evalArg, Option.map_eq_some_iff] at h
+    obtain ⟨ls, hls, rfl⟩ := h
+    obtain ⟨ls0, h0, hs⟩ := evalA_mono hle hls
+    exact ⟨⟨k.mutable, ls0⟩, by simp [evalArg, h0], rfl, hs⟩
+  | .many es, .many ks, h =>
+    obtain ⟨ls, hls, hmo, rfl⟩ := evalArg_many h
+    obtain ⟨ls0, h0, hall⟩ := evalElems_mono hle hls
+    refine ⟨⟨ls0.any (·.1.mutable), ls0.flatMap (·.2)⟩, by simp [evalArg, h0, multiOk_mono hall hmo],
+      All2.any_eq (fun _ _ h => by simp [h.1]) hall, fun L hL => ?_⟩
+    obtain ⟨e0, he0, hL⟩ := List.mem_flatMap.1 hL
+    obtain ⟨e, he, h1, h2⟩ := hall.mem_left' he0
+    exact List.mem_flatMap.2 ⟨e, he, h2 L hL⟩
+  | .ref _, .many _, h | .many _, .ref _, h => simp [evalArg] at h
+
+theorem evalArgs_mono {cap a0 a} (hle : Le a0 a) : ∀ {args ps as}, evalArgs cap a args ps = some as →
+    ∃ as0, evalArgs cap a0 args ps = some as0 ∧ All2 ArgLe as0 as
+  | [], [], as, h => by simp only [evalArgs, Option.some.injEq] at h; subst h; exact ⟨[], rfl, .nil⟩
+  | [], _ :: _, _, h => by simp [evalArgs] at h
+  | _ :: _, [], _, h => by simp [evalArgs] at h
+  | x :: xs, p :: ps, as, h => by
+    obtain ⟨A, As, rfl, h1, h2⟩ := evalArgs_cons h
+    obtain ⟨A0, h1', hA⟩ := evalArg_mono hle h1
+    obtain ⟨As0, h2', hAs⟩ := evalArgs_mono hle h2
+    exact ⟨A0 :: As0, by simp [evalArgs, h1', h2'], .cons hA hAs⟩
+
+theorem callKill_mono {cap as0 as} (h : All2 ArgLe as0 as) (Q : Loan) (hk : callKill cap as0 Q = true) :
+    callKill cap as Q = true := by
+  simp only [callKill, List.any_eq_true, Bool.and_eq_true] at hk ⊢
+  obtain ⟨A0, hA0, hm, P, hP, hf⟩ := hk
+  obtain ⟨A, hA, hle⟩ := h.mem_left' hA0
+  exact ⟨A, hA, hle.1 ▸ hm, P, hle.2 P hP, hf⟩
+
+theorem stepP_call_mono {cap P a0 a a' f args} (hle : Le a0 a) (h : stepP cap P a (.call f args) = some a') :
+    ∃ as0, evalArgs cap a0 args (P f).params = some as0 ∧ callOk as0 = true ∧
+      Le (kill a0 (callKill cap as0)) a' := by
+  obtain ⟨as, hev, hok, rfl⟩ := stepP_call h
+  obtain ⟨as0, h0, hall⟩ := evalArgs_mono hle hev
+  exact ⟨as0, h0, callOk_mono hall hok, kill_mono hle (callKill_mono hall)⟩
+
+theorem stepI_mono {cap ps a0 a a' args} (hle : Le a0 a) (h : stepI cap ps a args = some a') :
+    ∃ as0, evalArgs cap a0 args ps = some as0 ∧ (callOk as0 = true ∨ noOwn ps = true) ∧
+      Le (kill a0 (callKill cap as0)) a' := by
+  obtain ⟨as, hev, hok, rfl⟩ := stepI_spec h
+  obtain ⟨as0, h0, hall⟩ := evalArgs_mono hle hev
+  exact ⟨as0, h0, hok.imp (callOk_mono hall) id, kill_mono hle (callKill_mono hall)⟩
+
+/-! ### Control flow -/
+
+/-- The checker stays in its domain. -/
+theorem chk_dom {cap P rs bs} : ∀ {is a a'}, Dom rs bs a → chk cap P rs bs a is = some a' → Dom rs bs a'
+  | [], a, a', hd, h => by simp only [chk, Option.some.injEq] at h; subst h; exact hd
+  | i :: is, a, a', hd, h => by
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    refine chk_dom ?_ h2
+    match i, h1 with
+    | .ins j, h1 =>
+      obtain ⟨hi, hs⟩ := chk1_ins h1
+      exact stepA_dom hd hi (stepP_ins hs)
+    | .call f args, h1 =>
+      rw [chk1_call] at h1
+      obtain ⟨as, -, -, rfl⟩ := stepP_call h1
+      exact kill_dom hd
+    | .icall ps args, h1 =>
+      rw [chk1_icall] at h1
+      obtain ⟨as, -, -, rfl⟩ := stepI_spec h1
+      exact kill_dom hd
+    | .callR r f args, h1 =>
+      obtain ⟨hrs, a2, as, hs2, -, rfl⟩ := chk1_callR h1
+      obtain ⟨as', -, -, rfl⟩ := stepP_call hs2
+      exact retStep_dom (kill_dom hd) hrs
+    | .br t e, h1 =>
+      obtain ⟨x, y, hx, hy, rfl⟩ := chk1_br h1
+      exact join_dom (chk_dom hd hx) (chk_dom hd hy)
+    | .loop b, h1 =>
+      exact (iterFix_spec (fun x y hx hy => chk_dom hx hy) hd (chk1_loop h1)).2.1
+
+/-- The checker's state, and the state of the path a run takes: the second is below the first and is related
+to the run's state by `Rel`, as in the straight-line proof. -/
+def RelJ (cap : Nat) (a : St) (s : CSt) : Prop := ∃ a0, Le a0 a ∧ Rel cap a0 s
+
+theorem RelJ.up {cap a a' s} (h : RelJ cap a s) (hl : Le a a') : RelJ cap a' s :=
+  let ⟨a0, h1, h2⟩ := h; ⟨a0, h1.trans hl, h2⟩
+
+theorem relJ_init (cap s) (h : ∀ r, s.bor r = []) (ha : ∀ b, s.alive b = true) : RelJ cap St.init s :=
+  ⟨St.init, Le.refl _, ⟨fun b => by simp [ha b, St.init], fun r => by rw [h r]; exact .nil⟩⟩
+
+/-- A loop's head state is a fixpoint the body keeps. -/
+theorem loop_inv {cap P rs bs a inv b} (hd : Dom rs bs a)
+    (h : iterFix rs bs (fun x => chk cap P rs bs x b) loopFuel a = some inv) :
+    Le a inv ∧ Dom rs bs inv ∧ ∃ p, chk cap P rs bs inv b = some p ∧ Le p inv ∧
+      chk1 cap P rs bs inv (.loop b) = some inv := by
+  obtain ⟨h1, h2, p, hp, hl⟩ := iterFix_spec (fun x y hx hy => chk_dom hx hy) hd h
+  exact ⟨h1, h2, p, hp, leOn_le (chk_dom h2 hp) hl, iterFix_at (by decide) hp hl⟩
+
+theorem checkFn_chk {cap P fn} (h : checkFn cap P fn = true) :
+    ∃ a, chk cap P (namesL fn.body).1 (namesL fn.body).2 St.init fn.body = some a ∧ retOk fn.params a = true := by
+  simp only [checkFn] at h; split at h
+  · exact ⟨_, ‹_›, h⟩
+  · cases h
+
+/-- A body that passes `checkP` sets no result, so it passes `checkFn` with any parameters. -/
+theorem checkFn_of_checkP {cap P fn} (h : checkP cap P fn.body = true) : checkFn cap P fn = true := by
+  simp only [checkP] at h; simp only [checkFn]; split at h
+  · rename_i a ha
+    simp only [retOk, List.all_eq_true] at h ⊢
+    intro x hx; have := h x hx; simp only [Bool.and_eq_true] at this ⊢
+    refine ⟨this.1, ?_⟩; have h2 := this.2; split at h2 <;> simp at h2
+  · cases h
+
+/-- The caller's side of a returned borrow. The callee's result points only into what its reference parameters
+are bound to (`retOk`, checked by the callee), so each place is below a loan of an argument, and is valid when the
+call returns; the caller's `r` holds those loans extended by `**`. -/
+theorem callR_rel {cap P F s f r args bs s1 ys a0 a a1 as ac} (hF : FrOk F) (hle : Le a0 a)
+    (hr0 : Rel cap a0 (vw F s)) (hs : stepP cap P a (.call f args) = some a1)
+    (hev : evalArgs cap a args (P f).params = some as) (hbd : Binds s args (P f).params bs)
+    (ht : Typed F (P f).params bs) (heff : Steps (Eff (callFr F (P f).params bs)) s.h s1.h)
+    (hc : RelJ cap ac (vw (callFr F (P f).params bs) s1)) (hret : retOk (P f).params ac = true)
+    (hl : All2 (Lift bs) (s1.bor retB) ys) :
+    RelJ cap (retStep cap r a1 as) (vw F { s with h := s1.h, bor := upd s.bor r ys }) := by
+  obtain ⟨as', hev', -, rfl⟩ := stepP_call hs
+  rw [hev] at hev'; cases hev'
+  obtain ⟨as0, hev0, hall⟩ := evalArgs_mono hle hev
+  have hrel := call_rel hF hr0 hev0 hbd ht heff
+  obtain ⟨c0, hcle, hcr⟩ := hc
+  -- Each place of the result, with a loan of the arguments that covers it.
+  have key : ∀ {xs ys'}, All2 (Lift bs) xs ys' → (∀ x ∈ xs, x ∈ s1.bor retB) →
+      ∃ l0, All2 (LoanRel cap (vw F { s with h := s1.h, bor := upd s.bor r ys })) l0 ys' ∧
+        LeL l0 ((retStep cap r (kill a (callKill cap as)) as).bor r) := by
+    intro xs ys' hxs hin
+    induction hxs with
+    | nil => exact ⟨[], .nil, fun _ h => by cases h⟩
+    | @cons x y xs' ys'' hxy _ ih =>
+      obtain ⟨l0, h1, h2⟩ := ih (fun z hz => hin z (List.mem_cons_of_mem _ hz))
+      obtain ⟨i, t, hxi, hcall, rfl⟩ := hxy
+      -- the callee's loan for `x` is valid, so `x` is in scope and has not moved in the callee's view
+      obtain ⟨l, hl', hlr⟩ := (hcr.bor retB).mem_right (hin x (List.mem_cons_self ..))
+      obtain ⟨l', hl'', -, hfl⟩ := hcle.bor retB l hl'
+      have hv : l'.2 = true := by
+        have := List.all_eq_true.1 hret l' hl''; simp only [Bool.and_eq_true] at this; exact this.1
+      have haddr := (hlr.2.2 (hfl hv)).2
+      obtain ⟨i', bnd, hii, hbi, hat⟩ := callAt_param hcall
+      cases hii
+      obtain ⟨xa, p, A, -, hA, heA, hba⟩ := binds_get hbd hev0 hbi
+      obtain ⟨-, L, hL, p0, c0', hLb, hLc, ht2⟩ := bindArg_loan hr0 heA hba hat
+      obtain ⟨A', hA', hAA⟩ := hall.get_left hA
+      refine ⟨(Op.call.apply cap L, !a0.dead L.base) :: l0, .cons ⟨?_, ?_, fun hd => ⟨?_, ?_⟩⟩ h1, ?_⟩
+      · rw [apply_base]; exact hLb.symm
+      · show ConcC cap (ext cap L .any).els t.2
+        rw [ht2]; exact ext_sound (conc_one_any c0') hLc
+      · show s.alive t.1 = true
+        exact (hr0.alive t.1).trans (by rw [← hLb]; exact hd)
+      · show s1.h.addr (F.σ t.1 t.2).1 (F.σ t.1 t.2).2 = x.2.2
+        rw [← callσ_bound (F := F) (ps := (P f).params) hcall, ← hxi]; exact haddr
+      · intro z hz
+        rcases List.mem_cons.1 hz with rfl | hz
+        · refine ⟨(Op.call.apply cap L, !a.dead L.base), ?_, rfl, fun h => ?_⟩
+          · simp only [retStep, upd, ite_true, kill]
+            exact List.mem_map.2 ⟨L, List.mem_flatMap.2 ⟨A', List.mem_of_getElem? hA', hAA.2 L hL⟩, rfl⟩
+          · simp only [Bool.not_eq_true'] at h ⊢
+            cases hd : a0.dead L.base
+            · rfl
+            · rw [hle.dead _ hd] at h; cases h
+        · exact h2 z hz
+  obtain ⟨l0, hl0, hle0⟩ := key hl (fun _ => id)
+  refine ⟨{ kill a0 (callKill cap as0) with bor := upd (kill a0 (callKill cap as0)).bor r l0 }, ⟨fun r' => ?_, ?_⟩,
+    ⟨hrel.alive, fun r' => ?_⟩⟩
+  · simp only [upd]; split
+    · rename_i he; subst he; simpa [retStep, upd] using hle0
+    · rename_i hne; simpa [retStep, upd, hne] using (kill_mono (p0 := callKill cap as0) (p := callKill cap as) hle (callKill_mono hall)).bor r'
+  · exact (kill_mono (p0 := callKill cap as0) (p := callKill cap as) hle (callKill_mono hall)).dead
+  · show All2 _ (upd _ r l0 r') (upd s.bor r ys r')
+    simp only [upd]; split
+    · exact hl0
+    · exact (hrel.bor r').imp fun h => h
+/-- A run of a body the checker accepts ends in a state related to the checker's. -/
+theorem prun_sound {cap P} (hP : ∀ f, checkFn cap P (P f) = true) {F s is s''} (h : PRun P F s is s'') :
+    ∀ {rs bs a a'}, FrOk F → RelJ cap a (vw F s) → Dom rs bs a → chk cap P rs bs a is = some a' →
+      RelJ cap a' (vw F s'') := by
+  induction h with
+  | nil => intro rs bs a a' _ hr _ h; simp only [chk, Option.some.injEq] at h; subst h; exact hr
+  | ins hs _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hi, h1⟩ := chk1_ins h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨a0', h0, hle'⟩ := stepA_mono hle (stepP_ins h1)
+    exact ih hF ⟨a0', hle', step_pres hr0 h0 (fstep_view hF hs)⟩ (stepA_dom hd hi (stepP_ins h1)) h2
+  | @call F s f args bs is s1 s'' hbd ht hrun1 _ _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    rw [chk1_call] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, -, hle'⟩ := stepP_call_mono hle h1
+    obtain ⟨as, -, -, rfl⟩ := stepP_call h1
+    exact ih hF ⟨_, hle', call_rel hF hr0 hev0 hbd ht (prun_eff (s := CSt.init s.h) hrun1)⟩ (kill_dom hd) h2
+  | @icall F s ps f args bs is s1 s'' _ hbd ht hrun1 _ _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    rw [chk1_icall] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, -, hle'⟩ := stepI_mono hle h1
+    obtain ⟨as, -, -, rfl⟩ := stepI_spec h1
+    exact ih hF ⟨_, hle', call_rel hF hr0 hev0 hbd ht (prun_eff (s := CSt.init s.h) hrun1)⟩ (kill_dom hd) h2
+  | @callR F s r f args bs is s1 ys s'' hbd ht hrun1 hl _ ih1 ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hrs, a2, as, hs, hev, rfl⟩ := chk1_callR h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, hok0, -⟩ := stepP_call_mono hle hs
+    obtain ⟨ac, hc, hret⟩ := checkFn_chk (hP f)
+    have hcF := call_bridge hF hr0 hev0 hbd ht (.inl hok0)
+    have hcr := ih1 hcF (relJ_init cap _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+    obtain ⟨as', -, -, rfl⟩ := stepP_call hs
+    exact ih hF (callR_rel hF hle hr0 hs hev hbd ht (prun_eff (s := CSt.init s.h) hrun1) hcr hret hl)
+      (retStep_dom (kill_dom hd) hrs) h2
+  | brT _ _ iht ih | brE _ _ iht ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨x, y, hx, hy, rfl⟩ := chk1_br h1
+    first
+    | exact ih hF ((iht hF hr hd hx).up (le_join_left _ _)) (join_dom (chk_dom hd hx) (chk_dom hd hy)) h2
+    | exact ih hF ((iht hF hr hd hy).up (le_join_right _ _)) (join_dom (chk_dom hd hx) (chk_dom hd hy)) h2
+  | loopExit _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hl, hdi, -⟩ := loop_inv hd (chk1_loop h1)
+    exact ih hF (hr.up hl) hdi h2
+  | loopNext _ _ ihb ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hl, hdi, p, hp, hpl, hfix⟩ := loop_inv hd (chk1_loop h1)
+    exact ih hF ((ihb hF (hr.up hl) hdi hp).up hpl) hdi (by simp only [chk, hfix]; exact h2)
+
+theorem chk_valid {a0 a r} (hle : Le a0 a) (h : (a.bor r).all (·.2) = true) : (a0.bor r).all (·.2) = true :=
+  (hle.bor r).valid h
+
+theorem prog_run_sound {cap P} (hP : ∀ f, checkFn cap P (P f) = true) {F s is} (hb : PBad P F s is) :
+    ∀ {rs bs a a'}, FrOk F → RelJ cap a (vw F s) → Dom rs bs a → chk cap P rs bs a is = some a' → False := by
   induction hb with
   | use hx hd =>
-    intro a _ hr hrun
-    obtain ⟨a', ha, -⟩ := runP_cons hrun
-    have ha := stepP_ins ha
+    intro rs bs a a' _ hr _ h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    have ha := stepP_ins (chk1_ins h1).2
+    obtain ⟨a0, hle, hr0⟩ := hr
     simp only [stepA] at ha; split at ha
-    · exact valid_safe hr ‹_› hx hd
+    · exact valid_safe hr0 (chk_valid hle ‹_›) hx hd
     · cases ha
   | deref hi hx hd =>
-    intro a _ hr hrun
-    obtain ⟨a', ha, -⟩ := runP_cons hrun
-    obtain ⟨ls, hls⟩ := step_eval (stepP_ins ha) hi
-    exact valid_safe hr (held_valid hls) hx hd
+    intro rs bs a a' _ hr _ h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    obtain ⟨ls, hls⟩ := step_eval (stepP_ins (chk1_ins h1).2) hi
+    obtain ⟨a0, hle, hr0⟩ := hr
+    exact valid_safe hr0 (chk_valid hle (held_valid hls)) hx hd
   | arg hm hx hd =>
-    intro a _ hr hrun
-    obtain ⟨a', ha, -⟩ := runP_cons hrun
-    obtain ⟨as, hev, -, -⟩ := stepP_call ha
+    intro rs bs a a' _ hr _ h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    rw [chk1_call] at h1
+    obtain ⟨as, hev, -, -⟩ := stepP_call h1
     obtain ⟨l, hl⟩ := evalArgs_ex hev _ hm
-    exact valid_safe hr (held_valid hl) hx hd
+    obtain ⟨a0, hle, hr0⟩ := hr
+    exact valid_safe hr0 (chk_valid hle (held_valid hl)) hx hd
   | ins hs _ ih =>
-    intro a hF hr hrun
-    obtain ⟨a', ha, hrun'⟩ := runP_cons hrun
-    exact ih hF (step_pres hr (stepP_ins ha) (fstep_view hF hs)) hrun'
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hi, h1⟩ := chk1_ins h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨a0', h0, hle'⟩ := stepA_mono hle (stepP_ins h1)
+    exact ih hF ⟨a0', hle', step_pres hr0 h0 (fstep_view hF hs)⟩ (stepA_dom hd hi (stepP_ins h1)) h2
   | @callIn F s f args bs is hbd ht _ ih =>
-    intro a hF hr hrun
-    obtain ⟨a', ha, -⟩ := runP_cons hrun
-    obtain ⟨as, hev, hok, -⟩ := stepP_call ha
-    exact ih (call_bridge hF hr hev hbd ht hok) ⟨fun _ => rfl, fun _ => .nil⟩ (hP f)
-  | @call F s f args bs is G1 hbd ht hrun1 _ ih =>
-    intro a hF hr hrun
-    obtain ⟨a', ha, hrun'⟩ := runP_cons hrun
-    obtain ⟨as, hev, -, rfl⟩ := stepP_call ha
-    exact ih hF (call_rel hF hr hev hbd ht (prun_eff (s := CSt.init s.h) hrun1)) hrun'
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    rw [chk1_call] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, hok0, -⟩ := stepP_call_mono hle h1
+    obtain ⟨a'', hc, -⟩ := checkFn_chk (hP f)
+    exact ih (call_bridge hF hr0 hev0 hbd ht (.inl hok0)) (relJ_init cap _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+  | @call F s f args bs is s1 hbd ht hrun1 _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    rw [chk1_call] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, -, hle'⟩ := stepP_call_mono hle h1
+    obtain ⟨as, -, -, rfl⟩ := stepP_call h1
+    exact ih hF ⟨_, hle', call_rel hF hr0 hev0 hbd ht (prun_eff (s := CSt.init s.h) hrun1)⟩ (kill_dom hd) h2
+  | argI hm hx hd =>
+    intro rs bs a a' _ hr _ h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    rw [chk1_icall] at h1
+    obtain ⟨as, hev, -, -⟩ := stepI_spec h1
+    obtain ⟨l, hl⟩ := evalArgs_ex hev _ hm
+    obtain ⟨a0, hle, hr0⟩ := hr
+    exact valid_safe hr0 (chk_valid hle (held_valid hl)) hx hd
+  | @callInI F s ps f args bs is hf hbd ht _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    rw [chk1_icall] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, hok0, -⟩ := stepI_mono hle h1
+    obtain ⟨a'', hc, -⟩ := checkFn_chk (hP f)
+    -- The callee is whichever function the pointer holds: any function of the program with this signature.
+    subst hf
+    exact ih (call_bridge hF hr0 hev0 hbd ht hok0) (relJ_init cap _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+  | @callI F s ps f args bs is s1 _ hbd ht hrun1 _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    rw [chk1_icall] at h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, -, hle'⟩ := stepI_mono hle h1
+    obtain ⟨as, -, -, rfl⟩ := stepI_spec h1
+    exact ih hF ⟨_, hle', call_rel hF hr0 hev0 hbd ht (prun_eff (s := CSt.init s.h) hrun1)⟩ (kill_dom hd) h2
+  | argR hm hx hd =>
+    intro rs bs a a' _ hr _ h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    obtain ⟨-, a2, as, -, hev, -⟩ := chk1_callR h1
+    obtain ⟨l, hl⟩ := evalArgs_ex hev _ hm
+    obtain ⟨a0, hle, hr0⟩ := hr
+    exact valid_safe hr0 (chk_valid hle (held_valid hl)) hx hd
+  | @callInR F s r f args bs is hbd ht _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    obtain ⟨-, a2, as, hs, -, -⟩ := chk1_callR h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, hok0, -⟩ := stepP_call_mono hle hs
+    obtain ⟨a'', hc, -⟩ := checkFn_chk (hP f)
+    exact ih (call_bridge hF hr0 hev0 hbd ht (.inl hok0)) (relJ_init cap _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+  | @callR F s r f args bs is s1 ys hbd ht hrun1 hl _ ih =>
+    intro rs bs' a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hrs, a2, as, hs, hev, rfl⟩ := chk1_callR h1
+    obtain ⟨a0, hle, hr0⟩ := hr
+    obtain ⟨as0, hev0, hok0, -⟩ := stepP_call_mono hle hs
+    obtain ⟨ac, hc, hret⟩ := checkFn_chk (hP f)
+    have hcF := call_bridge hF hr0 hev0 hbd ht (.inl hok0)
+    have hcr := prun_sound hP hrun1 hcF (relJ_init cap _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+    obtain ⟨as', -, -, rfl⟩ := stepP_call hs
+    exact ih hF (callR_rel hF hle hr0 hs hev hbd ht (prun_eff (s := CSt.init s.h) hrun1) hcr hret hl)
+      (retStep_dom (kill_dom hd) hrs) h2
+  | brT _ ih | brE _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    obtain ⟨x, y, hx, hy, rfl⟩ := chk1_br h1
+    first | exact ih hF hr hd hx | exact ih hF hr hd hy
+  | brTNext hrun _ ih | brENext hrun _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨x, y, hx, hy, rfl⟩ := chk1_br h1
+    first
+    | exact ih hF ((prun_sound hP hrun hF hr hd hx).up (le_join_left _ _)) (join_dom (chk_dom hd hx) (chk_dom hd hy)) h2
+    | exact ih hF ((prun_sound hP hrun hF hr hd hy).up (le_join_right _ _)) (join_dom (chk_dom hd hx) (chk_dom hd hy)) h2
+  | loopIn _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, -⟩ := chk_cons h
+    obtain ⟨hl, hdi, p, hp, -, -⟩ := loop_inv hd (chk1_loop h1)
+    exact ih hF (hr.up hl) hdi hp
+  | loopNext hrun _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hl, hdi, p, hp, hpl, hfix⟩ := loop_inv hd (chk1_loop h1)
+    exact ih hF ((prun_sound hP hrun hF (hr.up hl) hdi hp).up hpl) hdi (by simp only [chk, hfix]; exact h2)
+  | loopExit _ ih =>
+    intro rs bs a a' hF hr hd h
+    obtain ⟨a1, h1, h2⟩ := chk_cons h
+    obtain ⟨hl, hdi, -⟩ := loop_inv hd (chk1_loop h1)
+    exact ih hF (hr.up hl) hdi h2
 
-/-- The borrow rules compose across calls. If every function body passes the checker, then no run of the
-program from any function, on any heap, uses a dangling borrow, in that function or in any function it
-calls at any depth. -/
+/-- The borrow rules compose across calls, control flow and returned borrows. If every function passes the
+checker, its result included, then no run of the program from any function, on any heap, along any path through
+its branches and loops, uses a dangling borrow, in that function or in any function it calls at any depth. A
+borrow a call returns points only into what the call's arguments point to, and does not outlive it. -/
+theorem program_sound_ret {cap P} (hP : ∀ f, checkFn cap P (P f) = true) (f : Nat) (G : Heap) :
+    ¬ PBad P Fr.entry (CSt.init G) (P f).body := fun hb => by
+  obtain ⟨a', hc, -⟩ := checkFn_chk (hP f)
+  exact prog_run_sound hP hb entry_ok (relJ_init _ _ (fun _ => rfl) (fun _ => rfl)) (dom_init _ _) hc
+
+/-- The same for bodies that return no borrow (`checkP`). -/
 theorem program_sound {cap P} (hP : ∀ f, checkP cap P (P f).body = true) (f : Nat) (G : Heap) :
     ¬ PBad P Fr.entry (CSt.init G) (P f).body :=
-  fun hb => prog_run_sound hP hb entry_ok ⟨fun _ => rfl, fun _ => .nil⟩ (hP f)
+  program_sound_ret (fun g => checkFn_of_checkP (hP g)) f G
 
 /-! ## A lambda passed straight to a library algorithm
 
@@ -697,7 +1270,7 @@ theorem alg_bridge {cap} {P : Prog} {a a' F s f kr range bs} {l : Lam} (hF : FrO
     FrOk (callFr F (P f).params bs) := by
   rw [← alg_step hf] at hs
   obtain ⟨as, hev, hok, -⟩ := stepP_call hs
-  exact call_bridge hF hr hev hb ht hok
+  exact call_bridge hF hr hev hb ht (.inl hok)
 
 /-- The captures are borrows for the call only: after it the caller holds the loans it held before (rule 4
 may have ended some), and none of the lambda's. -/
