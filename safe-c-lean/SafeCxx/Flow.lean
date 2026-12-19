@@ -84,4 +84,26 @@ theorem virtual_overlap : checkP cap (prog1 [])
 theorem function_kills : checkP cap (prog1 [])
     [.ins (bor 0 (pl v [.own])), .icall [.ref ElemKind.top] [.ref (pl v)], .ins (use 0)] = false := by decide +kernel
 
+
+/-! ## Returned borrows -/
+
+/-- `int& first(std::vector<int>& v) { return v[0]; }` passes; `int& local() { int x; return x; }` does not. -/
+def firstFn : Fn := ⟨[.ref ElemKind.top], [.ins (bor retB (pl (.param 0) [.own]))]⟩
+theorem first_ok : checkFn cap (prog1 []) firstFn = true := by decide +kernel
+theorem local_rejected : checkFn cap (prog1 []) ⟨[], [.ins (bor retB (pl x)), .ins (endScope x)]⟩ = false := by
+  decide +kernel
+
+def progFirst (m : Base) : Prog := fun f => if f = 1 then firstFn else
+  ⟨[], [.callR 0 1 [.ref (pl v)], .ins (modify (pl m)), .ins (use 0)]⟩
+
+/-- `int& r = first(v); v.push_back(1); r;` is rejected; `w.push_back(1)` instead is accepted, and no run is bad. -/
+theorem first_then_push : checkFn cap (progFirst v) (progFirst v 0) = false := by decide +kernel
+theorem first_other_ok (f : Nat) : checkFn cap (progFirst w) (progFirst w f) = true := by
+  unfold progFirst; split
+  · exact first_ok
+  · decide +kernel
+
+theorem first_other_safe (f : Nat) (G : Heap) : ¬ PBad (progFirst w) Fr.entry (CSt.init G) (progFirst w f).body :=
+  program_sound_ret first_other_ok f G
+
 end SafeCxx

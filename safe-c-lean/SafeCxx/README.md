@@ -117,6 +117,16 @@ the proofs assume about the library.
   and frees it when the last one lets go. `shared_sound`: no accepted sequence uses a borrow into the object
   after it is freed or its contents move, however many copies share it and in whatever order they let go. A
   read-only alias is never compared by rule 5 (`readonly_compat`), so it cannot break exclusivity.
+- **Returned borrows** (`PIns.callR r f args`, `checkFn`). `T& r = f(args)`: the callee's result is what its
+  borrow `retB` holds when its body ends. The callee's side (`retOk`): every loan of the result is valid and on
+  a reference parameter, never on its own variables or temporaries, the compiler's rule that a returned borrow
+  comes from a `[[clang::lifetimebound]]` parameter, with every reference parameter taken as one. The caller's
+  side (`retStep`): `r` holds the arguments' loans, each extended by `**` (rule 2's call). A view returned by a
+  function, or a struct holding borrows, is such a result, holding the loans of its fields (`multi`).
+  `callR_rel`: after the call every place `r` points to is below a loan of an argument and was valid when the
+  call returned, so rule 4 and 6 in the caller end `r` before what it borrows from moves or goes out of scope;
+  `program_sound_ret` is `program_sound` with results (`program_sound` is the case of bodies that return no
+  borrow). `Flow.lean`: `first_ok`, `local_rejected`, `first_then_push` (rejected), `first_other_safe`.
 - **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
   on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
   `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
@@ -328,6 +338,7 @@ For a function given a value holding several borrows, the proofs also assume:
 | `stepA_mono`, `stepP_call_mono` | Every checker step is monotone: from a state below (fewer loans, fewer ended), it succeeds and ends below. |
 | `iterFix_spec`, `leOn_le`, `loop_inv` | A loop head state found by `iterFix` is above the entry state and a fixpoint of the body. |
 | `icall_bridge` | At an indirect call the step accepts from the signature alone, the frame of every function with that signature is right. |
+| `callR_rel`, `program_sound_ret` | A borrow a call returns points below a loan of an argument and is valid at the return; no run of a program whose functions pass `checkFn` uses a dangling borrow. |
 | `prun_sound` | A run along any path through `if` and loops ends in a state below the checker's, related to it by `Rel`. |
 | `program_sound` | (f) If every function body passes the checker, no run of the program, along any path through its `if`s and loops, at any call depth, uses a dangling borrow. |
 | `ov_pass_ne`, `pass_apart` | (g) Loans of different range-for passes, below a common field prefix, do not may-overlap, and places inside them are apart. |
@@ -444,15 +455,18 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 - Shared ownership beyond `shared_ptr` of a read-only object (`Shared.lean`): another type whose copies share
   storage, and the `Shared` model joined to the heap and calls of `program_sound` (it is its own small model of
   copies, borrows through them and the object's lifetime).
-- View classes (user-written view types, view fields, lifetimebound annotations and their checks).
+- View classes' own checks (a view field pointing into its own object, a view method returning `*this`), and
+  `lifetimebound` on some parameters only: the model gives a result the loans of every argument (sound, and
+  stricter than the annotation); the subset is the same proof with the subset, not written.
 - `__unsafe` blocks and signatures.
 - Lambdas beyond one that runs only during a call (`RIns.lam`; the compiler refuses a lambda that borrows and
   may outlive the call), coroutines beyond `co_await` (a `suspend` step: other code runs that
   writes only storage of its own, so every loan stays as it was), and borrows stored in objects or globals.
-- Templates: the model is of one instantiated function.
-- Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
-  in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
-  frame) is not modeled; the iterator-range exemption across several pairs of one type (see above); calls into the library, which are
+- Templates: no model needed. The checker runs on each instantiation, and the model is of one instantiated
+  function.
+- Of calls (see "Calls" above): a returned borrow into a value parameter's elements (a `.many` parameter;
+  `retOk` refuses it); the iterator-range exemption across several pairs of one type (see above); calls into
+  the library, which are
   `modify` and `bor` steps under the library assumption, not runs of library code.
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
