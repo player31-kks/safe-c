@@ -155,7 +155,9 @@ def ElemKind.moves (k : ElemKind) : Bool := k.mutable && k.owns
 
 /-- `bor r e`: borrow `r` now holds the loans of `e`. `modify e`: a modifying operation on the object
 `e` names (a non-const call, a non-const reference argument, a write through a view). `endScope b`: the
-scope of `b` ends; an exception into a handler is the `endScope` of each variable it leaves. `multi r es`:
+scope of `b` ends; an exception into a handler is the `endScope` of each variable it leaves. `enterScope b`:
+the scope of `b` begins again: a variable declared in a loop body gets a new lifetime each pass (loans on
+its old lifetime stay ended). `multi r es`:
 `r` is a value holding several borrows, one element per `(r', k)` in `es`, a copy of borrow `r'` of kind
 `k` (`std::vector<std::span<Node>> views{a, b}`). It holds the loans of all its elements, and access
 through it (`views[i][j]`, as `⟨.held r, os⟩`) gives a borrow with all of them, as the compiler does.
@@ -170,6 +172,7 @@ inductive Ins
   | bor (r : Nat) (e : Ex)
   | modify (e : Ex)
   | endScope (b : Base)
+  | enterScope (b : Base)
   | use (r : Nat)
   | multi (r : Nat) (es : List (Nat × ElemKind))
   | outFlow (outs ins : List Nat)
@@ -232,6 +235,7 @@ def stepA (cap : Nat) (fl : Loan → Loan → Bool) (mo : List (ElemKind × List
       { st with bor := upd st.bor r (ls.map fun L => (L, !st.dead L.base)) }
   | .modify e => (evalA cap st e).map fun ls => kill st fun Q => ls.any fun P => fl Q P
   | .endScope b => some { kill st (·.base == b) with dead := updB st.dead b true }
+  | .enterScope b => some { st with dead := updB st.dead b false }
   | .use r => if (st.bor r).all (·.2) then some st else none
   | .multi r es =>
     if es.all (fun e => (st.bor e.1).all (·.2)) && mo (es.map fun e => (e.2, (st.bor e.1).map (·.1))) then
@@ -368,6 +372,7 @@ inductive StepW (W : Base → List CEl → Heap → Heap → Prop) : CSt → Ins
       StepW W s (.bor r e) { s with bor := upd s.bor r (cs.map fun c => (c.1, c.2, s.h.addr c.1 c.2)) }
   | modify {s e cs b p h'} : EvC s e cs → (b, p) ∈ cs → W b p s.h h' → StepW W s (.modify e) { s with h := h' }
   | endScope {s b} : StepW W s (.endScope b) { s with alive := updB s.alive b false }
+  | enterScope {s b} : StepW W s (.enterScope b) { s with alive := updB s.alive b true }
   | use {s r} : StepW W s (.use r) s
   | multi {s r es} : StepW W s (.multi r es) { s with bor := upd s.bor r (es.flatMap fun e => s.bor e.1) }
   | outFlow {s outs ins} : StepW W s (.outFlow outs ins)

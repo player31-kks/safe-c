@@ -543,6 +543,11 @@ theorem step_pres {cap mo a a' s s' i} (hr : Rel cap a s) (ha : stepA cap (flag 
     · simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, beq_eq_false_iff_ne] at hv
       have := h3 hv.1
       simp only [updB]; rw [ite_eq_right_iff.mpr (by intro h; exact absurd (h1.symm.trans h) hv.2)]; exact this
+  | enterScope =>
+    simp only [stepA, Option.some.injEq] at ha; subst ha
+    refine ⟨fun x => ?_, fun r => (hr.bor r).imp fun {x y} ⟨h1, h2, h3⟩ => ⟨h1, h2, fun hv => ?_⟩⟩
+    · simp only [updB]; split <;> simp [hr.alive]
+    · obtain ⟨ha, hd⟩ := h3 hv; refine ⟨?_, hd⟩; simp only [updB]; split <;> simp [ha]
   | use =>
     simp only [stepA] at ha; split at ha
     · cases ha; exact hr
@@ -708,6 +713,7 @@ theorem StepW.mono {W W' : Base → List CEl → Heap → Heap → Prop} (hW : �
   | bor he => exact .bor he
   | modify he hm hw => exact .modify he hm (hW hw)
   | endScope => exact .endScope
+  | enterScope => exact .enterScope
   | use => exact .use
   | multi => exact .multi
   | outFlow => exact .outFlow

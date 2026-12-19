@@ -16,6 +16,8 @@ the proofs assume about the library.
 | `Compose.lean` | Programs of functions and calls, the checker at a call, runs of a whole program, and `program_sound` |
 | `Recv.lean` | One recipient judgement (`Recv.check`), programs written with every recipient the compiler lists (`RIns`), and `recipients_sound` |
 | `Recipients.lean` | The compiler's `Merge` kinds, each with the constructs and theorems that cover it; `check.sh` fails on a kind with no row |
+| `Join.lean` | The order on loan states, the join at an `if` and a loop head, the loop fixpoint, and monotone checker steps |
+| `Flow.lean` | `if` and loops: the join and the fixpoint reject what they must, and checking a loop body once is unsound |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
 ## What is modeled
@@ -83,6 +85,21 @@ the proofs assume about the library.
   call-site rule with the captures as extra arguments (`alg_step`, by definition), so `call_bridge` and
   `program_sound` cover it (`alg_bridge`). Rule 5 then compares each capture with the range and each pair
   of captures (finding 9).
+- **Control flow** (`Join.lean`, `PIns.br`, `PIns.loop`). The checker is a dataflow analysis over `if` and
+  loops, as the compiler's is. At the end of an `if` a borrow holds the union of what each branch gave it, a
+  loan ended on either path is ended, and a variable dead on either path is dead (`join`). At a loop the state
+  at the head is a fixpoint: the entry state joined with what each pass of the body gives, until a pass adds
+  nothing (`iterFix`, at most `loopFuel` rounds, else the loop is rejected); the body and the code after the
+  loop are checked from it. A run takes one branch, or runs the body any number of times. `enterScope b`
+  begins a new lifetime of a variable declared in a loop body. The proof runs on the state of the path the run
+  took, which is below the checker's joined state (`Le`): every step of the checker is monotone (`stepA_mono`,
+  `stepP_call_mono`), so the straight-line proof and the call bridge apply to the path's state unchanged
+  (`prun_sound`, `prog_run_sound`). The fixpoint test compares states on the names the function writes
+  (`Dom`, `leOn_le`). `Flow.lean`: the join rejects `if (c) r = &v[0]; else r = &w[0]; v.push_back(1); *r`
+  (`if_join_rejects`) and a push on one path (`if_kill_one_path`); `int& r = v[0]; while (c) { *r;
+  v.push_back(1); }` is rejected (`loop_fix_rejects`), checking its body once accepts it
+  (`loop_one_pass_accepts`), and its run of two passes reads freed memory (`loop_bad`). A borrow taken again
+  each pass, a loop-local variable, and a borrow that grows each pass up to the depth cap are accepted.
 - **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
   on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
   `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
@@ -110,7 +127,7 @@ the proofs assume about the library.
 ## Calls
 
 `Compose.lean` runs whole programs. A program is a set of functions, each a parameter list and a body; a
-body is the instructions above plus `call f args`. A parameter is a reference with a kind (`T&` or
+body is the instructions above plus `call f args`, `br t e` (`if`) and `loop b`. A parameter is a reference with a kind (`T&` or
 `const T&`, and whether `T` may own memory) or a value holding several borrows with a kind per element.
 An argument is a borrow expression, or one per element.
 
@@ -283,7 +300,10 @@ For a function given a value holding several borrows, the proofs also assume:
 | `callee_sound_multi`, `callee_sound_atElems` | (e) A function given a value whose elements are apart never uses a dangling borrow; for `atElems`, if the value passes the overlap rule and each element points inside its own loans. |
 | `call_bridge`, `call_faithful` | (f) At a call the caller's checker accepts, the callee's frame is right (`FrOk`): its parameters are as apart as it assumes, and every write it may make is `Faithful`. |
 | `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
-| `program_sound` | (f) If every function body passes the checker, no run of the program, at any call depth, uses a dangling borrow. |
+| `stepA_mono`, `stepP_call_mono` | Every checker step is monotone: from a state below (fewer loans, fewer ended), it succeeds and ends below. |
+| `iterFix_spec`, `leOn_le`, `loop_inv` | A loop head state found by `iterFix` is above the entry state and a fixpoint of the body. |
+| `prun_sound` | A run along any path through `if` and loops ends in a state below the checker's, related to it by `Rel`. |
+| `program_sound` | (f) If every function body passes the checker, no run of the program, along any path through its `if`s and loops, at any call depth, uses a dangling borrow. |
 | `ov_pass_ne`, `pass_apart` | (g) Loans of different range-for passes, below a common field prefix, do not may-overlap, and places inside them are apart. |
 | `passes_multiOk`, `passes_apart` | (g) A container filled with one view per pass passes the overlap rule, whatever the kind, so its elements are `Apart` at run time. |
 | `modify_range_kills_iter`, `modify_elem_keeps_iter` | (g) A change to the container invalidates the loop's iterator; a change to the pass's element does not. |
@@ -408,10 +428,11 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
   virtual calls (a call names its callee).
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
-- Control flow: the checker runs straight-line code. Branches, loops and the join of loan sets are not
-  modeled, except a range-for unrolled for a given number of passes (that the compiler's single check of the
-  body accepts only what every unrolling accepts is not proved); an exception into a handler is modeled only
-  as the `endScope` of each variable it leaves.
+- Control flow beyond `if` and loops (those are covered: `program_sound`, `prun_sound`): `break`, `continue`,
+  early `return` and `goto` are not edges of the model, so the state a `break` leaves the loop with is not
+  joined into the loop's exit state; `switch` is a chain of `if`s only without fallthrough. Range-for is still
+  checked unrolled where pass indices matter (`rangeFor`). An exception into a handler is modeled only as the
+  `endScope` of each variable it leaves.
 - Temporaries' lifetime rules (end of full expression, lifetime extension when bound to a reference): a
   temporary is a base whose `endScope` the program must place.
 - Reassigning a reference or a view (rebinding) beyond replacing a borrow's loans with `bor`.

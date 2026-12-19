@@ -408,7 +408,7 @@ theorem call_apart : checkP cap progSwap [.call 1 [.ref (pl v), .ref (pl w [.own
 vacuous, and what rejects this caller is the call's own step in the checker. -/
 theorem callerBody_bad : PBad progPush Fr.entry (CSt.init h0) (callerBody v) := by
   refine .ins (.bor (cs := [(v, [.elem 0])]) (.place (.own 0 .nil))) ?_
-  refine .call (bs := [.ref (v, [])]) (G1 := bump v [.fld 0, .elem 0])
+  refine .call (bs := [.ref (v, [])]) (s1 := { CSt.init h0 with h := bump v [.fld 0, .elem 0] })
     (.cons (.ref (cs := [(v, [])]) (.place .nil) (List.mem_singleton.2 rfl)) .nil)
     (fun _ _ _ _ => ⟨fun _ => rfl, fun h => by cases h⟩) ?_ ?_
   · refine .ins (.modify (cs := [(.param 0, [])]) (b := .param 0) (p := []) (.place .nil)
