@@ -38,6 +38,27 @@ Each rule below shows Safe C++ with the compiler's real output, with the Rust pr
 opens in the [Safe C++ playground](https://safe-c-project.github.io/playground/) or the
 [Rust Playground](https://play.rust-lang.org).
 
+
+### How each call site is checked
+
+A function may assume that a parameter it can write through doesn't overlap any of its other arguments. Every call
+is checked so that this holds:
+
+1. Every borrow records what it may point into: `s`, some element of `v`, the children of some element of `n.kids`.
+2. At a call, the arguments are compared in pairs. If the compiler can't tell whether two of them point into the
+   same memory, it assumes they do.
+3. If an argument the callee can write through may overlap another argument, the call is refused (SCX0001). Only
+   the signature counts: the body may be in another file, behind a virtual call, or changed later.
+4. The library calls your functions too, like `std::equal` calling `compare`. Those calls aren't in your code, so
+   a function with writable parameters can't be handed to a library function that may pass it the same object
+   twice (SCX0031).
+5. Any way a borrow could reach a function without going through a checked call is refused: a borrow kept in a
+   class field, a mutable global, a write through `shared_ptr`, or a call through a function pointer that passes a
+   borrow.
+
+So two writable borrows of the same memory can't reach one function: every path goes through a check or doesn't
+compile. [Proof](#proof) shows the rules are sound across calls at any depth.
+
 ## 1. All memory access is explicit and analyzable
 
 Rule 2 needs a function to reach your object only through its arguments, so the other ways are refused.
@@ -274,12 +295,8 @@ Safe C++ uses the types C++ already has. `const T &`, `const T *`, `std::span<co
 shared borrows, and any number of them may overlap. A reference, pointer or view without `const` is a mutable borrow,
 and the call gets exclusive access through it. There is no new syntax.
 
-The check is at the call. With `void append(std::string &out, const std::string &in) { out += in; }`,
-`append(s, s)` is refused with the same error as example 2, and `append(s, t)` with two strings compiles. The
-signature decides, not the body:
-
 <!-- example: 2d -->
-**Read-only, but not const.** `same(s, s)` is refused, even though you can see the body only reads and nothing can conflict at run time. The call is checked against the signature, not the body, and the signature says both parameters may be written. The body may be in another file or library, behind a virtual call, or changed later. If callers relied on today's body, adding a write to it later would break every `same(s, s)` with no error at the call.
+**Read-only, but not const.** `same(s, s)` is refused even though the body only reads, because its parameters aren't `const` (see [how each call site is checked](#how-each-call-site-is-checked)). The first note names the fix.
 
 ```cpp
 bool same(std::string &a, std::string &b) {
@@ -315,7 +332,7 @@ same(&mut s, &mut s);
 
 </details>
 
-The first note names the fix: the body never writes through `a` or `b`, so they can be `const`. So write `const` wherever a function only reads. Rust gets the same result because its references and bindings are
+So write `const` wherever a function only reads. Rust gets the same result because its references and bindings are
 immutable unless marked.
 
 <!-- cpp-ok: 2dok -->
