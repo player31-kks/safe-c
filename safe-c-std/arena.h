@@ -1,0 +1,117 @@
+/* arena.h: a bump arena. Blocks are handed out in order and all end together.
+
+     struct arena *_Owned _Nullable a = arena_new(1 << 16);   bytes in the first chunk; null if no memory
+     struct node *_Nullable n = ARENA_ALLOC(a, struct node);  a zeroed block; null if no memory
+     void *_Nullable b = arena_alloc(a, 100, 8);              100 bytes aligned to 8 (a power of two)
+     arena_reset(a);                    ends every block; keeps the newest chunk for the next ones
+     arena_free(a);                     ends every block and frees the arena
+
+   A block is a borrow of the arena (_In_pool): it stays valid while more
+   blocks are allocated, and ends at arena_reset or arena_free. Nodes link to
+   each other with _In_pool fields, and a function that allocates takes the
+   arena and returns _In_pool_of(a). The arena grows by adding chunks, never
+   by moving one, which is what keeps earlier blocks valid. Blocks hold no
+   owners: a reset or free does not free what they point to.
+
+   arena_alloc, arena_reset and arena_free are __unsafe: the checker cannot see
+   that bumping an offset hands out blocks that do not overlap, or that a
+   reset ends nothing but the blocks. Their contract is the API above. */
+#ifndef SAFEC_ARENA_H
+#define SAFEC_ARENA_H
+#include "safec.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct arena_chunk_ {
+  struct arena_chunk_ *_Owned _Nullable prev;
+  size_t cap, used;
+  unsigned char *_Owned _Nullable __counted_by(cap) mem;
+};
+/* Read nothing here: the fields belong to the functions below. */
+struct arena {
+  struct arena_chunk_ *_Owned _Nullable head_;
+  size_t next_cap_;
+};
+
+static inline struct arena *_Owned _Nullable arena_new(size_t bytes_hint) {
+  struct arena *_Owned _Nullable a = calloc(1, sizeof(struct arena));
+  if (a)
+    a->next_cap_ = bytes_hint ? bytes_hint : 4096;
+  return a;
+}
+
+/* __unsafe: a new chunk is taken when the head one has no room (its blocks
+   stay where they are), and the next chunk is twice as big, so a long build
+   allocates O(log n) times. Chunks come from calloc and reset zeroes what was
+   used, so every block starts as zero bytes. */
+__attribute__((malloc, alloc_size(2))) __unsafe static inline void *_Nullable _In_pool _Zeroed
+arena_alloc(struct arena *a, size_t size, size_t align) {
+  if (align == 0 || (align & (align - 1)) || size > SIZE_MAX / 4 || align > SIZE_MAX / 4)
+    return NULL;
+  struct arena_chunk_ *c = a->head_;
+  size_t pad = 0;
+  /* (a chunk whose fields were changed by hand counts as full) */
+  if (c && c->mem && c->used <= c->cap)
+    pad = (size_t)(-((uintptr_t)c->mem + c->used)) & (align - 1);
+  if (!c || !c->mem || c->used > c->cap || c->cap - c->used < pad || c->cap - c->used - pad < size) {
+    size_t cap = a->next_cap_, need = size + align - 1;
+    if (cap < need)
+      cap = need;
+    struct arena_chunk_ *nc = malloc(sizeof *nc);
+    if (!nc)
+      return NULL;
+    unsigned char *m = calloc(cap ? cap : 1, 1);
+    if (!m) {
+      free(nc);
+      return NULL;
+    }
+    _Set(nc->mem, nc->cap, m, cap);
+    nc->used = 0;
+    nc->prev = a->head_;
+    a->head_ = nc;
+    a->next_cap_ = cap > SIZE_MAX / 8 ? cap : cap * 2;
+    c = nc;
+    pad = (size_t)(-(uintptr_t)c->mem) & (align - 1);
+  }
+  unsigned char *p = c->mem + c->used + pad;
+  c->used += pad + size;
+  return p;
+}
+
+#define ARENA_ALLOC(a, T) arena_alloc((a), sizeof(T), _Alignof(T))
+
+/* __unsafe: frees every chunk but the newest (the biggest) and zeroes that
+   one; the caller's blocks end at the call (_Resets_pool). */
+__unsafe static inline void arena_reset(struct arena *_Resets_pool a) {
+  struct arena_chunk_ *keep = a->head_;
+  if (!keep)
+    return;
+  struct arena_chunk_ *c = keep->prev;
+  while (c) {
+    struct arena_chunk_ *p = c->prev;
+    free(c->mem);
+    free(c);
+    c = p;
+  }
+  keep->prev = NULL;
+  if (keep->mem && keep->used <= keep->cap)
+    memset(keep->mem, 0, keep->used);
+  keep->used = 0;
+}
+
+/* __unsafe: walks the chunk list freeing each; a loop that moves an owned list
+   head along is more than the checker follows. */
+__unsafe static inline void arena_free(struct arena *_Owned a) {
+  struct arena_chunk_ *c = a->head_;
+  while (c) {
+    struct arena_chunk_ *p = c->prev;
+    free(c->mem);
+    free(c);
+    c = p;
+  }
+  free(a);
+}
+
+#endif

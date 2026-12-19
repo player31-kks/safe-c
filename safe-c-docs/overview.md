@@ -145,7 +145,7 @@ and 20 are errors that name a replacement (`clang/utils/safe-c/libc/check.sh`).
 
 [The 47 functions that are errors, and what to use instead.](library.md)
 
-Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md):
+Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md), and `arena.h`, whose allocator, reset and free are trusted:
 
 | Header | For | Instead of |
 |---|---|---|
@@ -156,6 +156,7 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
 | [`json.h`](../safe-c-std/json.h) | JSON, kept by index | trees of pointers |
 | [`pool.h`](../safe-c-std/pool.h) | handles that know when they are stale | pointers between nodes of a graph |
+| [`arena.h`](../safe-c-std/arena.h) | a bump arena: blocks (`_In_pool`) that stay put while more are allocated and all end at `arena_reset` or `arena_free` | one `malloc` per tree node, or a pool by hand |
 | [`thread.h`](../safe-c-std/thread.h) | threads, once per job type: spawn moves an owned job in, join waits; `struct mutex` for `_Guarded_by` | `pthread_create` with a `void *` |
 | [`result.h`](../safe-c-std/result.h) | optional, if you want Rust-style results: `RESULT`, `OK`, `ERR`, `TRY`; the value cannot be read before `ok` is checked | an `int` code and an out-pointer (the other headers use those) |
 
