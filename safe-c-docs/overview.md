@@ -151,6 +151,8 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 |---|---|---|
 | [`text.h`](../safe-c-std/text.h) | `str` and `text`: split, trim, compare, numbers, lines | `strtok`, `strchr`, `atoi`, `getline` |
 | [`vec.h`](../safe-c-std/vec.h) | a growing array, once per type (`#define VEC_NAME`, `VEC_TYPE`); of owners too (`VEC_OWNED`), such as strings from `strdup`; `_reserve` makes room for a known count in one allocation | `realloc` by hand |
+| `vec.h` `_resize` | exactly n elements, the new ones zero | `calloc` plus a length by hand |
+| `vec.h` `VEC_VIEW` | a local pointer and count over a vector for a hot loop: checked once where it is made, then each index only against the count, so the loop vectorizes; a borrow of the vector | indexing through the struct every time |
 | [`map.h`](../safe-c-std/map.h) | text to plain data | hash tables by hand |
 | [`file.h`](../safe-c-std/file.h) | read a whole file; replace one all at once | `fread` loops, half-written files |
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
