@@ -1704,14 +1704,29 @@ std::string clang::SafeCXXConstParamsFix(Sema &S, const Expr *Call,
   // Name the parameters in declaration order, not argument-pair order.
   SmallVector<unsigned, 2> Order(Targets.begin(), Targets.end());
   llvm::sort(Order);
-  ExprMutationAnalyzer Mut(*Def->getBody(), S.Context);
-  for (unsigned I : Targets) {
-    const ParmVarDecl *P = Def->getParamDecl(I);
-    if (P->getName().empty() || (P->getType()->isReferenceType()
-                                     ? Mut.isMutated(P)
-                                     : Mut.isPointeeMutated(P)))
-      return "";
+  // This runs during Sema, before the translation unit is complete. The
+  // analyzer's matchers use the AST parent map, which is built once and
+  // cached: a function parsed after the first build is missing from it, and
+  // matching inside it asserts. Scope the traversal to this definition, so
+  // the parent map is built for it alone, and restore the scope afterwards.
+  std::vector<Decl *> OldScope = S.Context.getTraversalScope();
+  S.Context.setTraversalScope({const_cast<FunctionDecl *>(Def)});
+  bool Mutated = false;
+  {
+    ExprMutationAnalyzer Mut(*Def->getBody(), S.Context);
+    for (unsigned I : Targets) {
+      const ParmVarDecl *P = Def->getParamDecl(I);
+      if (P->getName().empty() || (P->getType()->isReferenceType()
+                                       ? Mut.isMutated(P)
+                                       : Mut.isPointeeMutated(P))) {
+        Mutated = true;
+        break;
+      }
+    }
   }
+  S.Context.setTraversalScope(OldScope);
+  if (Mutated)
+    return "";
   PrintingPolicy PP = S.getPrintingPolicy();
   std::string Names;
   Sig = FD->getReturnType().getAsString(PP) + " " + FD->getNameAsString() + "(";
