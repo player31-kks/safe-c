@@ -318,7 +318,7 @@ note: or store an owning type: std::string, std::vector, std::unique_ptr
 note: or store an index into the container it points into
 ```
 
-**Why:** Safe C++ needs to know how long it lives. The borrow can be kept when the field is a raw pointer and the class holds nothing else but borrows and plain values: the class then has a lifetime parameter, and callers keep what it borrows alive. An older form marks the whole class [[gsl::Pointer]]; code outside the class can then not read the field. A container of views as a field cannot be kept.
+**Why:** Safe C++ needs to know how long it lives. The borrow can be kept when the field is a raw pointer and the class holds only borrows and plain values: the class then has a lifetime parameter, and callers keep what it borrows alive. An older form marks the whole class [[gsl::Pointer]]; code outside the class can then not read the field. A container of views as a field cannot be kept.
 
 **Fixes:**
 
@@ -472,11 +472,11 @@ note: write = default and let each member assign itself
 ## SCX0019: … in view class '…'
 
 ```
-error: … in view class '…'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
+error: … in view class '…'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 note: keep '…' a plain bundle of references, views, iterators and scalars
 ```
 
-**Why:** a view class is copied freely, so it holds only borrows and plain values and runs no code of its own.
+**Why:** a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own.
 
 **Fixes:**
 
@@ -3482,7 +3482,7 @@ note: or mark the field [[clang::lifetime(src)]] and the class [[clang::lifetime
 note: or mark the parameter [[clang::lifetimebound]]
 ```
 
-**Why:** a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource. A std::pmr field not marked [[clang::lifetime]] borrows nothing, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+**Why:** a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource. A std::pmr field not marked [[clang::lifetime]] doesn't borrow anything, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
 
 **Fixes:**
 

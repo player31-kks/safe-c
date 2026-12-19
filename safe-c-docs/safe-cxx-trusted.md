@@ -55,7 +55,7 @@ uses it as an opaque view of everything it was built from. The rules below are n
   assignment and destructor of a class with raw fields (written or implicit; an implicit copy of a raw pointer is
   the class's choice). Each of them must keep three promises:
   (a) a result never borrows anything but the object, what the object borrows, and the arguments;
-  (b) a const member changes nothing checked code can see: not the object, not what it borrows;
+  (b) a const member doesn't change anything checked code can see: not the object, not what it borrows;
   (c) the memory behind the raw fields stays valid for as long as T8 to T13 say it is borrowed.
   A copy or move constructor also promises (d): the new object borrows what the source borrows, never the source
   object itself (it keeps no `&other`). Copies are everywhere, so the checker does not make them borrow the source.
@@ -81,7 +81,7 @@ uses it as an opaque view of everything it was built from. The rules below are n
   Built by the library from an object of the class (`emplace`, `emplace_back`,
   `std::make_unique`, `std::make_shared`, `std::in_place`), the new object may also borrow that object, as a direct
   construction may, unless it is a copy or move (T6 d).
-  A number, enum or other scalar handed to such a build (`v.emplace_back(3)`, `std::make_unique<Own>(3)`) lends nothing
+  A number, enum or other scalar handed to such a build (`v.emplace_back(3)`, `std::make_unique<Own>(3)`) doesn't lend anything
   unless a constructor of the class could take it by reference.
   A by-value parameter is a copy that dies when the member returns. If its type can lend its own state through a
   call the member makes on it (a lambda or functor with by-value state, a `std::function`, an object with a method
@@ -93,7 +93,7 @@ uses it as an opaque view of everything it was built from. The rules below are n
   A result of `std::for_each` (the callable it returns) or of a fold (`accumulate`, `reduce`, `transform_reduce`,
   `inner_product`, `ranges::fold_left` and the like) that holds an object of the class is refused: the callable or
   operation may have kept a borrow of an element there. Keep the state in a variable a lambda captures by reference.
-- T10. A non-const call ends borrows into the object and into what it borrows. A const call ends nothing.
+- T10. A non-const call ends borrows into the object and into what it borrows. A const call doesn't end any borrow.
   A destructor, copy, move or assignment the class writes (or a field's) is a non-const call on every object it
   touches, the source of a copy included, even a const one: `Foo b = a`, `push_back(a)` and `std::optional<Foo>(a)` end
   borrows into what `a` borrows. So does any library call that may destroy, copy, move or assign the objects held by

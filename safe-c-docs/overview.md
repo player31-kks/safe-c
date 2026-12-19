@@ -197,7 +197,7 @@ To see it first: [try/](../try) has small programs with one bug each, and the co
    frees what. An `__unsafe { }` block is not enough: it lifts every rule except ownership.
 5. **Still building with gcc, MSVC or plain clang?** Copy [safe-c-std/safec.h](../safe-c-std/safec.h) into the project and
    `#include "safec.h"` in each file. Other compilers see the annotations as nothing. Under `-fsafe-c` the compiler's own copy
-   comes first, so an outdated copy in the project changes nothing.
+   comes first, so an outdated copy in the project doesn't change anything.
 
 Every annotation: [annotations](annotations.md). Every rule: [rules](rules.md) (the minimum set; ideas wait in
 [later](later.md)).

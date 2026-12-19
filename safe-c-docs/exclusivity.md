@@ -267,7 +267,7 @@ A lambda or function passed to an algorithm, and operators like `<`, `==` and `=
 - its reference and view parameters may be the same object;
 - where the library stores its result back over an argument (`std::transform` in place, `std::accumulate`), the
   result can't borrow from the arguments;
-- a `mutable` one keeps no view or iterator from one call to the next.
+- a `mutable` one doesn't keep a view or iterator from one call to the next.
 
 <!-- cpp-ok: 2ok -->
 **Accepted: one argument, overlapping read-only views.** The nested views of 2b, read-only. They overlap, but nothing writes through them, so nothing frees.
@@ -358,7 +358,7 @@ A function the library calls is checked the same way. The `std::equal` callback 
 ## 3. Borrows are invalidated when their memory may be freed or moved
 
 <!-- example: 3 -->
-**A reference kept across `push_back`.** `push_back` may move the elements to a bigger buffer, so `r` points at freed memory. Writing `v[1]` first is fine: it moves nothing.
+**A reference kept across `push_back`.** `push_back` may move the elements to a bigger buffer, so `r` points at freed memory. Writing `v[1]` first is fine: it doesn't move anything.
 
 ```cpp
 std::vector<int> v = {1, 2};
@@ -401,7 +401,7 @@ v.push(3);
 
 Rust ends the borrow at any other use of `v`. Safe C++ ends it only where the memory may be freed, moved or
 destroyed: a non-const method on the object, or passing the object by non-const reference or pointer. A const call
-ends nothing. A field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a reference,
+doesn't end anything. A field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a reference,
 pointer, iterator or view, tracked by path: a variable, then fields, then elements (`s.v[0]`).
 
 <!-- cpp-example: 3a -->
@@ -494,7 +494,7 @@ fn dangles(line: &str) -> &str {
 
 Without `<'a>`, Rust refuses `before` itself (`error[E0106]: missing lifetime specifier`): with two reference
 parameters it can't tell which one the result borrows from. Safe C++ infers lifetimes from function bodies in the same
-file. `before` only searches `sep` and returns a piece of `s`, so it needs no annotation, and `before(line, sep)`
+file. `before` only searches `sep` and returns a piece of `s`, so it doesn't need an annotation, and `before(line, sep)`
 compiles in both. A declaration with no body borrows from
 all its reference arguments unless it is marked. That can refuse valid code, but it never accepts a dangling borrow.
 
@@ -629,7 +629,7 @@ can't miscompile it.
 
 ## Irregular library APIs
 
-The standard library follows no one convention. Some iterator pairs must come from one container, a returned
+The standard library doesn't follow a single convention. Some iterator pairs must come from one container, a returned
 reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. Safe C++
 handles each kind without annotations in your code. Which standard library calls may free or move memory is built into
 the compiler, as Rust's standard library marks it with `&mut self`. Facts about other libraries' types, such as which
@@ -644,7 +644,7 @@ library's headers, written once per library.
 | `const int &r = std::max(a, 2);` | refused | the result may point into the temporary `2` |
 | `m.insert(n.begin(), {1, 2})` | refused | the hint must come from `m` |
 | `auto it = m.find(k);` | refused | map iterators are not bounds checked; use `at()`, `contains()` or a range-for loop |
-| `f(vec[0], vec[1])` with `const int &` parameters | accepted | the mutable `operator[]` is chosen, but it frees nothing, and both parameters are `const` |
+| `f(vec[0], vec[1])` with `const int &` parameters | accepted | the mutable `operator[]` is chosen, but it doesn't free anything, and both parameters are `const` |
 
 ## What this relies on
 
@@ -671,7 +671,7 @@ races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
 The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem `program_sound` proves them
 sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The proof is
 by induction on call depth. Each function is proved sound assuming two things of its caller: an argument that can write
-overlaps no other argument, and borrows stay alive for the call. Every call the checker accepts is proved to meet
+doesn't overlap any other argument, and borrows stay alive for the call. Every call the checker accepts is proved to meet
 both for the callee.
 
 The proof covers rules 2 and 3, values holding several views, range-for loops, and a lambda passed straight to an

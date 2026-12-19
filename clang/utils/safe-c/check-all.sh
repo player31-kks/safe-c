@@ -16,7 +16,7 @@ GATES=(
   "headers|cmp clang/lib/Headers/safec.h safe-c-std/safec.h && echo 'safec.h: both copies identical' && bun clang/utils/safe-c/libc/apinotes-sync.ts"
   "libc|bash clang/utils/safe-c/libc/check.sh"
   "misuse|bash safe-c-std/misuse/check.sh"
-  "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-cxx/gen-errors.ts --check && bun clang/utils/safe-c/docs-check.ts"
+  "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-cxx/gen-errors.ts --check && bun clang/utils/safe-c/docs-check.ts && bun clang/utils/safe-c/prose-check.ts"
   "corpus|bun clang/utils/safe-c/corpus/check.ts"
   # The same programs against glibc's headers, which say nothing about sizes (issues 5 to 7).
   # The corpus against libcs whose headers say nothing about sizes, by Ubuntu's packages (libc-headers.sh).

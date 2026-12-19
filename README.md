@@ -18,8 +18,8 @@
 Safe C and Safe C++ are a static analyzer you run next to the compiler you use today, or a compiler you build with. The goal: if `safecc` or `safec++` compiles it, it is as safe as Rust.
 
 <p align="center">
-  <img src="safe-c-docs/assets/error-c.svg" alt="safecc rejects reading score after free(score); clang -Wall -Wextra gives no warning" width="410">
-  <img src="safe-c-docs/assets/error-cxx.svg" alt="safec++ rejects using a reference into a vector after push_back; clang++ -Wall -Wextra gives no warning" width="410">
+  <img src="safe-c-docs/assets/error-c.svg" alt="safecc rejects reading score after free(score); clang -Wall -Wextra doesn't warn" width="410">
+  <img src="safe-c-docs/assets/error-cxx.svg" alt="safec++ rejects using a reference into a vector after push_back; clang++ -Wall -Wextra doesn't warn" width="410">
 </p>
 
 ## How it works

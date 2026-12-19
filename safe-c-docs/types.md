@@ -78,7 +78,7 @@ Declare again every function your programs call. Each declaration says:
 
 | Write | Meaning |
 |---|---|
-| the declaration as it is | frees nothing, keeps no pointer past the call, returns a borrow of its first pointer argument (or a number) |
+| the declaration as it is | doesn't free anything or keep a pointer past the call, returns a borrow of its first pointer argument (or a number) |
 | `T *_Owned` result | the caller owns the result and frees it with `free()` |
 | `T *_Owned` result with `__attribute__((malloc(lib_free, 1)))` | the caller owns the result and frees it with `lib_free`, not `free()` |
 | `T *_Owned _Nullable *_Empties p` parameter | the function frees `*p` and sets it to null, as FFmpeg's `av_frame_free(&f)` does |
@@ -98,11 +98,11 @@ header reaches itself is either found in its own directory, skipping the types f
 whose declarations give no contract. Either way its calls are rejected, not let through.
 
 Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
-else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as
+else is an error, and a plain redeclaration there doesn't give a contract, so `grep "safe_c types"` lists every one, as
 `grep __unsafe` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
 `_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
 
-A types file is trusted, like an `__unsafe` function: if it declares that a function frees nothing and the function does free, a
+A types file is trusted, like an `__unsafe` function: if it declares that a function doesn't free anything and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
 
 ## Testing one

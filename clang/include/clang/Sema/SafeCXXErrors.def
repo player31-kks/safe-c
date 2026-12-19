@@ -97,7 +97,7 @@ SCX(13, CaptureByUnnamedBorrow,
 
 // Classes.
 // doc: The borrow can be kept when the field is a raw pointer and the class
-// doc: holds nothing else but borrows and plain values: the class then has a
+// doc: holds only borrows and plain values: the class then has a
 // doc: lifetime parameter, and callers keep what it borrows alive. An older form
 // doc: marks the whole class [[gsl::Pointer]]; code outside the class can then
 // doc: not read the field. A container of views as a field cannot be kept.
@@ -129,7 +129,7 @@ SCX(18, HandWrittenAssignment,
     "write = default and let each member assign itself")
 SCX(19, ViewClassMember,
     "%0 in view class '%1'; a view class is copied freely, so it holds only "
-    "borrows and plain values and runs no code of its own",
+    "borrows and plain values and doesn't run code of its own",
     "keep '%1' a plain bundle of references, views, iterators and scalars")
 SCX(20, WritableComparatorType,
     "'%0' names a comparator whose parameters are writable references; the "
@@ -1079,7 +1079,7 @@ SCX(213, PmrContainerOfBorrows,
     "use the std:: container of the same name for views\n"
     "or keep indices into the viewed data")
 
-// doc: A std::pmr field not marked [[clang::lifetime]] borrows nothing, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+// doc: A std::pmr field not marked [[clang::lifetime]] doesn't borrow anything, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
 SCX(214, PmrFieldNotDefault,
     "this std::pmr container may be on an arena; a std::pmr field not "
     "marked [[clang::lifetime]], or a by-value std::pmr parameter, must be "

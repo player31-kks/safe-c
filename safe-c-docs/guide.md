@@ -14,8 +14,8 @@
 *Note: This project is very different from [Fil-C](https://fil-c.org). [Learn more](#compared-to-fil-c).*
 
 <p align="center">
-  <img src="assets/error-c.svg" alt="safecc rejects reading score after free(score); clang -Wall -Wextra gives no warning" width="410">
-  <img src="assets/error-cxx.svg" alt="safec++ rejects using a reference into a vector after push_back; clang++ -Wall -Wextra gives no warning" width="410">
+  <img src="assets/error-c.svg" alt="safecc rejects reading score after free(score); clang -Wall -Wextra doesn't warn" width="410">
+  <img src="assets/error-cxx.svg" alt="safec++ rejects using a reference into a vector after push_back; clang++ -Wall -Wextra doesn't warn" width="410">
 </p>
 
 **User Feedback**
@@ -72,7 +72,7 @@ Safe C and Safe C++ are built from an opinionated fork of Clang to ensure memory
 This fork prohibits unsafe standard library functions, adds Clang-specific ownership/lifetime attributes, and additional dataflow analysis. The result is compile errors with suggested safe alternatives. If it compiles, it's safe!
 
 <p align="center">
-  <a href="assets/spectrum.svg"><img src="assets/spectrum.svg" alt="Where Safe C and Safe C++ fit: memory safety the compiler enforces against what the language lets you say about memory. C says nothing about owners and checks nothing; C++ has owners but nothing checks them. Adding ownership, borrows, bounds and locks moves C up to Safe C; removing the unsafe parts and adding lifetime annotations moves C++ up to Safe C++. Both land next to Rust: they check the same kinds of bugs, and Rust can still say a little more, such as one borrow outliving another." width="760"></a>
+  <a href="assets/spectrum.svg"><img src="assets/spectrum.svg" alt="Where Safe C and Safe C++ fit: memory safety the compiler enforces against what the language lets you say about memory. C doesn't describe owners or check anything; C++ has owners, but nothing checks them. Adding ownership, borrows, bounds and locks moves C up to Safe C; removing the unsafe parts and adding lifetime annotations moves C++ up to Safe C++. Both land next to Rust: they check the same kinds of bugs, and Rust can still say a little more, such as one borrow outliving another." width="760"></a>
 </p>
 
 ### C++
@@ -281,7 +281,7 @@ Fil-C fits a large program you want to run safely without touching it. Safe C fi
 ### Compared to P3390 (Sean Baxter's Safe C++)
 
 [P3390](https://safecpp.org/draft.html), Sean Baxter's Safe C++ proposal, implemented in his Circle compiler, adds a
-new dialect to C++. `-fsafe-cxx` takes the other route: it restricts C++ and changes no meaning.
+new dialect to C++. `-fsafe-cxx` takes the other route: it restricts C++ and doesn't change what any code means.
 
 | | P3390 (Circle) | `-fsafe-cxx` |
 |---|---|---|
