@@ -17,7 +17,7 @@
    that bumping an offset hands out blocks that do not overlap, or that a
    reset ends nothing but the blocks. Their contract is the API above. One
    line each in arena_str and ARENA_REFS is __unsafe too: it sets the const
-   length of a fresh block that nothing else points to.
+   length of a fresh block that nothing else points to. */
 #ifndef SAFEC_ARENA_H
 #define SAFEC_ARENA_H
 #include "safec.h"
