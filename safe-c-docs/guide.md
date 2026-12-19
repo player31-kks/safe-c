@@ -572,7 +572,7 @@ exclusivity: while a mutable reference exists, nothing else may use that memory.
 that may free, move or destroy what it points into, enforces exclusivity only at calls (an argument can't overlap a
 mutable one), and closes every other way into an object. Safe C does the same in terms of owners.
 
-[How Safe C/C++ achieves temporal memory safety](exclusivity.md) walks through each rule next to the Rust program that does the same job,
+[How Safe C/C++ achieves temporal and spatial memory safety](exclusivity.md) walks through each rule next to the Rust program that does the same job,
 with both compilers' output, and why the rules add up to a sound whole.
 
 ### What's the difference between the borrow checker and lifetimes?
