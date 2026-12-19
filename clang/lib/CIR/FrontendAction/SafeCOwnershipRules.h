@@ -850,10 +850,10 @@ public:
       error(F->getLocation(),
             "'" + F->getNameAsString() +
                 "' stores a borrow, which nothing can end when its owner does; "
-                "if it frees what it points to declare it '_Owned', if it is a "
-                "literal or a global '_Static', otherwise "
-                "pass the pointer as a parameter or keep an index; a back "
-                "pointer may be '_Unchecked'");
+                "mark the struct '_View' if it only lives in locals and "
+                "parameters, declare the field '_Owned' if it frees what it "
+                "points to, '_Static' if it points to a literal or a global, "
+                "or keep an index");
   }
   void global(const VarDecl *V) {
     if (V->hasInit())
