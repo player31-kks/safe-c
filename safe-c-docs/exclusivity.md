@@ -267,6 +267,77 @@ sum(views);
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
 
+### Mutability
+
+Rust marks every borrow at the call (`&x` or `&mut x`), and a binding can't change unless it is declared `mut`.
+Safe C++ uses the types C++ already has. `const T &`, `const T *`, `std::span<const T>` and `std::string_view` are
+shared borrows, and any number of them may overlap. A reference, pointer or view without `const` is a mutable borrow,
+and the call gets exclusive access through it. There is no new syntax.
+
+The check is at the call. With `void append(std::string &out, const std::string &in) { out += in; }`,
+`append(s, s)` is refused with the same error as example 2, and `append(s, t)` with two strings compiles. The
+signature decides, not the body:
+
+<!-- example: 2d -->
+**Read-only, but not const.** `same(s, s)` is refused, even though you can see the body only reads and nothing can conflict at run time. The call is checked against the signature, not the body, and the signature says both parameters may be written. The body may be in another file or library, behind a virtual call, or changed later. If callers relied on today's body, adding a write to it later would break every `same(s, s)` with no error at the call.
+
+```cpp
+bool same(std::string &a, std::string &b) {
+  return a == b;
+}
+
+std::string s = std::string("abc");
+same(s, s);
+```
+
+```text
+example.cpp:9:31: error: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
+    9 |   std::printf("%d\n", same(s, s));
+      |                               ^
+example.cpp:5:6: note: make 'a' and 'b' const: bool same(const std::string &a, const std::string &b)
+example.cpp:9:31: note: pass the object once
+example.cpp:9:31: note: or copy what the call needs into a local first
+```
+
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.VY7NCoMwEITveYpBaYkg9W6rr9AX6CUxaQ1oIslKkeK7d0t_qKdhZmc_Jne-G2ZjceoSGRdakf-SRNH5WytEVeHshwXRKpOgA_Ul9Eyg3mJSUY2WbExIaoEjjCz36MgehA5h4Hi0kuF1_QZir0psvC7wYDjN0UOhaaCPWIVw_gVzXvJZYPOS0Px7mSndZcXx25o4pKvMdubis_KzgLXgyiqe)
+
+<details><summary>Rust equivalent</summary>
+
+```rust
+fn same(a: &mut String, b: &mut String) -> bool { a == b }
+
+same(&mut s, &mut s);
+// error[E0499]: cannot borrow `s` as
+// mutable more than once at a time
+```
+
+[Open in the Rust Playground](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20same%28a%3A%20%26mut%20String%2C%20b%3A%20%26mut%20String%29%20-%3E%20bool%20%7B%20a%20%3D%3D%20b%20%7D%0A%0Afn%20main%28%29%20%7B%0A%20%20%20%20let%20mut%20s%20%3D%20String%3A%3Afrom%28%22abc%22%29%3B%0A%20%20%20%20println%21%28%22%7B%7D%22%2C%20same%28%26mut%20s%2C%20%26mut%20s%29%29%3B%0A%7D%0A)
+
+</details>
+
+The first note names the fix: the body never writes through `a` or `b`, so they can be `const`. So write `const` wherever a function only reads. Rust gets the same result because its references and bindings are
+immutable unless marked.
+
+<!-- cpp-ok: 2dok -->
+**Accepted: const where the function only reads.** `same(s, s)` compiles once both parameters are `const`, and `append` is called with two different strings.
+
+```cpp
+void append(std::string &out, const std::string &in) { out += in; }
+
+bool same(const std::string &a, const std::string &b) {
+  return a == b;
+}
+
+append(s, t);  // ok: two different strings
+same(s, s);    // ok: neither can write
+```
+
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bVDLboMwELz7K0ZErUBFzR1KviQXG5tiFXaRvQRFVf69pjRVEuW4O4-d2Z2ndpitw0cbxXo-qN3_Jkrw9HlQ6sTeQk-TI5snVlVtCF55lhItUxTc7T0V-EZC8dbAU42LUvv9H5MJhqWvoOkMmkfjArhD7HVwNkEh8BIx6jP45MKgp3dlmAdEPbr8yTH9NIJZEwQncyBoNA3MbwpPkqw95QlWuJNENLdznmnTZkX9wJJHlnXdxro-qIQUNZD68lcFWRjWd50LjtaIqyhePac0SZdnL_ZIWbk1TPpY3BiQ89KnF7WasAQvTl3UDw)
+
+A function the library calls is checked the same way. The `std::equal` callback in
+[functions the library calls](#functions-the-library-calls) is refused, and the note names the signature with
+`std::span<const int>` parameters. With them it compiles.
+
 ## 3. Borrows are invalidated when their memory may be freed or moved
 
 <!-- example: 3 -->
