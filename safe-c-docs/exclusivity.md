@@ -112,20 +112,14 @@ int visit() {
 
 ## 2. A writable borrow is exclusive
 
-Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` are the same `int`.
-Writing through either is safe: after `v[0] = 7`, `r` still points to a valid `int`.
+Aliasing is when one piece of memory can be reached two ways, like `int &r = v[0];`. It becomes a bug once one
+way frees or moves the memory: `v.push_back(3)` may reallocate, and then `r` points at freed memory. Exclusivity
+prevents it: while a writable borrow of some memory exists, nothing else may use that memory, so nothing else can
+free it.
 
-It becomes a bug when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
-and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the heap.
-
-Exclusivity prevents it. While a mutable reference to some memory exists, nothing else may read or write that memory,
-so nothing else can free it.
-
-Rust and Safe C++ both mark exclusivity in the type and check it with dataflow analysis (the kind of analysis behind
-the uninitialized-variable warning). In Rust, `&mut T` is exclusive and `&T` is shared. In Safe C++, a reference,
-pointer, iterator or view without `const` is exclusive and one with `const` is shared. The difference is the default:
-Rust's plain `&` is shared, C++'s plain `&` is exclusive, so a C++ function that only reads should take `const`.
-Swift enforces exclusivity on `inout` arguments.
+Rust and Safe C++ both put this in the type. `&mut T`, and a reference, pointer, iterator or view without `const`, are
+exclusive; `&T` and `const` ones are shared. The default differs: Rust's plain `&` is shared and C++'s is exclusive,
+so a C++ function that only reads should take `const`.
 
 <!-- example: 2 -->
 **Two arguments alias.** `out` and `in` are the same string, so `push_back` may move the buffer the loop is reading: a use after free.
@@ -207,11 +201,6 @@ example.cpp:18:19: note: or store indices
 
 ### Mutability
 
-Rust marks every borrow at the call (`&x` or `&mut x`), and a binding can't change unless it is declared `mut`.
-Safe C++ uses the types C++ already has. `const T &`, `const T *`, `std::span<const T>` and `std::string_view` are
-shared borrows, and any number of them may overlap. A reference, pointer or view without `const` is a mutable borrow,
-and the call gets exclusive access through it. There is no new syntax.
-
 <!-- example: 2d -->
 **Read-only, but not const.** `same(s, s)` is refused even though the body only reads, because its parameters aren't `const` (see [how each call site is checked](#how-each-call-site-is-checked)). The first note names the fix.
 
@@ -249,8 +238,7 @@ same(&mut s, &mut s);
 
 </details>
 
-So write `const` wherever a function only reads. Rust gets the same result because its references and bindings are
-immutable unless marked.
+So write `const` wherever a function only reads.
 
 <!-- cpp-ok: 2dok -->
 **Accepted: const where the function only reads.** `same(s, s)` compiles once both parameters are `const`, and `append` is called with two different strings.
@@ -268,9 +256,7 @@ same(s, s);    // ok: neither can write
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bVDLboMwELz7K0ZErUBFzR1KviQXG5tiFXaRvQRFVf69pjRVEuW4O4-d2Z2ndpitw0cbxXo-qN3_Jkrw9HlQ6sTeQk-TI5snVlVtCF55lhItUxTc7T0V-EZC8dbAU42LUvv9H5MJhqWvoOkMmkfjArhD7HVwNkEh8BIx6jP45MKgp3dlmAdEPbr8yTH9NIJZEwQncyBoNA3MbwpPkqw95QlWuJNENLdznmnTZkX9wJJHlnXdxro-qIQUNZD68lcFWRjWd50LjtaIqyhePac0SZdnL_ZIWbk1TPpY3BiQ89KnF7WasAQvTl3UDw)
 
-A function the library calls is checked the same way. The `std::equal` callback in
-[functions the library calls](#functions-the-library-calls) is refused, and the note names the signature with
-`std::span<const int>` parameters. With them it compiles.
+Library callbacks get the same fix: see [functions the library calls](#functions-the-library-calls).
 
 ### How each call site is checked
 
