@@ -15,9 +15,11 @@ and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the 
 Exclusivity prevents it. While a mutable reference to some memory exists, nothing else may read or write that memory,
 so nothing else can free it.
 
-Rust enforces exclusivity in its type system. `&mut T` is exclusive, and the compiler refuses any use that overlaps it.
-Swift enforces it on `inout` arguments. Safe C++ enforces it on ordinary C++ references, pointers, iterators and
-views, with four rules checked by dataflow analysis (the kind of analysis behind the uninitialized-variable warning).
+Rust and Safe C++ both mark exclusivity in the type and check it with dataflow analysis (the kind of analysis behind
+the uninitialized-variable warning). In Rust, `&mut T` is exclusive and `&T` is shared. In Safe C++, a reference,
+pointer, iterator or view without `const` is exclusive and one with `const` is shared. The difference is the default:
+Rust's plain `&` is shared, C++'s plain `&` is exclusive, so a C++ function that only reads should take `const`.
+Swift enforces exclusivity on `inout` arguments.
 
 Ownership is ordinary C++. Every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
 struct holding them) that frees it in its destructor. Raw owning pointers, `delete` and use after `std::move` are
