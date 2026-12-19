@@ -28,6 +28,7 @@ struct arena_chunk_ {
   struct arena_chunk_ *_Owned _Nullable prev;
   size_t cap, used;
   unsigned char *_Owned _Nullable __counted_by(cap) mem;
+  size_t dirty; /* bytes from the start that may not be zero (written before a reset) */
 };
 /* Read nothing here: the fields belong to the functions below. */
 struct arena {
@@ -44,40 +45,49 @@ static inline struct arena *_Owned _Nullable arena_new(size_t bytes_hint) {
 
 /* __unsafe: a new chunk is taken when the head one has no room (its blocks
    stay where they are), and the next chunk is twice as big, so a long build
-   allocates O(log n) times. Chunks come from calloc and reset zeroes what was
-   used, so every block starts as zero bytes. */
+   allocates O(log n) times. Chunks come from calloc, and a block below the
+   chunk's dirty mark (bytes used before a reset) is zeroed as it is handed
+   out, so every block starts as zero bytes and a reset costs nothing per byte. */
 __attribute__((malloc, alloc_size(2))) __unsafe static inline void *_Nullable _In_pool _Zeroed
 arena_alloc(struct arena *a, size_t size, size_t align) {
   if (align == 0 || (align & (align - 1)) || size > SIZE_MAX / 4 || align > SIZE_MAX / 4)
     return NULL;
   struct arena_chunk_ *c = a->head_;
-  size_t pad = 0;
-  /* (a chunk whose fields were changed by hand counts as full) */
-  if (c && c->mem && c->used <= c->cap)
-    pad = (size_t)(-((uintptr_t)c->mem + c->used)) & (align - 1);
-  if (!c || !c->mem || c->used > c->cap || c->cap - c->used < pad || c->cap - c->used - pad < size) {
-    size_t cap = a->next_cap_, need = size + align - 1;
-    if (cap < need)
-      cap = need;
-    struct arena_chunk_ *nc = malloc(sizeof *nc);
-    if (!nc)
-      return NULL;
-    unsigned char *m = calloc(cap ? cap : 1, 1);
-    if (!m) {
-      free(nc);
-      return NULL;
+  /* Room in the head chunk (one whose fields were changed by hand counts as full). */
+  if (c && c->mem && c->used <= c->cap) {
+    /* Chunks come from calloc, aligned for any type, so up to that an offset
+       alignment is an address alignment (and align is a constant here). */
+    size_t at = align <= _Alignof(max_align_t)
+                    ? (c->used + align - 1) & ~(align - 1)
+                    : c->used + ((size_t)(-((uintptr_t)c->mem + c->used)) & (align - 1));
+    if (at >= c->used && at <= c->cap && c->cap - at >= size) {
+      unsigned char *p = c->mem + at;
+      c->used = at + size;
+      if (at < c->dirty)
+        memset(p, 0, size);
+      return p;
     }
-    _Set(nc->mem, nc->cap, m, cap);
-    nc->used = 0;
-    nc->prev = a->head_;
-    a->head_ = nc;
-    a->next_cap_ = cap > SIZE_MAX / 8 ? cap : cap * 2;
-    c = nc;
-    pad = (size_t)(-(uintptr_t)c->mem) & (align - 1);
   }
-  unsigned char *p = c->mem + c->used + pad;
-  c->used += pad + size;
-  return p;
+  /* A new chunk, at least twice the last. */
+  size_t cap = a->next_cap_, need = size + align - 1;
+  if (cap < need)
+    cap = need;
+  struct arena_chunk_ *nc = malloc(sizeof *nc);
+  if (!nc)
+    return NULL;
+  unsigned char *m = calloc(cap ? cap : 1, 1);
+  if (!m) {
+    free(nc);
+    return NULL;
+  }
+  _Set(nc->mem, nc->cap, m, cap);
+  nc->dirty = 0;
+  nc->prev = a->head_;
+  a->head_ = nc;
+  a->next_cap_ = cap > SIZE_MAX / 8 ? cap : cap * 2;
+  size_t pad = (size_t)(-(uintptr_t)m) & (align - 1);
+  nc->used = pad + size;
+  return m + pad;
 }
 
 #define ARENA_ALLOC(a, T) arena_alloc((a), sizeof(T), _Alignof(T))
@@ -103,8 +113,9 @@ arena_str(struct arena *a, const char *__counted_by(n) s, size_t n) {
   return r;
 }
 
-/* __unsafe: frees every chunk but the newest (the biggest) and zeroes that
-   one; the caller's blocks end at the call (_Resets_pool). */
+/* __unsafe: frees every chunk but the newest (the biggest) and marks how much
+   of it is dirty, for arena_alloc to zero; the caller's blocks end at the
+   call (_Resets_pool). */
 __unsafe static inline void arena_reset(struct arena *_Resets_pool a) {
   struct arena_chunk_ *keep = a->head_;
   if (!keep)
@@ -117,8 +128,8 @@ __unsafe static inline void arena_reset(struct arena *_Resets_pool a) {
     c = p;
   }
   keep->prev = NULL;
-  if (keep->mem && keep->used <= keep->cap)
-    memset(keep->mem, 0, keep->used);
+  if (keep->used > keep->dirty)
+    keep->dirty = keep->used;
   keep->used = 0;
 }
 
