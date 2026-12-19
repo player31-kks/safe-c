@@ -8,11 +8,12 @@
 // CXX (default: build.noindex/bin/clang++ of this checkout) is the Safe C++ compiler, run with
 // -fsafe-cxx -fsyntax-only. ASAN_CXX (default Homebrew clang++) builds each false accept as plain C++
 // with -DBODY (callee bodies and main) under ASan to see whether it is a real memory error.
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cpus, tmpdir } from "node:os";
 import { extractLibMembers, writeSnapshot, libMemberPrograms, INCLUDES as LM_INCLUDES } from "./libmembers.ts";
 import { nestedPrograms, selfTest as nestedSelfTest, NESTED_INCLUDES, type NestedProg } from "./nested.ts";
+import { familyPrograms, FAMILY_FLOORS, FAM_INCLUDES } from "./families.ts";
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => {
@@ -1478,6 +1479,24 @@ if (!FAMILY || FAMILY === "nested") {
   }
   nestedNM = n.notModeled.filter((p) => !FILTER || FILTER.test(p.id));
 }
+// Call-site families of families.ts. Each has a floor; programs whose -DBODY build damages are noted so
+// every accepted one is run under ASan, not only the false accepts.
+const famDamages = new Set<string>();
+const famNames = Object.keys(FAMILY_FLOORS);
+if (!FAMILY || famNames.includes(FAMILY)) {
+  const fps = familyPrograms();
+  for (const fam of famNames) {
+    if (FAMILY && FAMILY !== fam) continue;
+    const n = fps.filter((p) => p.family === fam);
+    if (n.length < FAMILY_FLOORS[fam] || !n.some((p) => p.expect === "accept") || !n.some((p) => p.expect === "refuse"))
+      throw new Error(`${fam}: only ${n.length} programs (floor ${FAMILY_FLOORS[fam]}) or no expected accept or refuse`);
+  }
+  for (const { damages, ...p } of fps) {
+    if (FAMILY && p.family !== FAMILY) continue;
+    progs.push(p);
+    if (damages) famDamages.add(p.id);
+  }
+}
 const nestedBases = new Set(progs.filter((p) => FILTER?.test(p.id) && nestedMeta.get(p.id)?.base).flatMap((p) => nestedMeta.get(p.id)!.base!));
 const sel = progs.filter((p) => (!FILTER || FILTER.test(p.id) || nestedBases.has(p.id)) && (!FAMILY || p.family === FAMILY));
 const msel = mpairs.filter((p) => (!FILTER || FILTER.test(p.id)) && (!FAMILY || FAMILY === "model"));
@@ -1501,8 +1520,8 @@ async function pool<A>(items: A[], fn: (a: A) => Promise<void>) {
   await Promise.all(Array.from({ length: JOBS }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
 type Verdict = { got: "accept" | "refuse"; err?: string; line?: number };
-async function verdict(f: string, safe = true, pch: string[] = []): Promise<Verdict> {
-  const r = await run([CXX, "-std=c++23", ...sysroot, ...(safe ? ["-fsafe-cxx"] : []), ...pch, "-fsyntax-only", f]);
+async function verdict(f: string, safe = true, pch: string[] = [], extra: string[] = []): Promise<Verdict> {
+  const r = await run([CXX, "-std=c++23", ...sysroot, ...(safe ? ["-fsafe-cxx"] : []), ...pch, ...extra, "-fsyntax-only", f]);
   const errLine = r.err.split("\n").find((l) => l.includes("error:")) ?? "";
   // The message only: the file path holds family names that would match OVERLAP_RE.
   const firstErr = errLine.replace(/^.*?error: /, "").trim();
@@ -1516,6 +1535,9 @@ async function asan(f: string) {
   const b = await run([ASAN_CXX, "-std=c++23", ...sysroot, "-DBODY", "-fsanitize=address", "-g", "-O0", f, "-o", exe]);
   if (b.code !== 0) return `build failed: ${(b.err.split("\n").find((l) => l.includes("error")) ?? "").trim()}`;
   const x = await run([exe]);
+  // Each ASan executable is megabytes; a full run builds thousands.
+  rmSync(exe, { force: true });
+  rmSync(exe + ".dSYM", { recursive: true, force: true });
   const m = x.err.match(/AddressSanitizer: ([\w-]+)/);
   return m ? `ASan ${m[1]}` : x.code === 0 ? "clean" : `exit ${x.code}`;
 }
@@ -1543,7 +1565,7 @@ if (sel.some((p) => p.family === "carrier")) {
 }
 // Families whose shapes plain C++ may reject (a path or an iterator operation that does not exist
 // for that type): those are INVALID, not verdicts.
-const INVALID_FAMILIES = new Set(["carrier", "iterret", "constcall", "libmembers", "nested"]);
+const INVALID_FAMILIES = new Set(["carrier", "iterret", "constcall", "libmembers", "nested", ...famNames]);
 const ipch = irPch;
 let lmpch: string[] = [];
 if (sel.some((p) => p.family === "libmembers")) {
@@ -1562,12 +1584,21 @@ if (sel.some((p) => p.family === "nested") || nestedNM.length) {
   const bp = await run([CXX, "-std=c++23", ...sysroot, "-x", "c++-header", h, "-o", h + ".plain.pch"]);
   if (bp.code === 0) npchPlain = ["-include-pch", h + ".plain.pch"];
 }
-const pchOf = (fam: string) => (fam === "carrier" ? cpch : fam === "iterret" ? ipch : fam === "libmembers" ? lmpch : fam === "nested" ? npch : []);
+let fpch: string[] = [], fpchPlain: string[] = [];
+if (sel.some((p) => famNames.includes(p.family))) {
+  const h = join(OUT, "families-includes.h");
+  writeFileSync(h, FAM_INCLUDES);
+  const b = await run([CXX, "-std=c++23", ...sysroot, "-fsafe-cxx", "-x", "c++-header", h, "-o", h + ".pch"]);
+  if (b.code === 0) fpch = ["-include-pch", h + ".pch"];
+  const bp = await run([CXX, "-std=c++23", ...sysroot, "-x", "c++-header", h, "-o", h + ".plain.pch"]);
+  if (bp.code === 0) fpchPlain = ["-include-pch", h + ".plain.pch"];
+}
+const pchOf = (fam: string) => (fam === "carrier" ? cpch : fam === "iterret" ? ipch : fam === "libmembers" ? lmpch : fam === "nested" ? npch : famNames.includes(fam) ? fpch : []);
 await pool(sel, async (p) => {
   const f = fname(p);
   writeFileSync(f, p.src);
   const r: Res = { ...p, ...(await verdict(f, true, pchOf(p.family))) };
-  if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false, p.family === "nested" ? npchPlain : [])).got === "refuse") cinvalid.push(r);
+  if (INVALID_FAMILIES.has(p.family) && r.got === "refuse" && (await verdict(f, false, p.family === "nested" ? npchPlain : famNames.includes(p.family) ? fpchPlain : [])).got === "refuse") cinvalid.push(r);
   // An algoinputs program is meant to be valid C++: one that is not would pass as a refusal.
   else if (p.family === "algoinputs" && r.got === "refuse" && (await verdict(f, false)).got === "refuse") ainvalid.push(r);
   else results.push(r);
@@ -1606,6 +1637,34 @@ const nestedAccepts = results.filter((r) => r.family === "nested" && r.got === "
 await pool(nestedAccepts, async (r) => { r.asan = await asan(fname(r)); });
 const modelMisses = nestedAccepts.filter((r) => r.asan?.startsWith("ASan"));
 
+// families.ts: every accepted program whose body damages runs under ASan. An ASan error is then checked
+// with its bodies (-DBODY) under -fsafe-cxx: accepted that way too, it is a HOLE (caller and callee both
+// pass); refused, the callee's own check catches it.
+type FamRes = Res & { full?: Verdict };
+const famAccepts = results.filter((r) => famNames.includes(r.family) && r.got === "accept" && famDamages.has(r.id)) as FamRes[];
+await pool(famAccepts, async (r) => {
+  if (!r.asan) r.asan = await asan(fname(r));
+  if (r.asan.startsWith("ASan")) r.full = await verdict(fname(r), true, fpch, ["-DBODY"]);
+});
+const famHoles = famAccepts.filter((r) => r.asan?.startsWith("ASan") && r.full?.got === "accept");
+// Gate audit: an ASan run proves nothing if the bodies cannot crash. Up to 12 programs per family that
+// the oracle refuses for overlap (spread over the ids) are built the same way; a family where none
+// crashes fails --check.
+const famAudit = new Map<string, [number, number]>();
+const auditSel = famNames.flatMap((fam) => {
+  const xs = results.filter((r) => r.family === fam && r.expect === "refuse" && !r.ban && famDamages.has(r.id));
+  const step = Math.max(1, Math.floor(xs.length / 12));
+  return xs.filter((_, i) => i % step === 0).slice(0, 12);
+});
+await pool(auditSel, async (r) => {
+  const a = r.asan ?? (await asan(fname(r)));
+  const c = famAudit.get(r.family) ?? [0, 0];
+  c[1]++;
+  if (a.startsWith("ASan")) c[0]++;
+  famAudit.set(r.family, c);
+});
+const deadAudit = [...famAudit].filter(([, [hit, n]]) => n > 0 && hit === 0);
+
 // Nested shapes the model does not describe: no expected verdict. Plain C++ rejects some (INVALID);
 // every one the compiler accepts is run under ASan, and a memory error there is a hole whatever the model.
 type NmRes = NestedProg & { got: "accept" | "refuse" | "invalid"; err?: string; asan?: string };
@@ -1624,7 +1683,7 @@ const nmHoles = nmResults.filter((r) => r.asan?.startsWith("ASan"));
 results.sort((a, b) => a.id.localeCompare(b.id));
 mresults.sort((a, b) => a.id.localeCompare(b.id));
 // Carrier false refusals are listed with where the error is, below.
-const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.family !== "carrier" && r.family !== "nested" && !r.known);
+const falseRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.family !== "carrier" && r.family !== "nested" && !famNames.includes(r.family) && !r.known);
 const knownRefuse = results.filter((r) => r.got === "refuse" && r.expect === "accept" && r.known);
 const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
   const g = new Map<string, A[]>();
@@ -1633,7 +1692,7 @@ const groupBy = <A,>(xs: A[], key: (x: A) => string) => {
 };
 if (results.length) {
   console.log(`\n${pad("family", 10)}${pad("programs", 10)}${pad("match", 8)}${pad("false-accept", 14)}false-refuse`);
-  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "algoinputs", "libmembers", "nested", "all"]) {
+  for (const fam of ["call", "value", "capture", "twice", "wrap", "carrier", "constcall", "iterret", "algoinputs", "libmembers", "nested", ...famNames, "all"]) {
     const rs = fam === "all" ? results : results.filter((r) => r.family === fam);
     if (!rs.length) continue;
     console.log(`${pad(fam, 10)}${pad(rs.length, 10)}${pad(rs.filter((r) => r.got === r.expect).length, 8)}${pad(rs.filter((r) => r.got === "accept" && r.expect === "refuse").length, 14)}${rs.filter((r) => r.got === "refuse" && r.expect === "accept").length}`);
@@ -1826,6 +1885,27 @@ for (const dim of ["template", "returned", "loop", "ranges"]) {
     for (const r of nm.filter((r) => r.asan?.startsWith("ASan"))) console.log(`    HOLE ${pad(r.asan!, 34)}${r.id}`);
   }
 }
+// families.ts: per family, ASan runs and holes, invalid programs, and false refusals by first error.
+const finvalid = cinvalid.filter((r) => famNames.includes(r.family));
+for (const fam of famNames) {
+  const rs = results.filter((r) => r.family === fam);
+  if (!rs.length && !finvalid.some((r) => r.family === fam)) continue;
+  const acc = famAccepts.filter((r) => r.family === fam);
+  const asanErr = acc.filter((r) => r.asan?.startsWith("ASan"));
+  const [ah, an] = famAudit.get(fam) ?? [0, 0];
+  console.log(`\n${fam}: damaging bodies crash ${ah} of ${an} sampled programs the oracle refuses${an && !ah ? " (AUDIT FAILS: the ASan runs below prove nothing)" : ""}`);
+  console.log(`${fam}: ${rs.length} judged, ${finvalid.filter((r) => r.family === fam).length} invalid; accepted with a damaging body run under ASan: ${acc.length}, memory errors ${asanErr.length} (HOLE, bodies accepted too: ${asanErr.filter((r) => r.full?.got === "accept").length})`);
+  for (const r of asanErr) console.log(`  ${r.full?.got === "accept" ? "HOLE" : "callee refuses"} ${pad(r.asan!, 30)}${r.id}  [expected ${r.expect}: ${r.why}]${r.full?.got === "refuse" ? ` callee: ${strip(r.full.err ?? "")}` : ""}`);
+  for (const r of finvalid.filter((r) => r.family === fam).slice(0, 5)) console.log(`  INVALID ${r.id}: ${r.err}`);
+  const fr = rs.filter((r) => r.got === "refuse" && r.expect === "accept");
+  if (fr.length) {
+    console.log(`  FALSE-REFUSE (${fr.length}), by first error:`);
+    for (const [k, xs] of groupBy(fr, (r) => `${OVERLAP_RE.test(r.err ?? "") ? "overlap rule" : "another rule"}: ${strip(r.err ?? "")}`)) {
+      console.log(`    ${pad(xs.length, 5)}${k}`);
+      for (const x of xs.slice(0, 3)) console.log(`           e.g. ${x.id}`);
+    }
+  }
+}
 writeFileSync(join(OUT, "results.json"), JSON.stringify(results.map(({ src, ...r }) => r), null, 1));
 writeFileSync(join(OUT, "model-results.json"), JSON.stringify(mresults.map(({ lib, model, ...r }) => ({ ...r, libErr: lib.err, modelErr: model.err })), null, 1));
 console.log(`\nprograms, results.json and model-results.json in ${OUT}`);
@@ -1843,4 +1923,4 @@ if (nestedAccepts.length) {
 // A false accept in a nested dimension other than base fails only when ASan confirms it; the rest are
 // listed (looser than the model, or a verdict that differs from the program without the wrapper).
 const failingAccepts = falseAccepts.filter((r) => r.family !== "nested" || (nestedMeta.get(r.id)?.dim ?? "base") === "base" || r.asan?.startsWith("ASan"));
-if (CHECK && (failingAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length || modelMisses.length)) process.exit(1);
+if (CHECK && (failingAccepts.length || libAccepts.length || ainvalid.length || lmRefuse.length || nmHoles.length || modelMisses.length || famHoles.length || finvalid.length || deadAudit.length)) process.exit(1);
