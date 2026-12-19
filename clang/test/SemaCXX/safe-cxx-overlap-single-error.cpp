@@ -110,6 +110,20 @@ int spanToWriter(VV &v) { // expected-error {{'r' points into 'v'}}
   return r; // expected-note {{'r' is used here}}
 }
 
+// SCX0001 names the const rewrite when the callee only reads through the
+// overlapping parameters, and leaves it out when the body writes through one.
+typedef unsigned long size_t;
+size_t lengths(std::string &a, std::string &b) { return a.size() + b.size(); } // expected-note {{make 'a' and 'b' const: size_t lengths(const std::string &a, const std::string &b)}}
+size_t oneWritable(std::string &a, const std::string &b) { return a.size() + b.size(); } // expected-note {{make 'a' const: size_t oneWritable(const std::string &a, const std::string &b)}}
+void assign(std::string &a, std::string &b) { a = b; }
+size_t lengthsNoBody(std::string &a, std::string &b);
+void constFix(std::string &s) {
+  lengths(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
+  oneWritable(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
+  assign(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
+  lengthsNoBody(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
+}
+
 // Safe C++ fix notes.
-// expected-note@*:* 3 {{pass the object once}}
-// expected-note@*:* 3 {{or copy what the call needs into a local first}}
+// expected-note@*:* 7 {{pass the object once}}
+// expected-note@*:* 7 {{or copy what the call needs into a local first}}

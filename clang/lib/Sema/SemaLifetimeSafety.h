@@ -212,12 +212,22 @@ public:
     return ("'" + T + "'").str();
   }
 
-  void reportSafeCXXOverlap(const Expr *Arg, const Expr *Other) override {
+  void reportSafeCXXOverlap(const Expr *Arg, const Expr *Other,
+                            const Expr *Call) override {
     std::string Hint = elementOverlapHint(Arg, Other);
-    if (Hint.empty())
+    if (!Hint.empty())
+      return SafeCXXRefuse(S, Arg->getExprLoc(), SafeCXXRule::ArgumentOverlap,
+                           {argText(Arg), Hint});
+    SourceLocation DeclLoc;
+    std::string Sig;
+    std::string Names =
+        SafeCXXConstParamsFix(S, Call, {Arg, Other}, Sig, DeclLoc);
+    if (Names.empty())
       return reportSafeCXXCall(Arg, 0);
+    // The const fix is the second note in SafeCXXErrors.def; it goes at the
+    // declaration to change.
     SafeCXXRefuse(S, Arg->getExprLoc(), SafeCXXRule::ArgumentOverlap,
-                  {argText(Arg), Hint});
+                  {argText(Arg), "", Names, Sig}, {SourceLocation(), DeclLoc});
   }
 
   // The container variable or field E names, if E is c[i], c.at(i),

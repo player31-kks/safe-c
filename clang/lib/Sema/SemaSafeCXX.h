@@ -41,6 +41,14 @@ void SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
                    llvm::ArrayRef<std::string> Args = {},
                    llvm::ArrayRef<SourceLocation> NoteLocs = {});
 
+/// SCX0001's "make 'a' and 'b' const: <signature>" fix for Call, whose
+/// arguments Overlapping overlap: returns the quoted parameter names and sets
+/// Sig and DeclLoc (the declaration to change), or returns "" when the callee
+/// writes through one of them or its body is not visible.
+std::string SafeCXXConstParamsFix(Sema &S, const Expr *Call,
+                                  llvm::ArrayRef<const Expr *> Overlapping,
+                                  std::string &Sig, SourceLocation &DeclLoc);
+
 /// A Safe C++ error. These leave the AST valid, so the analyses keep running
 /// after one and the first build shows every error.
 bool isSafeCXXDiag(unsigned DiagID);

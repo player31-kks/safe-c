@@ -28,6 +28,7 @@
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Analysis/Analyses/PostOrderCFGView.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
@@ -1656,6 +1657,87 @@ static std::string readOnlySignature(Sema &S, const FunctionDecl *FD) {
       Out += (Spelled.back() == '&' ? "" : " ") + Param->getNameAsString();
   }
   return Out + ")";
+}
+
+// SCX0001's fix when the callee only reads through the overlapping
+// parameters: make them const, as its declaration would read. Only for a
+// free function whose body is visible and never writes through them, and
+// only when every writable parameter of the two can be made const (a
+// writable one left over still overlaps the other). Views are left out:
+// a write through a span is a const call on the span, which the mutation
+// analysis does not see.
+std::string clang::SafeCXXConstParamsFix(Sema &S, const Expr *Call,
+                                         ArrayRef<const Expr *> Overlapping,
+                                         std::string &Sig,
+                                         SourceLocation &DeclLoc) {
+  const auto *CE = dyn_cast_or_null<CallExpr>(Call);
+  if (!CE || isa<CXXOperatorCallExpr, CXXMemberCallExpr>(CE))
+    return "";
+  const FunctionDecl *FD = CE->getDirectCallee();
+  const FunctionDecl *Def = nullptr;
+  if (!FD || isa<CXXMethodDecl>(FD) || isInStd(FD) || FD->isVariadic() ||
+      !FD->hasBody(Def) || !Def || !Def->getBody() ||
+      SafeCXXIsUnsafeFunction(Def))
+    return "";
+  llvm::SmallSetVector<unsigned, 2> Targets;
+  for (const Expr *E : Overlapping) {
+    std::optional<unsigned> Index;
+    for (unsigned I = 0; I < CE->getNumArgs() && I < Def->getNumParams(); ++I)
+      if (CE->getArg(I) == E ||
+          CE->getArg(I)->IgnoreImplicit() == E->IgnoreImplicit())
+        Index = I;
+    if (!Index)
+      return "";
+    QualType T = Def->getParamDecl(*Index)->getType();
+    if (!isWritableParamType(T))
+      continue;
+    QualType Pointee = T->isReferenceType() || T->isPointerType()
+                           ? T->getPointeeType()
+                           : QualType();
+    if (Pointee.isNull() || lifetimes::isPointerLikeType(Pointee) ||
+        Pointee->isPointerType() || Pointee->isDependentType())
+      return "";
+    Targets.insert(*Index);
+  }
+  if (Targets.empty())
+    return "";
+  // Name the parameters in declaration order, not argument-pair order.
+  SmallVector<unsigned, 2> Order(Targets.begin(), Targets.end());
+  llvm::sort(Order);
+  ExprMutationAnalyzer Mut(*Def->getBody(), S.Context);
+  for (unsigned I : Targets) {
+    const ParmVarDecl *P = Def->getParamDecl(I);
+    if (P->getName().empty() || (P->getType()->isReferenceType()
+                                     ? Mut.isMutated(P)
+                                     : Mut.isPointeeMutated(P)))
+      return "";
+  }
+  PrintingPolicy PP = S.getPrintingPolicy();
+  std::string Names;
+  Sig = FD->getReturnType().getAsString(PP) + " " + FD->getNameAsString() + "(";
+  for (unsigned I = 0; I < Def->getNumParams(); ++I) {
+    const ParmVarDecl *P = Def->getParamDecl(I);
+    QualType T = P->getType();
+    std::string Spelled =
+        !Targets.contains(I)       ? T.getAsString(PP)
+        : T->isReferenceType()     ? T.getNonReferenceType().withConst()
+                                         .getAsString(PP) + " &"
+                                   : S.Context.getPointerType(
+                                         T->getPointeeType().withConst())
+                                         .getAsString(PP);
+    if (I)
+      Sig += ", ";
+    Sig += Spelled;
+    if (!P->getName().empty())
+      Sig += (Spelled.back() == '&' || Spelled.back() == '*' ? "" : " ") +
+             P->getNameAsString();
+  }
+  Sig += ")";
+  for (unsigned K = 0; K < Order.size(); ++K)
+    Names += (K ? " and '" : "'") +
+             Def->getParamDecl(Order[K])->getNameAsString() + "'";
+  DeclLoc = Def->getLocation();
+  return Names;
 }
 
 // The function an argument names: f or &f.
