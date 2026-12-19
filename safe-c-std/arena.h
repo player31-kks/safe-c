@@ -82,6 +82,27 @@ arena_alloc(struct arena *a, size_t size, size_t align) {
 
 #define ARENA_ALLOC(a, T) arena_alloc((a), sizeof(T), _Alignof(T))
 
+/* Bytes copied into the arena with their length, for a node to point to:
+     struct arena_str *_Nullable s = arena_str(a, p, n);   s->len, s->b[i]
+   A block like any other: it ends at arena_reset or arena_free. */
+struct arena_str {
+  const uint32_t len;
+  char b[] __counted_by(len);
+};
+static inline struct arena_str *_Nullable _In_pool_of(a)
+arena_str(struct arena *a, const char *__counted_by(n) s, size_t n) {
+  if (n > UINT32_MAX)
+    return NULL;
+  struct arena_str *_Nullable r = arena_alloc(a, sizeof(struct arena_str) + n, _Alignof(struct arena_str));
+  if (!r)
+    return NULL;
+  /* __unsafe: len is const so that no one can change it under r->b; this
+     sets it once, in a fresh block nothing else points to. */
+  __unsafe { *(uint32_t *)&r->len = (uint32_t)n; }
+  memcpy(r->b, s, n);
+  return r;
+}
+
 /* __unsafe: frees every chunk but the newest (the biggest) and zeroes that
    one; the caller's blocks end at the call (_Resets_pool). */
 __unsafe static inline void arena_reset(struct arena *_Resets_pool a) {
