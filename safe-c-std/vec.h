@@ -92,19 +92,24 @@ static inline int VEC_(resize)(struct VEC_NAME *v, size_t n) {
   return 1;
 }
 
+/* Out of line, so that add saves no registers on the path that has room. */
+__attribute__((noinline)) static inline int VEC_(grow_)(struct VEC_NAME *v) {
+  if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+    return 0;
+  size_t cap = v->len * 2 + 8;
+  VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
+  if (!bigger)
+    return 0;
+  if (v->p && v->len <= v->cap)
+    memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, cap);
+  return 1;
+}
+
 static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
-  if (!v->p || v->len >= v->cap) {
-    if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
-      return 0;
-    size_t cap = v->len * 2 + 8;
-    VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
-    if (!bigger)
-      return 0;
-    if (v->p && v->len <= v->cap)
-      memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
-    free(_Take(v->p));
-    _Set(v->p, v->cap, bigger, cap);
-  }
+  if ((!v->p || v->len >= v->cap) && !VEC_(grow_)(v))
+    return 0;
   if (!v->p)
     return 0;
   v->p[v->len] = x;
