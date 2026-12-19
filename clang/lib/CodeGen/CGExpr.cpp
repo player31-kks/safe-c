@@ -2321,6 +2321,9 @@ LValue CodeGenFunction::EmitLValueForAddrOf(const Expr *E) {
   return EmitLValue(E);
 }
 
+static std::optional<std::pair<const Expr *, const Expr *>>
+safeCLocalCountedByBase(const ASTContext &Ctx, const ArraySubscriptExpr *E);
+
 LValue CodeGenFunction::EmitCheckedLValue(const Expr *E, TypeCheckKind TCK) {
   LValue LV;
   auto *ASE = dyn_cast<ArraySubscriptExpr>(E);
@@ -2341,6 +2344,12 @@ LValue CodeGenFunction::EmitCheckedLValue(const Expr *E, TypeCheckKind TCK) {
       if (IsBaseCXXThis || isa<DeclRefExpr>(ME->getBase()))
         SkippedChecks.set(SanitizerKind::Null, true);
     }
+    // Safe C: an element of a local '__counted_by(n)' pointer was just
+    // checked '0 <= i < n', and a pointer to n >= 1 elements is not null.
+    if (ASE && getLangOpts().SafeC &&
+        ASE->getBase()->getType()->isPointerTypeWithBounds() &&
+        safeCLocalCountedByBase(getContext(), ASE))
+      SkippedChecks.set(SanitizerKind::Null, true);
     EmitTypeCheck(TCK, E->getExprLoc(), LV, E->getType(), SkippedChecks);
   }
   return LV;
@@ -6025,12 +6034,125 @@ Address CodeGenFunction::EmitArrayToWidePointerDecay(
   return Addr;
 }
 
+/// Safe C: 'p[i]' where p is a local '__counted_by(n)' pointer and n a local.
+/// Returns the pointer read and the count, or nothing for any other shape.
+static std::optional<std::pair<const Expr *, const Expr *>>
+safeCLocalCountedByBase(const ASTContext &Ctx, const ArraySubscriptExpr *E) {
+  if (E->getBase() != E->getLHS())
+    return std::nullopt;
+  const auto *Unbind = dyn_cast<MaterializeSequenceExpr>(
+      E->getBase()->IgnoreParens());
+  if (!Unbind || !Unbind->isUnbinding())
+    return std::nullopt;
+  const auto *Bind = dyn_cast<MaterializeSequenceExpr>(
+      Unbind->getWrappedExpr()->IgnoreParens());
+  if (!Bind || !Bind->isBinding())
+    return std::nullopt;
+  const auto *Promo =
+      dyn_cast<BoundsSafetyPointerPromotionExpr>(Bind->getWrappedExpr());
+  if (!Promo)
+    return std::nullopt;
+  const Expr *Ptr = Promo->getPointer();
+  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Ptr))
+    Ptr = OVE->getSourceExpr();
+  const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(Ptr);
+  if (!Load || Load->getCastKind() != CK_LValueToRValue)
+    return std::nullopt;
+  const auto *Ref = dyn_cast<DeclRefExpr>(Load->getSubExpr()->IgnoreParens());
+  const auto *PtrVar = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  if (!PtrVar || !PtrVar->hasLocalStorage() ||
+      Ref->getType().isVolatileQualified())
+    return std::nullopt;
+  const auto *CAT = Ref->getType()->getAs<CountAttributedType>();
+  if (!CAT || CAT->isCountInBytes() || CAT->isOrNull())
+    return std::nullopt;
+  const Expr *Count = CAT->getCountExpr();
+  const auto *CountRef = dyn_cast<DeclRefExpr>(Count->IgnoreParenImpCasts());
+  const auto *CountVar =
+      CountRef ? dyn_cast<VarDecl>(CountRef->getDecl()) : nullptr;
+  if (!CountVar || !CountVar->hasLocalStorage() ||
+      CountVar->getType().isVolatileQualified() ||
+      !CountVar->getType()->isIntegerType() ||
+      Ctx.getTypeSize(CountVar->getType()) > Ctx.getTypeSize(Ctx.getSizeType()))
+    return std::nullopt;
+  // The count is in elements of the pointee, so the index must be too.
+  QualType Elem = E->getType();
+  if (Elem->isArrayType() || Elem->isVariablyModifiedType() ||
+      Elem->isIncompleteType() || Elem->isFunctionType() ||
+      !Ctx.hasSameUnqualifiedType(Elem, Ref->getType()->getPointeeType()))
+    return std::nullopt;
+  return std::make_pair(static_cast<const Expr *>(Load), Count);
+}
+
 LValue
 CodeGenFunction::EmitWidePtrArraySubscriptExpr(const ArraySubscriptExpr *E,
                                                bool Accessed) {
   const auto *PT = E->getBase()->getType()->getAs<PointerType>();
   assert(PT && !PT->hasRawPointerLayout());
   (void)PT;
+
+  // Safe C: an access through a local '__counted_by(n)' pointer (a _Slice)
+  // is checked as '0 <= i < n' (signed) on the index itself. The pointer
+  // compares the generic path emits are rooted at the pointer's own value;
+  // when that value is 'base + start' with a run-time start, the access has
+  // two variable offsets and the optimizer cannot reduce the compares to the
+  // loop's index, so a loop over a slice kept a check per element and did
+  // not vectorize. The pair (p, n) always describes n valid elements at p
+  // (every store to the pair is checked), so 'i < n' is exactly the upper
+  // bound 'p + i < p + n' without its address wrap; and 'i >= 0' signed also
+  // traps an unsigned index of 2^63 or more, which can never be in bounds.
+  // Both are read before the index, as the generic path does, so an index
+  // that reassigns the pair is checked against the pair it indexes.
+  if (getLangOpts().SafeC && Accessed) {
+    if (auto Parts = safeCLocalCountedByBase(getContext(), E)) {
+      LValueBaseInfo BaseInfo;
+      TBAAAccessInfo TBAAInfo;
+      llvm::Value *Ptr = EmitScalarExpr(Parts->first);
+      const Expr *CountExpr = Parts->second;
+      llvm::Value *Count = EmitScalarExpr(CountExpr);
+      bool CountSigned =
+          CountExpr->getType()->isSignedIntegerOrEnumerationType();
+      Count = Builder.CreateIntCast(Count, IntPtrTy, CountSigned, "count");
+      // The same assumption the generic path's promotion makes: an unsigned
+      // count of a real object is far below 2^63.
+      if (!CountSigned)
+        Builder.CreateAssumption(Builder.CreateICmpSGE(
+            Count, llvm::Constant::getNullValue(IntPtrTy), "count.positive"));
+      llvm::Value *Idx = EmitScalarExpr(E->getIdx());
+      bool IdxSigned = E->getIdx()->getType()->isSignedIntegerOrEnumerationType();
+      if (Idx->getType() != IntPtrTy)
+        Idx = Builder.CreateIntCast(Idx, IntPtrTy, IdxSigned, "idxprom");
+      auto PD = CGM.BuildPartialTrapReason();
+      PD << diag::BoundsCheckContextKind::Indexing << E;
+      {
+        BoundsSafetyOptRemarkScope Scope(this, BNS_OR_PTR_GE_UPPER_BOUND);
+        TrapReason UpperTR;
+        CGM.BuildTrapReason(diag::trap_bs_upper_lower_overflow_bound, UpperTR)
+            << PD << diag::BoundsSafetyPtrCheckKind::Upper;
+        EmitBoundsSafetyTrapCheck(Builder.CreateICmpSLT(Idx, Count, "safec.idx"),
+                                  BNS_TRAP_PTR_GE_UPPER_BOUND,
+                                  BoundsSafetyTrapCtx::DEREF, &UpperTR);
+      }
+      {
+        BoundsSafetyOptRemarkScope Scope(this, BNS_OR_PTR_LT_LOWER_BOUND);
+        TrapReason LowerTR;
+        CGM.BuildTrapReason(diag::trap_bs_upper_lower_overflow_bound, LowerTR)
+            << PD << diag::BoundsSafetyPtrCheckKind::Lower;
+        EmitBoundsSafetyTrapCheck(
+            Builder.CreateICmpSGE(Idx, llvm::ConstantInt::get(IntPtrTy, 0),
+                                  "safec.idx"),
+            BNS_TRAP_PTR_LT_LOWER_BOUND, BoundsSafetyTrapCtx::DEREF, &LowerTR);
+      }
+      // Past the checks the element is in the object, so the GEP is inbounds.
+      Address Addr = makeNaturalAddressForPointer(
+          Ptr, E->getType(),
+          CGM.getNaturalTypeAlignment(E->getType(), &BaseInfo, &TBAAInfo));
+      Addr = emitArraySubscriptGEP(*this, Addr, Idx, E->getType(),
+                                   /*inbounds*/ true, IdxSigned,
+                                   E->getExprLoc(), nullptr, E->getBase());
+      return MakeAddrLValue(Addr, E->getType(), BaseInfo, TBAAInfo);
+    }
+  }
 
   LValueBaseInfo BaseInfo;
   TBAAAccessInfo TBAAInfo;

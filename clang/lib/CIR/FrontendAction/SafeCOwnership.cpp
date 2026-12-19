@@ -111,6 +111,10 @@ struct Node {
   // Own: known to be null on this path, so it holds nothing. Dead: on another
   // path it was not freed, which a return reports.
   bool Null = false, Leaky = false;
+  // Static: only null was stored on every path here, no static data. A join
+  // with a borrow into a pool then keeps the pool: the variable is null or a
+  // block of it.
+  bool OnlyNull = false;
   // Own: an owner variable x after 'f(&x)'; Borrow: an owner out parameter p
   // after 'f(p)'. What x (or '*p') holds may be null, and the program has not
   // tested it since: the nullability analysis keeps what it knew before the
@@ -809,6 +813,17 @@ private:
                  !disjoint(X, V);
         },
         Why, changeNote(V, Act), After);
+  }
+  /// V is null: the literal, or read from a variable that holds only null
+  /// on every path here.
+  bool isNull(Value V) {
+    Val *X = val(V);
+    if (!X)
+      return false;
+    if (X->K == Val::Null)
+      return true;
+    const Node *N = X->K == Val::Pointer ? node(X->Of) : nullptr;
+    return N && N->K == Node::Static && N->OnlyNull;
   }
   /// X, or a borrow it was made from, points into a pool's block.
   bool inBlock(Value X) const { return inBlock(*S, X); }
@@ -2064,6 +2079,7 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
         J.Made = nullptr;
     } else if (X.sameAs(*Y)) {
       J = X;
+      J.OnlyNull = X.OnlyNull && Y->OnlyNull;
       J.Capable = X.Capable && Y->Capable;
       J.Block = X.Block && Y->Block;
       J.H = X.H == Y->H ? X.H : Home();
@@ -2073,9 +2089,25 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
       // : STR("")'): the borrow, still of the same field, since static memory
       // is in no field of anything; but no longer the very pointer its parent
       // is.
-      J = X.K == Node::Static ? *Y : X;
-      J.Same = false;
-      J.H = Home(); // (static data is in no pool)
+      const Node &B = X.K == Node::Static ? *Y : X;
+      const State &BS = X.K == Node::Static ? O : Was;
+      bool OnlyNull = X.K == Node::Static ? X.OnlyNull : Y->OnlyNull;
+      if (OnlyNull && B.H && inBlock(BS, K)) {
+        // Null on one path, a block of a known pool on the other ('head =
+        // NULL', then 'head = c' in a loop): null or a block of that pool.
+        // Hung from the root the block came from, as the join of two blocks
+        // of one pool is: the variables on the way may be gone or differ on
+        // the other path.
+        SmallVector<Value, 8> A = ancestors(BS, K);
+        J = borrow(A.empty() ? B.Parent : A.back(), B.Capable);
+        J.Tell.SetAt = B.Tell.SetAt;
+        J.Block = true;
+        J.H = B.H;
+      } else {
+        J = B;
+        J.Same = false;
+        J.H = Home(); // (static data is in no pool)
+      }
     } else if (X.K == Node::Borrow && Y->K == Node::Borrow) {
       SmallVector<Value, 8> AX = ancestors(Was, K), AY = ancestors(O, K);
       auto C = llvm::find_if(AX, [&](Value A) { return llvm::is_contained(AY, A); });
@@ -2096,7 +2128,7 @@ void FunctionCheck::flow(mlir::Block *To, mlir::ValueRange Args, State O) {
     }
     Node &Cur = Old.N[K];
     if (!J.sameAs(Cur) || J.Capable != Cur.Capable || J.Untested != Cur.Untested ||
-        J.Block != Cur.Block || J.H != Cur.H) {
+        J.Block != Cur.Block || J.H != Cur.H || J.OnlyNull != Cur.OnlyNull) {
       Cur = J;
       Changed = true;
     }
@@ -2569,7 +2601,9 @@ void FunctionCheck::load(cir::LoadOp Op) {
       return;
     }
     if (N->K == Node::Static) {
+      bool OnlyNull = N->OnlyNull;
       S->N[Res] = plain(Node::Static);
+      S->N[Res].OnlyNull = OnlyNull;
       Vals[Res] = mk(Val::Pointer, Res);
       return;
     }
@@ -2902,6 +2936,7 @@ void FunctionCheck::store(cir::StoreOp Op) {
     if (SV.K == Val::Null || SV.K == Val::Static) {
       reparent(A);
       S->N[A] = plain(Node::Static);
+      S->N[A].OnlyNull = SV.K == Val::Null;
       return;
     }
     if (SV.K == Val::Function)
@@ -2977,7 +3012,7 @@ void FunctionCheck::store(cir::StoreOp Op) {
     std::optional<Value> DB = base(D, "write");
     if (!DB)
       return;
-    if (val(V) && val(V)->K == Val::Null)
+    if (isNull(V))
       return;
     std::string Field = "'" + F->getNameAsString() + "'";
     std::string Name = written(V).empty() ? "this pointer" : "'" + written(V) + "'";
@@ -3604,7 +3639,7 @@ void FunctionCheck::call(cir::CallOp Op) {
     if (K < 0 || unsigned(K) >= Args.size())
       continue;
     Val *X = val(Args[I]);
-    if (X && X->K == Val::Null)
+    if (isNull(Args[I]))
       continue;
     bool BlockK = poolBlockParam(Callee, K, [&](QualType T) { return R.poolStruct(T); });
     // (A block names the pool it is in; an owner of a pool is in none.)

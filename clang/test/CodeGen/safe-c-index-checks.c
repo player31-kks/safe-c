@@ -85,7 +85,7 @@ uint32_t fixed_any(const tab *t, size_t s) { return t->cells[s].base; }
 // A signed index keeps its lower check too.
 // CHECK-LABEL: define {{.*}} @counted_signed(
 // CHECK-DAG: icmp slt i64 %s, %n
-// CHECK-DAG: icmp slt i64 %s, 0
+// CHECK-DAG: icmp {{slt i64 %s, 0|sgt i64 %s, -1}}
 uint32_t counted_signed(const sym *__counted_by(n) t, long n, long s) {
   return t[s].base;
 }

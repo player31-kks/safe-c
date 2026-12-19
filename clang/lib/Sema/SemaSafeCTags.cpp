@@ -121,6 +121,27 @@ static void killRoot(TagFacts &F, const ValueDecl *Root) {
   for (const TagPath &P : Paths)
     forgetFact(F, P);
 }
+// A struct stored at W: forget the tags it may overwrite, those under W and
+// those in a union member that overlaps W. A tag in a sibling field of a
+// struct on W's path (the tag of the union W is a member of) keeps its fact:
+// `e.kind = A; e.a = v;` leaves e.kind known.
+static void killUnder(TagFacts &F, const TagPath &W) {
+  llvm::SmallVector<TagPath, 2> Paths;
+  for (const auto &KV : F) {
+    const TagPath &Q = KV.first;
+    if (Q.Root != W.Root)
+      continue;
+    unsigned K = 0;
+    while (K < Q.Fields.size() && K < W.Fields.size() &&
+           Q.Fields[K] == W.Fields[K])
+      ++K;
+    if (K == Q.Fields.size() || K == W.Fields.size() ||
+        W.Fields[K]->getParent()->isUnion())
+      Paths.push_back(Q);
+  }
+  for (const TagPath &P : Paths)
+    forgetFact(F, P);
+}
 // A tag test narrows the values the tag may hold; whether the member was
 // written since the tag changed stays as it was.
 static void narrowFact(TagFacts &F, const TagPath &P, llvm::APSInt V) {
@@ -181,6 +202,29 @@ static bool mayBeAliased(const VarDecl *Root,
          Root->getType()->isPointerType() || AddrTaken.count(Root);
 }
 
+/// The values a tag assignment's right side can have: a constant, or a
+/// conditional whose arms are (`k < 5 ? ADD : MUL`). False for anything else.
+/// Each value is converted to the tag's type T, as the store converts it.
+static bool tagValuesOf(const ASTContext &Ctx, const Expr *E, QualType T,
+                        TagValues &Vs) {
+  if (const auto *CO = dyn_cast<ConditionalOperator>(E->IgnoreParenImpCasts()))
+    return tagValuesOf(Ctx, CO->getTrueExpr(), T, Vs) &&
+           tagValuesOf(Ctx, CO->getFalseExpr(), T, Vs);
+  std::optional<llvm::APSInt> V = E->getIntegerConstantExpr(Ctx);
+  if (!V || !T->isIntegralOrEnumerationType())
+    return false;
+  llvm::APSInt C = Ctx.MakeIntValue(0, T);
+  if (T->isBooleanType()) {
+    C = Ctx.MakeIntValue(*V != 0, T);
+  } else {
+    C = V->extOrTrunc(C.getBitWidth());
+    C.setIsUnsigned(!T->isSignedIntegerOrEnumerationType());
+  }
+  if (!hasValue(Vs, C))
+    Vs.push_back(C);
+  return true;
+}
+
 /// Updates facts for one statement (assignments to tags, kills).
 static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
                      const llvm::DenseSet<const VarDecl *> &AddrTaken) {
@@ -225,11 +269,13 @@ static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
           });
           // The union still holds the old member's bytes until the newly
           // named member is written.
-          setFact(F, *P,
-                  BO->getOpcode() == BO_Assign
-                      ? BO->getRHS()->getIntegerConstantExpr(Ctx)
-                      : std::nullopt,
-                  /*Written=*/false);
+          llvm::erase_if(F, [&](const auto &KV) { return KV.first == *P; });
+          TagValues Vs;
+          if (BO->getOpcode() != BO_Assign ||
+              !tagValuesOf(Ctx, BO->getRHS(), L->getType(), Vs))
+            Vs.clear();
+          Vs.Written = false;
+          F.push_back({*P, Vs});
           return;
         } else {
           // A tag written through a place the analysis cannot name (a[j].k):
@@ -240,9 +286,12 @@ static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
       }
     }
     // Reassigning a variable, or a struct holding a tag, forgets its tags.
-    if (std::optional<TagPath> P = structPath(L))
-      if (P->Fields.empty() || L->getType()->isRecordType())
+    if (std::optional<TagPath> P = structPath(L)) {
+      if (P->Fields.empty())
         killRoot(F, P->Root);
+      else if (L->getType()->isRecordType())
+        killUnder(F, *P);
+    }
     return;
   }
   if (const auto *UO = dyn_cast<UnaryOperator>(St);
