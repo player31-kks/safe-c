@@ -75,6 +75,13 @@ Namespaces:
           - {Name: 'expired', SafeCXXMember: allowed}
           - {Name: 'lock', SafeCXXMember: allowed}
         ThreadAccess: shared_owner
+      # A base holding a weak_ptr to the object itself.
+      - Name: enable_shared_from_this
+        SafeCXXOwns: true
+        ThreadAccess: shared_owner
+        Methods:
+          - {Name: 'shared_from_this', SafeCXXMember: allowed}
+          - {Name: 'weak_from_this', SafeCXXMember: allowed}
       # Every access is one indivisible step; values go in and out by copy.
       - Name: atomic
         SafeCXXOwns: true
@@ -135,6 +142,7 @@ Namespaces:
           - {Name: 'capacity', SafeCXXMember: allowed}
           - {Name: 'crbegin', SafeCXXMember: allowed}
           - {Name: 'crend', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: basic_string
         SafeCXXOwns: true
         Methods:
@@ -223,6 +231,7 @@ Namespaces:
           - {Name: 'swap', SafeCXXEffect: invalidates}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: list
         SafeCXXOwns: true
         Methods:
@@ -266,6 +275,7 @@ Namespaces:
             SafeCXXEffect: keeps-elements
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'erase', SafeCXXEffect: invalidates}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: forward_list
         SafeCXXOwns: true
         Methods:
@@ -282,6 +292,7 @@ Namespaces:
           - {Name: 'prepend_range', SafeCXXEffect: keeps-elements}
           - {Name: 'splice_after', SafeCXXEffect: keeps-elements}
           - {Name: 'reverse', SafeCXXEffect: keeps-elements}
+          - {Name: 'max_size', SafeCXXMember: allowed}
           # Kept only without a comparison: a user's comparison may be
           # handed non-const elements and change them.
           - Name: sort
@@ -320,6 +331,11 @@ Namespaces:
           - {Name: 'extract', SafeCXXEffect: invalidates}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: multiset
         SafeCXXOwns: true
         Methods:
@@ -343,6 +359,11 @@ Namespaces:
           - {Name: 'merge', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: map
         SafeCXXOwns: true
         Methods:
@@ -374,6 +395,10 @@ Namespaces:
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
           - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: multimap
         SafeCXXOwns: true
         Methods:
@@ -397,6 +422,11 @@ Namespaces:
           - {Name: 'merge', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: unordered_set
         SafeCXXOwns: true
         Methods:
@@ -417,6 +447,9 @@ Namespaces:
           - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: unordered_multiset
         SafeCXXOwns: true
         Methods:
@@ -437,6 +470,9 @@ Namespaces:
           - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: unordered_map
         SafeCXXOwns: true
         Methods:
@@ -461,6 +497,9 @@ Namespaces:
           - {Name: 'operator[]', SafeCXXEffect: invalidates}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: unordered_multimap
         SafeCXXOwns: true
         Methods:
@@ -481,6 +520,9 @@ Namespaces:
           - {Name: 'max_load_factor', SafeCXXEffect: keeps-elements}
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: flat_set
         SafeCXXOwns: true
         Methods:
@@ -508,6 +550,11 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: flat_multiset
         SafeCXXOwns: true
         Methods:
@@ -535,6 +582,11 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: flat_map
         SafeCXXOwns: true
         Methods:
@@ -564,6 +616,11 @@ Namespaces:
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
           - {Name: 'operator[]', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: flat_multimap
         SafeCXXOwns: true
         Methods:
@@ -591,6 +648,11 @@ Namespaces:
           - {Name: 'clear', SafeCXXEffect: invalidates}
           - {Name: 'replace', SafeCXXEffect: invalidates}
           - {Name: 'operator=', SafeCXXEffect: invalidates}
+          - {Name: 'count', SafeCXXMember: allowed}
+          - {Name: 'contains', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
+          - {Name: 'key_comp', SafeCXXMember: allowed}
+          - {Name: 'value_comp', SafeCXXMember: allowed}
       - Name: priority_queue
         SafeCXXOwns: true
         Methods:
@@ -632,6 +694,7 @@ Namespaces:
           - {Name: 'fill', SafeCXXEffect: invalidates}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'max_size', SafeCXXMember: allowed}
       - Name: optional
         SafeCXXOwns: true
         Methods:
@@ -711,6 +774,7 @@ Namespaces:
           - {Name: 'pop', SafeCXXEffect: invalidates}
           - {Name: 'size', SafeCXXMember: allowed}
           - {Name: 'empty', SafeCXXMember: allowed}
+          - {Name: 'push', SafeCXXEffect: invalidates}
       - Name: valarray
         SafeCXXOwns: true
         Methods:
@@ -794,6 +858,7 @@ Namespaces:
           - {Name: 'top', SafeCXXMember: allowed}
           - {Name: 'pop', SafeCXXMember: allowed}
           - {Name: 'emplace', SafeCXXMember: allowed}
+          - {Name: 'push', SafeCXXEffect: invalidates}
       - Name: pair
         SafeCXXOwns: true
       - Name: tuple
@@ -1009,12 +1074,15 @@ Namespaces:
         Methods:
           - {Name: 'swap', SafeCXXMember: banned}
           - {Name: 'read', SafeCXXMember: allowed}
+          - {Name: 'get', SafeCXXMember: allowed}
+          - {Name: 'peek', SafeCXXMember: allowed}
       - Name: basic_ostream
         SafeCXXOwns: true
         Methods:
           - {Name: 'swap', SafeCXXMember: banned}
           - {Name: 'write', SafeCXXMember: allowed}
           - {Name: 'flush', SafeCXXMember: allowed}
+          - {Name: 'put', SafeCXXMember: allowed}
       - Name: basic_streambuf
         SafeCXXOwns: false
       - Name: basic_filebuf
@@ -1061,6 +1129,12 @@ Namespaces:
         Methods:
           - {Name: 'eof', SafeCXXMember: allowed}
           - {Name: 'length', SafeCXXMember: allowed}
+          - {Name: 'to_char_type', SafeCXXMember: allowed}
+          - {Name: 'to_int_type', SafeCXXMember: allowed}
+          - {Name: 'eq', SafeCXXMember: allowed}
+          - {Name: 'lt', SafeCXXMember: allowed}
+          - {Name: 'eq_int_type', SafeCXXMember: allowed}
+          - {Name: 'not_eof', SafeCXXMember: allowed}
       - Name: numeric_limits
         Methods:
           - {Name: 'min', SafeCXXMember: allowed}
@@ -1211,6 +1285,7 @@ Namespaces:
               - {Name: 'begin', SafeCXXEffect: reads}
               - {Name: 'operator=', SafeCXXEffect: invalidates}
               - {Name: 'operator/=', SafeCXXEffect: invalidates}
+              - {Name: 'assign', SafeCXXEffect: invalidates}
               - {Name: 'end', SafeCXXEffect: reads}
               - {Name: 'empty', SafeCXXMember: allowed}
               - {Name: 'extension', SafeCXXMember: allowed}
@@ -1287,6 +1362,10 @@ Namespaces:
       # do_ members are refused.
       - Name: pmr
         Tags:
+          # An abstract base with no data: it holds nothing. The arenas
+          # derived from it are views (below).
+          - Name: memory_resource
+            SafeCXXOwns: true
           - Name: polymorphic_allocator
             SafeCXXKind: view
           # An arena borrows its upstream resource (Sema allows only the

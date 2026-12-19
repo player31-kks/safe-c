@@ -13,8 +13,8 @@
 #include <widget.h>
 
 // A member with no note is refused.
-unsigned long max(const std::vector<int> &v) { return v.max_size(); }
-// CHECK: error: 'std::vector::max_size' is not allowed in Safe C++: it has no Safe C++ annotations, so the checker cannot tell what it borrows, changes or frees; use an annotated alternative, or ask for it to be annotated
+std::allocator<int> alloc(const std::vector<int> &v) { return v.get_allocator(); }
+// CHECK: error: 'std::vector::get_allocator' is not allowed in Safe C++: it has no Safe C++ annotations, so the checker cannot tell what it borrows, changes or frees; use an annotated alternative, or ask for it to be annotated
 
 // A noted member is called as before.
 unsigned long size(const std::vector<int> &v) { return v.size(); }
