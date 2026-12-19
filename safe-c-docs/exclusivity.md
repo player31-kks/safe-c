@@ -638,7 +638,7 @@ can't miscompile it.
 
 #### Without a new reference type
 
-Safe C++ uses ordinary C++ references, pointers, iterators and views. Three things make that work:
+Safe C++ uses ordinary C++ references, pointers, iterators and views. Four things make that work:
 
 1. **Mutable unless `const` all the way down.** A Rust reference can write only if it is `&mut`. A C++ reference can
    write unless it is `const`, so a missing `const` causes a refusal, never a hole. But `const` in C++ is shallow, so
@@ -650,12 +650,20 @@ Safe C++ uses ordinary C++ references, pointers, iterators and views. Three thin
    | `std::span<const Node> a, std::span<const Node> b` | `same(v, v)` | accepted | const all the way down, like Rust's `&[Node]` |
    | `const std::vector<int *> &a, const std::vector<int *> &b` | `bump(p, p)` | refused | a borrow stored inside a class can't be a parameter (SCX0177) |
 
-2. **Lifetimes from existing Clang attributes.** A function that returns or stores a borrow is described by its
+2. **An exclusivity check at every call.** Two arguments of one call can't overlap if the callee can write through
+   either, so the callee can assume its arguments are apart without checking. This replaces the aliasing information
+   a C++ declaration doesn't carry: the signature's `const` says which arguments are mutable borrows (see
+   [how callers are checked](#how-callers-are-checked)).
+3. **Lifetimes from existing Clang attributes.** A function that returns or stores a borrow is described by its
    signature, by default, or with `[[clang::lifetimebound]]` and `[[clang::lifetime_capture_by]]`, which Clang
    already supports (see [writing lifetimes yourself](#writing-lifetimes-yourself)).
-3. **A table of the standard library.** Which standard library calls may free or move memory, and which returned
+4. **A table of the standard library.** Which standard library calls may free or move memory, and which returned
    references are tied to which arguments, is built into the compiler, the way Rust's standard library marks it with
-   `&mut self`. That table is trusted, not proven (see [irregular library APIs](#irregular-library-apis)).
+   `&mut self`. That table is trusted, not proven (see [irregular library APIs](#irregular-library-apis)). A new safe
+   standard library would replace it with library code, which would be trusted the same way.
+
+Existing C++ code doesn't carry enough information to be proven safe as written, so some of it is refused and has to
+be rewritten, as when porting to Rust. What Safe C++ doesn't need is a new reference type or a new standard library.
 
 #### Irregular library APIs
 
