@@ -2,25 +2,24 @@
 
 _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compared with Rust._
 
-- [Temporal safety](#temporal-safety)
+- [Safe C++: temporal safety](#safe-cxx-temporal-safety)
   - [1. All memory access is explicit and analyzable](#1-all-memory-access-is-explicit-and-analyzable)
   - [2. A mutable borrow is exclusive](#2-a-mutable-borrow-is-exclusive)
-    - [Mutability](#mutability)
-    - [How callers are checked](#how-callers-are-checked)
-    - [Functions the library calls](#functions-the-library-calls)
   - [3. Borrows are invalidated when their memory may be freed or moved](#3-borrows-are-invalidated-when-their-memory-may-be-freed-or-moved)
   - [4. Borrows carry the lifetimes of what they borrow from](#4-borrows-carry-the-lifetimes-of-what-they-borrow-from)
-    - [Writing lifetimes yourself](#writing-lifetimes-yourself)
   - [Compared with Rust](#compared-with-rust)
   - [Irregular library APIs](#irregular-library-apis)
   - [What this relies on](#what-this-relies-on)
   - [Proof](#proof)
-  - [Other languages that work this way](#other-languages-that-work-this-way)
-  - [Safe C](#safe-c)
-- [Spatial safety](#spatial-safety)
-  - [What is checked at compile time and at run time](#what-is-checked-at-compile-time-and-at-run-time)
+- [Safe C++: spatial safety](#safe-cxx-spatial-safety)
+- [Safe C: temporal safety](#safe-c-temporal-safety)
+- [Safe C: spatial safety](#safe-c-spatial-safety)
+- [Other languages that work this way](#other-languages-that-work-this-way)
+- [What is checked at compile time and at run time](#what-is-checked-at-compile-time-and-at-run-time)
 
-## Temporal safety
+<a id="safe-cxx-temporal-safety"></a>
+
+## Safe C++: temporal safety
 
 Temporal safety means memory is never used after it is freed or moved. Safe C/C++ checks it entirely at compile time.
 
@@ -42,7 +41,7 @@ Each rule below shows Safe C++ with the compiler's real output, with the Rust pr
 opens in the [Safe C++ playground](https://safe-c-project.github.io/playground/) or the
 [Rust Playground](https://play.rust-lang.org).
 
-## 1. All memory access is explicit and analyzable
+### 1. All memory access is explicit and analyzable
 
 A function reaches memory only through its arguments and its own locals, so the checker sees every borrow it uses. The other ways to reach memory are refused.
 
@@ -128,7 +127,7 @@ int visit() {
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
-## 2. A mutable borrow is exclusive
+### 2. A mutable borrow is exclusive
 
 Aliasing is when one piece of memory can be reached two ways, like `int &r = v[0];`. It becomes a bug once one
 way frees or moves the memory: `v.push_back(3)` may reallocate, and then `r` points at freed memory. Exclusivity
@@ -218,7 +217,7 @@ example.cpp:18:19: note: or store indices
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.jVHLbsIwELz7K0agSomEklD1RGg-of0AiioTb4rVxI78CKKIf69iA41aDvVp7Z2dmR3PpapbLwjr2johdcXmtxfbczW9D1Q7bSrGrDO-dnjRgnCCdWK1ir31-FSh3stWGFIlpHIYeOsJz3h6LHEuGctzvCoCNx--I-UW2HmHQdLBbpZb9FoqZ8dBjY46bY6XXrFFzRUaQ5SxQUuBA28_k6A-Ol3_VMFFFedSnBhuFJtim13dZYYsmYGSZVGkJa4nz9HxY9CB2xN2vmnI3DXIEJfvjVSuSWYP4k3NFjfoKDaMy0f2PIe3BN44MoGenRkbA-q4VEn0-TdLo7WzyTItGWL9ewX5RZf2dPh-GCMqFFnv7f59x-tpgAGZBJE0EP4LOvUTx8K_xPBLdmbf)
 
-### Mutability
+#### Mutability
 
 <!-- example: 2d -->
 **Read-only, but not const.** `same(s, s)` is refused even though the body only reads, because its parameters aren't `const` (see [how callers are checked](#how-callers-are-checked)). The first note names the fix.
@@ -277,7 +276,7 @@ same(s, s);    // ok: neither can write
 
 Library callbacks get the same fix: see [functions the library calls](#functions-the-library-calls).
 
-### How callers are checked
+#### How callers are checked
 
 A callee may assume that a mutable borrow it is given doesn't overlap any of its other arguments. Every caller is
 checked so that this holds:
@@ -297,7 +296,7 @@ checked so that this holds:
 So two mutable borrows of the same memory can't reach one function: every path goes through a check or doesn't
 compile. [Proof](#proof) shows the rules are sound across calls at any depth.
 
-### Functions the library calls
+#### Functions the library calls
 
 <!-- example: 2c -->
 **A callback that writes.** `std::equal` may hand `cmp` the same element as both arguments, so `a[0] = b[0]` would write through one view while it reads the other.
@@ -360,7 +359,7 @@ sum(views);
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
 
-## 3. Borrows are invalidated when their memory may be freed or moved
+### 3. Borrows are invalidated when their memory may be freed or moved
 
 <!-- example: 3 -->
 **A reference kept across `push_back`.** `push_back` may move the elements to a bigger buffer, so `r` points at freed memory. Writing `v[1]` first is fine: it doesn't move anything.
@@ -454,7 +453,7 @@ r = 6;
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZY_NasNADITveoqBQHFoiftDe7Bjv0gpZW3LZMl6t2jlLSXk3cs6caD0NkIzo08b63s3D4y9s1Fb2tzmxL0GaYmsV0zG-mKLEwFRh6rK5r312sKhwenpAc_nmoDsvRutREUDtxsleC22eVOWCMcKBjkKz4kFU0gcYTWCHU_sNRLgdl9zPHx2pj8WL0t07Xutab1_gbsQpD8EZYnJ_CzV0AOjm8eRhYD0r_eK1AWR8M0DzKgsuLnWdwQN0vvjR45k_bYI1ln8Fe0eUtOZfgE)
 
-## 4. Borrows carry the lifetimes of what they borrow from
+### 4. Borrows carry the lifetimes of what they borrow from
 
 <!-- example: 4 -->
 **Returning a borrow of a local.** `before` returns the part of `s` before `sep`, so `before(trimmed, "=")` returns a view of `trimmed`, which is destroyed when `dangles` returns.
@@ -523,7 +522,7 @@ example.cpp:8:29: error: temporary object does not live long enough [-Werror,-Wl
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Zc3LCsIwEAXQ_XzFJUVIQIpuW-2XCKJN1AEbJTNRaOm_u_CBkO3hPiqO_TX7gE0v6vnWUfUT0cTxXMr-weHZEYn6pvkjaOLBFioOE1LQnCKklnwUTXbtWsxEHBXDgaN1mAgoF7EtVq0BLmyca7-Ne-KoJ2sWY95Fs4TWwmOw78TnedXSTC8)
 
-### Writing lifetimes yourself
+#### Writing lifetimes yourself
 
 When a body is in another file, or a class holds borrows that die at different times, use these annotations. They
 match Rust's lifetime parameters:
@@ -612,7 +611,7 @@ std::printf("%zu\n", w.size());      // s still alive
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.ZU_bagIxEH3PVxxWWhOQjc-u-hV9LIhusnUgJmUmMWDpv5et1KZ03ubcOGdBcQzFeWxHyY7SXi0eiGSm-PYfOVzJ171S1uLl7MFeSsg4JeZUBROnC6RXkt1m0xgwEUs-1MROjylKRqPAsxh8KIB9Lhxb6tusxfRSTpJZr1eQfqLo9BJLYwb1qRTFjMuRor6HtMGCXfvr7uxDSKiJg-vM8Fd9L1qxa8uKGQBrHwPlx_POFPOku6dbeY3dCrUXunltZv181kIgmULAMdDV_85bz62_AA)
 
-## Compared with Rust
+### Compared with Rust
 
 When the checker can't prove a program safe, it refuses it. Rust requires lifetimes in signatures. Safe C++ infers
 them and refuses when inference isn't enough.
@@ -632,7 +631,7 @@ Two mutable references to the same `int` (`int &a = v[0]; int &b = v[0];`) are a
 free anything. It can still be a logic bug, as in any C++. Clang doesn't assume C++ references don't alias, so it
 can't miscompile it.
 
-## Irregular library APIs
+### Irregular library APIs
 
 The standard library doesn't follow a single convention. Some iterator pairs must come from one container, a returned
 reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. Safe C++
@@ -651,7 +650,7 @@ library's headers, written once per library.
 | `auto it = m.find(k);` | refused | map iterators are not bounds checked; use `at()`, `contains()` or a range-for loop |
 | `f(vec[0], vec[1])` with `const int &` parameters | accepted | the mutable `operator[]` is chosen, but it doesn't free anything, and both parameters are `const` |
 
-## What this relies on
+### What this relies on
 
 These rules hold because Safe C++ is a subset of C++. Each construct below is refused because it would let a borrow
 hide from the analysis, or break an assumption the rules rely on:
@@ -671,7 +670,7 @@ like Rust's `&[Node]`.
 Bounds checks come from hardened libc++, and the [thread rules](safe-cxx-rules.md#threads) rule out data
 races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
 
-## Proof
+### Proof
 
 The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem `program_sound` proves them
 sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The proof is
@@ -687,25 +686,25 @@ and branches and loops other than range-for.
 The model was written from the rules, not from the compiler source. It proves the rules sound, not that the compiler
 implements them exactly. It assumes the standard library does what its specification says.
 
-## Other languages that work this way
+<a id="safe-cxx-spatial-safety"></a>
 
-Rust ties exclusivity to the type `&mut`. Safe C++ invalidates borrows at operations that may free memory and checks
-exclusivity at calls. So do these:
+## Safe C++: spatial safety
 
-- **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
-  mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
-  call, as rule 2 refuses `g(v[0], v[1])`.
-- **Hylo** (formerly Val) has no first-class references. A borrow is tied to a call or a scope, `inout` arguments
-  must not overlap, and there are no lifetime annotations.
-- **SPARK** (Ada) checks at every call that a parameter that can be written doesn't alias another one. Its pointer
-  ownership rules borrow by scope, without lifetime annotations.
-- **Fortran** has forbidden passing the same memory to two arguments when one is written since Fortran 77, but
-  compilers don't check it. Rule 2 is that rule, checked.
+Spatial safety means every access stays inside its object. Pointer arithmetic and indexing a C array or raw pointer are
+refused at compile time. Indexing goes through the std containers and views, a range is one container's `begin()`
+and `end()`, and a range-for loop can't leave its container.
 
-C++ differs in having references, pointers, iterators and views as ordinary values. So Safe C++ adds dataflow tracking
-inside each function (rule 3) and limits where a borrow can be stored (rule 1).
+Mark a function `__bounds_proven` and every `operator[]`, `front`, `back` and `subspan` on `std::vector`,
+`std::array`, `std::span`, `std::string` and `std::string_view` in it is proven in bounds at compile time. If one
+can't be proven, the compiler emits an error naming the check to add. The libc++ bounds checks in a proven function
+fold away at -O2.
 
-## Safe C
+Other indexing is checked at run time by hardened libc++, which `-fsafe-cxx` always turns on, and a failed check
+stops the program at once.
+
+<a id="safe-c-temporal-safety"></a>
+
+## Safe C: temporal safety
 
 Safe C uses the same idea in terms of owners. A pointer that isn't `_Owned` is a borrow, and freeing or replacing what
 an object owns invalidates every borrow into it. At a call, two arguments can't reach the same owner if the call may change
@@ -727,22 +726,35 @@ Safe C also refuses `restrict`, because nothing checks its claim that no other p
 Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written
 from the rules, not from the compiler source.
 
-## Spatial safety
+<a id="safe-c-spatial-safety"></a>
 
-Spatial safety means every access stays inside its object. It can be proven at compile time.
+## Safe C: spatial safety
 
-- Mark a function `__bounds_proven` and every access in it is proven in bounds at compile time, with no checks left.
-  If one can't be proven, the compiler emits an error naming the check to add. In C this covers indexes and pointer
-  accesses, and `-fsafe-c-bounds=proven` does it for every function. In C++ it covers `operator[]`, `front`, `back`
-  and `subspan` on `std::vector`, `std::array`, `std::span`, `std::string` and `std::string_view`, and the libc++
-  bounds checks in the function fold away at -O2.
-- In C++, pointer arithmetic and indexing a C array or raw pointer are refused at compile time. Indexing goes through
-  the std containers and views, and a range is one container's `begin()` and `end()`. A range-for loop can't leave its
-  container.
-- Where a bound isn't proven at compile time, the access is checked at run time (Apple's `-fbounds-safety` in C,
-  hardened libc++ in C++), and a failed check stops the program at once.
+Mark a function `__bounds_proven` and every index and pointer access in it is proven in bounds at compile time, with no
+checks left. If one can't be proven, the compiler emits an error naming the check to add. `-fsafe-c-bounds=proven`
+does this for every function.
 
-### What is checked at compile time and at run time
+Other accesses are checked at run time by Apple's `-fbounds-safety`, and a failed check stops the program at once.
+
+## Other languages that work this way
+
+Rust ties exclusivity to the type `&mut`. Safe C++ invalidates borrows at operations that may free memory and checks
+exclusivity at calls. So do these:
+
+- **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
+  mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
+  call, as rule 2 refuses `g(v[0], v[1])`.
+- **Hylo** (formerly Val) has no first-class references. A borrow is tied to a call or a scope, `inout` arguments
+  must not overlap, and there are no lifetime annotations.
+- **SPARK** (Ada) checks at every call that a parameter that can be written doesn't alias another one. Its pointer
+  ownership rules borrow by scope, without lifetime annotations.
+- **Fortran** has forbidden passing the same memory to two arguments when one is written since Fortran 77, but
+  compilers don't check it. Rule 2 is that rule, checked.
+
+C++ differs in having references, pointers, iterators and views as ordinary values. So Safe C++ adds dataflow tracking
+inside each function (rule 3) and limits where a borrow can be stored (rule 1).
+
+## What is checked at compile time and at run time
 
 | Bug | Kind | Safe C | Safe C++ |
 |---|---|---|---|
