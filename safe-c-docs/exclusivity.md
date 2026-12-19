@@ -1,26 +1,10 @@
 # How Safe C/C++ achieves temporal and spatial memory safety
 
-_Which memory bugs Safe C and Safe C++ stop at compile time, which at run time, and how the borrow rules work, compared
-with Rust._
+_How Safe C and Safe C++ prevent use after free and out-of-bounds access, compared with Rust._
 
-### Compile time and run time
+## Temporal safety
 
-Temporal safety (no use of memory after it is freed or moved) is checked entirely at compile time. Spatial safety (no
-access outside an object) is mostly enforced by what the language subset allows, and the indexing that can't be proven
-safe is checked at run time, as in Rust.
-
-| Bug | Kind | Safe C | Safe C++ |
-|---|---|---|---|
-| Use after free, double free, dangling reference | temporal | compile time | compile time |
-| Iterator or reference used after the container changes | temporal | compile time | compile time |
-| Data race | temporal | compile time | compile time |
-| Null dereference | | compile time (`_Nullable` is checked before use) | compile time for a `std::unique_ptr`, `std::shared_ptr` or `std::optional` that may be empty; a raw pointer dereference is checked at run time |
-| Read of an uninitialized local | | compile time | compile time |
-| Out of bounds | spatial | proven at compile time in a `__bounds_proven` function, which is an error if it can't be proven; otherwise checked at run time | pointer arithmetic and indexing a C array or raw pointer are refused at compile time; `std` containers, `std::span` and iterators are checked at run time by hardened libc++ |
-| Signed overflow, division by zero, shift too far | | stops the program at run time | stops the program at run time |
-
-A failed run-time check stops the program at once. The rest of this page is about temporal safety: the rules that make
-every use of a borrow safe at compile time.
+Temporal safety means memory is never used after it is freed or moved. It is checked entirely at compile time.
 
 ### Aliasing
 
@@ -743,3 +727,28 @@ Safe C also refuses `restrict`, because nothing checks its claim that no other p
 
 Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written
 from the rules, not from the compiler source.
+
+## Spatial safety
+
+Spatial safety means every access stays inside its object. It can be proven at compile time.
+
+- In C, mark a function `__bounds_proven` and every index and pointer access in it is proven in bounds at compile
+  time, with no checks left. If one can't be proven, the compiler emits an error naming the check to add.
+  `-fsafe-c-bounds=proven` does this for every function.
+- In C++, pointer arithmetic and indexing a C array or raw pointer are refused at compile time. Indexing goes through
+  `std::array`, `std::vector` and `std::span`, and a range is one container's `begin()` and `end()`. A range-for
+  loop can't leave its container.
+- Where a bound isn't proven at compile time, the access is checked at run time (Apple's `-fbounds-safety` in C,
+  hardened libc++ in C++), and a failed check stops the program at once.
+
+### What is checked at compile time and at run time
+
+| Bug | Kind | Safe C | Safe C++ |
+|---|---|---|---|
+| Use after free, double free, dangling reference | temporal | compile time | compile time |
+| Iterator or reference used after the container changes | temporal | compile time | compile time |
+| Data race | temporal | compile time | compile time |
+| Null dereference | | compile time (`_Nullable` is checked before use) | compile time for a `std::unique_ptr`, `std::shared_ptr` or `std::optional` that may be empty; a raw pointer dereference is checked at run time |
+| Read of an uninitialized local | | compile time | compile time |
+| Out of bounds | spatial | proven at compile time in a `__bounds_proven` function, which is an error if it can't be proven; otherwise checked at run time | pointer arithmetic and indexing a C array or raw pointer are refused at compile time; `std` containers, `std::span` and iterators are checked at run time by hardened libc++ |
+| Signed overflow, division by zero, shift too far | | stops the program at run time | stops the program at run time |
