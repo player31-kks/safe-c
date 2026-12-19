@@ -13,8 +13,6 @@
 
 //--- inc/vouched.h
 #pragma once
-// Stands in for libc++, the only standard library Safe C++ accepts.
-#define _LIBCPP_VERSION 1
 
 __unsafe int trusted_fn(int x);
 

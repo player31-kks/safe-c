@@ -9,4 +9,4 @@ template <class T> struct vector {
 }
 
 // Safe C++ fix notes.
-// other-note@4 {{build with -stdlib=libc++ (safec++ does)}}
+// other-note@3 {{build with -stdlib=libc++ (safec++ does)}}

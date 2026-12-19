@@ -10033,10 +10033,39 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
   // a system header means a standard library was included, and it must be
   // libc++. (The compiler declares std itself for operator new, and tests
   // write their own small std; neither is a standard library.)
+  const SourceManager &SM = S.getSourceManager();
+  Preprocessor &PP = S.getPreprocessor();
+  // Another library's own version macro refuses the file even when it was
+  // reached with -I (not a system header) or alongside a spoofed
+  // _LIBCPP_VERSION; hadMacroDefinition also sees one #undef'd afterwards.
+  for (const char *Foreign :
+       {"__GLIBCXX__", "_GLIBCXX_RELEASE", "_MSVC_STL_VERSION", "_CPPLIB_VER"})
+    if (const IdentifierInfo *II = PP.getIdentifierInfo(Foreign);
+        II->hadMacroDefinition()) {
+      SourceLocation Loc;
+      if (const MacroDirective *MD = PP.getLocalMacroDirectiveHistory(II))
+        Loc = MD->getLocation();
+      refuse(S, Loc.isValid() ? Loc : SM.getLocForStartOfFile(SM.getMainFileID()),
+             Rule::StandardLibraryLibc);
+      return;
+    }
+  // libc++ defines _LIBCPP_VERSION in its own (system) headers. A definition
+  // anywhere else (-D, the main file, a user header) is a claim to be libc++
+  // that would let another library through, so it counts as not libc++.
+  const IdentifierInfo *LibcxxII = PP.getIdentifierInfo("_LIBCPP_VERSION");
+  for (const MacroDirective *MD = PP.getLocalMacroDirectiveHistory(LibcxxII);
+       MD; MD = MD->getPrevious())
+    if (isa<DefMacroDirective>(MD) && !SM.isInSystemHeader(MD->getLocation())) {
+      refuse(S,
+             MD->getLocation().isValid()
+                 ? MD->getLocation()
+                 : SM.getLocForStartOfFile(SM.getMainFileID()),
+             Rule::StandardLibraryLibc);
+      return;
+    }
   NamespaceDecl *Std = S.getStdNamespace();
   if (!Std)
     return;
-  const SourceManager &SM = S.getSourceManager();
   const NamespaceDecl *Written = nullptr;
   for (const NamespaceDecl *N : Std->redecls())
     if (!N->isImplicit() && N->getLocation().isValid() &&
@@ -10044,7 +10073,7 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
       Written = N;
       break;
     }
-  if (!Written || S.getPreprocessor().isMacroDefined("_LIBCPP_VERSION"))
+  if (!Written || PP.isMacroDefined("_LIBCPP_VERSION"))
     return;
   refuse(S, Written->getLocation(), Rule::StandardLibraryLibc);
 }
