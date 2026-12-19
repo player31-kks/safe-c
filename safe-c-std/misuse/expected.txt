@@ -44,6 +44,11 @@ r2.c REJECT
 r3.c REJECT
 r4.c REJECT
 r5.c REJECT
+ref1.c REJECT
+ref2.c REJECT
+ref3.c REJECT
+ref4.c STOPPED
+ref5.c REJECT
 s1.c REJECT
 s2.c REJECT
 s3.c REJECT

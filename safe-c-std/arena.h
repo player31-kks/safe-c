@@ -146,4 +146,57 @@ __unsafe static inline void arena_free(struct arena *_Owned a) {
   free(a);
 }
 
+
+/* A growing array of pointers to blocks, itself a block of the same arena:
+     ARENA_REFS(marks, struct item)     defines struct marks and these:
+     struct marks *_Nullable m = NULL;
+     m = marks_add(a, m, it);           null if no memory
+     struct item *_Nullable x = marks_at(a, m, 0);  null past the end
+     for (size_t i = 0; i < m->len && i < m->cap; i++) ... m->v[i].p ...
+   Growing allocates a bigger block and copies the pointers into it; the old
+   block stays valid until the arena resets, so nothing points to freed
+   memory. Every pointer in it, and the array, end at arena_reset or
+   arena_free. */
+#define ARENA_REFS(name, T)                                                     \
+  struct name##_ref { T *_Nullable _In_pool p; };                               \
+  struct name { const size_t cap; size_t len; struct name##_ref v[] __counted_by(cap); }; \
+  static inline struct name *_Nullable _In_pool_of(a)                           \
+  name##_grow_(struct arena *a, const struct name *_Nullable _In_pool_of(a) old) { \
+    size_t len = old ? old->len : 0;                                            \
+    if (len > SIZE_MAX / 4 / sizeof(struct name##_ref))                         \
+      return NULL;                                                              \
+    size_t cap = len * 2 + 8;                                                   \
+    struct name *_Nullable n = arena_alloc(a, sizeof(struct name) + cap * sizeof(struct name##_ref), \
+                                           _Alignof(struct name));             \
+    if (!n)                                                                     \
+      return NULL;                                                              \
+    /* __unsafe: cap is const so no one can change it under v; this sets it  \
+       once, in a fresh block nothing else points to. */                       \
+    __unsafe { *(size_t *)&n->cap = cap; }                                      \
+    /* (field by field: the checker refuses a whole-struct copy here) */       \
+    for (size_t i = 0; old && i < len && i < old->cap && i < n->cap; i++)       \
+      n->v[i].p = old->v[i].p;                                                  \
+    n->len = len;                                                               \
+    return n;                                                                   \
+  }                                                                             \
+  static inline struct name *_Nullable _In_pool_of(a)                           \
+  name##_add(struct arena *a, struct name *_Nullable _In_pool_of(a) v, T *_In_pool_of(a) x) { \
+    if (v && v->len < v->cap) {                                                 \
+      v->v[v->len].p = x;                                                       \
+      v->len++;                                                                 \
+      return v;                                                                 \
+    }                                                                           \
+    struct name *_Nullable w = name##_grow_(a, v);                              \
+    if (!w || w->len >= w->cap)                                                 \
+      return NULL;                                                              \
+    w->v[w->len].p = x;                                                         \
+    w->len++;                                                                   \
+    return w;                                                                   \
+  }                                                                             \
+  static inline T *_Nullable _In_pool_of(a) name##_at(struct arena *a, const struct name *_In_pool_of(a) v, size_t i) { \
+    if (i >= v->len || i >= v->cap)                                             \
+      return NULL;                                                              \
+    return v->v[i].p;                                                           \
+  }                                                                             \
+  struct name##_needs_a_semicolon
 #endif

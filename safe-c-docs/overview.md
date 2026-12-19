@@ -161,6 +161,7 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 | [`pool.h`](../safe-c-std/pool.h) | handles that know when they are stale | pointers between nodes of a graph |
 | [`arena.h`](../safe-c-std/arena.h) | a bump arena: blocks (`_In_pool`) that stay put while more are allocated and all end at `arena_reset` or `arena_free` | one `malloc` per tree node, or a pool by hand |
 | `arena.h` `arena_str` | a copy of some bytes in the arena with its length, which a node can point to | a pointer and length into a buffer that must outlive the nodes |
+| `arena.h` `ARENA_REFS` | a growing array of pointers to blocks, itself a block of the same arena: growth copies into a bigger block and the old one stays valid until reset | a vector of pointers that dangle when the arena resets |
 | [`thread.h`](../safe-c-std/thread.h) | threads, once per job type: spawn moves an owned job in, join waits; `struct mutex` for `_Guarded_by` | `pthread_create` with a `void *` |
 | [`result.h`](../safe-c-std/result.h) | optional, if you want Rust-style results: `RESULT`, `OK`, `ERR`, `TRY`; the value cannot be read before `ok` is checked | an `int` code and an out-pointer (the other headers use those) |
 
