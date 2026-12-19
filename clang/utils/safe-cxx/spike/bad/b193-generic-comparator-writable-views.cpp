@@ -1,4 +1,4 @@
-// expect: std::sort may call the callable with the same element as both arguments, and the callable takes writable views; two writable views of one element are not allowed [SCX0031]
+// expect: std::sort may call the callable with the same element as both arguments, and the callable takes mutable views; two mutable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <span>
 #include <vector>

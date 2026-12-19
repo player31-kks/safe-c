@@ -1,4 +1,4 @@
-// expect: 'sp.subspan(0)' overlaps another argument the call can write through; the write could change or free what 'sp.subspan(0)' refers to [SCX0001]
+// expect: 'sp.subspan(0)' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'sp.subspan(0)' refers to [SCX0001]
 #include <span>
 #include <vector>
 void f(std::vector<int> &v, std::span<const int> x) {

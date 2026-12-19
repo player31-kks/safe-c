@@ -1,4 +1,4 @@
-// expect: 'App(s)' overlaps another argument the call can write through; the write could change or free what 'App(s)' refers to [SCX0001]
+// expect: 'App(s)' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'App(s)' refers to [SCX0001]
 #include <algorithm>
 #include <cstddef>
 #include <iterator>

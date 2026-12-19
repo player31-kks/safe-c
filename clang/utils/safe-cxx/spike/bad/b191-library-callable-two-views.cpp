@@ -1,4 +1,4 @@
-// expect: std::equal may call 'compare' with the same element as both arguments, and 'compare' takes writable views; two writable views of one element are not allowed [SCX0031]
+// expect: std::equal may call 'compare' with the same element as both arguments, and 'compare' takes mutable views; two mutable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <array>
 #include <span>

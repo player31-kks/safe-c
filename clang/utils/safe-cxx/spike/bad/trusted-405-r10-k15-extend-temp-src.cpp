@@ -1,4 +1,4 @@
-// expect: 'cv' overlaps another argument the call can write through; the write could change or free what 'cv' refers to [SCX0001]
+// expect: 'cv' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'cv' refers to [SCX0001]
 // T9: extend from a temporary is fine; extend_n with a temporary int stored? no store. Instead: element ref of src while extend(src) on the same object via two handles
 #ifndef __SAFE_CXX__
 #define __unsafe

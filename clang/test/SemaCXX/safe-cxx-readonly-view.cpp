@@ -46,15 +46,15 @@ void takeConst(std::span<const Node> s, const Node &n);
 
 void opt(std::vector<Node> &v) {
   std::optional<const std::span<Node>> o{std::span<Node>(v)};
-  takeOpt(o, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
+  takeOpt(o, v[0]); // expected-error {{'v[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 void arr(std::vector<Node> &v) {
   std::array<const std::span<Node>, 1> a{std::span<Node>(v)};
-  takeArr(a, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
+  takeArr(a, v[0]); // expected-error {{'v[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 void span(std::vector<Node> &v) {
   std::span<Node> s(v);
-  takeSpan(s, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}}
+  takeSpan(s, v[0]); // expected-error {{'v[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 void constSpan(std::vector<Node> &v) {
   std::span<const Node> s(v);

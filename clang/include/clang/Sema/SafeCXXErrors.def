@@ -36,7 +36,7 @@
 
 // The lifetime analysis's call checks (SemaLifetimeSafety.h).
 SCX(1, ArgumentOverlap,
-    "%0 overlaps another argument the call can write through; the write could "
+    "%0 overlaps another argument the callee takes as a mutable borrow; a write through it could "
     "change or free what %0 refers to",
     "?1 %1\n"
     "?2 make %2 const: %3\n"
@@ -196,7 +196,7 @@ SCX(30, UncheckedRawPointer,
     "?3 pass the literal as std::string_view(\"...\")")
 SCX(31, WritableCallback,
     "%0 may call %1 with the same element as both arguments, and %1 takes "
-    "writable %2; two writable views of one element are not allowed",
+    "mutable %2; two mutable views of one element are not allowed",
     "?3 make %4's parameters read-only: %3\n"
     "!3 make %4's parameters read-only: std::span<const T> for views, const "
     "references or values for the rest")

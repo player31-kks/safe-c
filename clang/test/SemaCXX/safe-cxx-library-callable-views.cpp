@@ -40,8 +40,8 @@ bool cmpR(Node &a, const Node &b);
 void one(View a);
 
 void f(const std::vector<View> &v, const std::vector<CView> &c) {
-  (void)std::equal(v, v, cmpW); // expected-error {{'v' overlaps another argument the call can write through; the write could change or free}} expected-error {{std::equal may call 'cmpW' with the same element as both arguments, and 'cmpW' takes}}
-  (void)std::equal(v, v, [](View a, View b) { return a.size() == b.size(); }); // expected-error {{'v' overlaps another argument the call can write through; the write could change or free}} expected-error {{std::equal may call the callable with the same element as both arguments, and the}}
+  (void)std::equal(v, v, cmpW); // expected-error {{'v' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} expected-error {{std::equal may call 'cmpW' with the same element as both arguments, and 'cmpW' takes}}
+  (void)std::equal(v, v, [](View a, View b) { return a.size() == b.size(); }); // expected-error {{'v' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} expected-error {{std::equal may call the callable with the same element as both arguments, and the}}
   (void)std::equal(c, c, cmpC);
   (void)std::equal(c, c, [](CView a, CView b) { return a.size() == b.size(); });
   (void)std::for_each(v, one);

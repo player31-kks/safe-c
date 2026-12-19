@@ -93,7 +93,7 @@ using RIt = std::reverse_iterator<AIt>;
 void mixed(AIt a, RIt b);
 void call_mixed(std::vector<A> &v, std::vector<A> &w) {
   RIt rv = v.rbegin(), rw = w.rbegin();
-  mixed(v.begin(), rv); // expected-error {{'rv' overlaps another argument the call can write through; the write could change or free}}
+  mixed(v.begin(), rv); // expected-error {{'rv' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
   mixed(v.begin(), rw);
 }
 

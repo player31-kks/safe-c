@@ -221,23 +221,23 @@ void twoA(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}
   Views v1, v2;
   v1.push_back(std::span<Node>(roots));
   v2.push_back(std::span<Node>(roots[0].children));
-  take2(v1, v2); // expected-error {{'v2' overlaps another argument the call can write through; the write could change or free}} expected-note 2 {{}}
+  take2(v1, v2); // expected-error {{'v2' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} expected-note 2 {{}}
 }
 void twoB(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
   Views v1, v2;
   v1.push_back(std::span<Node>(roots));
   v2.push_back(std::span<Node>(roots[0].children));
-  take2c(v1, v2); // expected-error {{'v2' overlaps another argument the call can write through; the write could change or free}} expected-note 2 {{}}
+  take2c(v1, v2); // expected-error {{'v2' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} expected-note 2 {{}}
 }
 void twoC(std::array<Node, 1> &roots) { // expected-error {{points into 'roots'}}
   Views v1;
   v1.push_back(std::span<Node>(roots));
-  takeSpan(v1, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note 2 {{}}
+  takeSpan(v1, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}} expected-note 2 {{}}
 }
 void twoD(std::array<Node, 1> &roots) {
   Views v1;
   v1.push_back(std::span<Node>(roots));
-  takeNode(v1, roots[0]); // expected-error {{'roots[0]' overlaps another argument the call can write through; the write could change}}
+  takeNode(v1, roots[0]); // expected-error {{'roots[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change}}
 }
 void twoOk(std::array<Node, 1> &roots, std::vector<Node> &other) {
   Views v1, v3;

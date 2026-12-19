@@ -1,4 +1,4 @@
-// expect: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
+// expect: 's' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 's' refers to [SCX0001]
 // T13: a string handle appends src char by char; src is the borrowed string.
 #ifndef __SAFE_CXX__
 #define __unsafe

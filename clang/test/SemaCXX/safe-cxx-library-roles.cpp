@@ -6,7 +6,7 @@
 #include <safe-cxx-mock-library.h>
 
 void f(std::vector<int> &v, std::vector<int> &w) {
-  // expected-error@+3 {{'w.begin()' overlaps another argument the call can write through; the write could change}}
+  // expected-error@+3 {{'w.begin()' overlaps another argument the callee takes as a mutable borrow; a write through it could change}}
   // expected-error@+2 {{an algorithm writing through a plain output iterator}}
   // expected-error@+1 {{an iterator range that is not X.begin(), X.end() is not allowed; nothing checks that the}}
   std::copy(v.begin(), w.end(), w.begin());

@@ -94,7 +94,7 @@ void overlapping(std::vector<Node> &a) {
   d.push_back(V(a));
   C c;
   c.push_back(V(a));
-  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}}
+  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
 }
 
 void overlapping_swap(std::vector<Node> &a) {
@@ -102,7 +102,7 @@ void overlapping_swap(std::vector<Node> &a) {
   d.push_back(V(a));
   C c;
   c.push_back(V(a));
-  std::swap(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}}
+  std::swap(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
 }
 
 void overlapping_child(std::vector<Node> &a) { // expected-error {{'d' points into 'a', which a later call may move or free before 'd' is used}}
@@ -110,7 +110,7 @@ void overlapping_child(std::vector<Node> &a) { // expected-error {{'d' points in
   d.push_back(V(a[0].children));
   C c;
   c.push_back(V(a));
-  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the call can write through; the write could change or free}} \
+  (void)std::exchange(c, d); // expected-error 2 {{this view overlaps one already in the container; a function given the container could}} expected-error {{'d' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} \
                              // expected-note {{this call may move or free what 'a' holds}} expected-note {{'d' is used here}}
 }
 

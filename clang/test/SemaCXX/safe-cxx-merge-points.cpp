@@ -229,11 +229,11 @@ void call_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 void call_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}}
   Views vs;
   vs.push_back(std::span<Node>(roots));
-  take(vs, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note {{this call may move or free}} expected-note {{is used here}}
+  take(vs, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}} expected-note {{this call may move or free}} expected-note {{is used here}}
 }
 void receiver_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}} expected-error {{'o' points into 'roots'}}
   One o{std::span<Node>(roots)};
-  o.use(std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note 2 {{this call may move or free}} expected-note 2 {{is used here}}
+  o.use(std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}} expected-note 2 {{this call may move or free}} expected-note 2 {{is used here}}
 }
 
 // 2. An aggregate: a braced array of views compares them pairwise.
@@ -256,21 +256,21 @@ void ctor_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 }
 void ctor_bad(std::vector<Node> &roots) { // expected-error {{the result of 'std::span<Node>(roots[0].children)' points into 'roots'}}
   std::span<Node> a(roots);
-  Two t(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}} expected-note {{this call may move or free}} expected-note {{is used here}}
+  Two t(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}} expected-note {{this call may move or free}} expected-note {{is used here}}
 }
 void emplace_back_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
   std::vector<Two> v;
-  v.emplace_back(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
+  v.emplace_back(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}}
 }
 void in_place_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
-  std::optional<Two> o(std::in_place, a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
+  std::optional<Two> o(std::in_place, a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}}
 }
 void emplace_bad(std::vector<Node> &roots) {
   std::span<Node> a(roots);
   std::optional<Two> o;
-  o.emplace(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
+  o.emplace(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}}
 }
 
 // 4. A lambda: a capture and a parameter of the call.
@@ -280,7 +280,7 @@ void lambda_ok(std::vector<Node> &r1, std::vector<Node> &r2) {
 }
 void lambda_bad(std::vector<Node> &roots) {
   const std::vector<Node> &c = roots;
-  [&c](std::vector<Node> &w) { (void)c; }(roots); // expected-error {{'roots' overlaps another argument the call can write through; the write could change or}}
+  [&c](std::vector<Node> &w) { (void)c; }(roots); // expected-error {{'roots' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 
 // 5. A store of a view into an element of a value that already holds one.

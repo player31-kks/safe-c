@@ -1,4 +1,4 @@
-// expect: 'cmp' overlaps another argument the call can write through; the write could change or free what 'cmp' refers to [SCX0001]
+// expect: 'cmp' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'cmp' refers to [SCX0001]
 #include <algorithm>
 #include <ranges>
 #include <vector>

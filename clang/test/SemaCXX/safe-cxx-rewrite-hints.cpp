@@ -13,21 +13,21 @@ struct S { std::string s; };
 
 // Assigning one element of a container to another.
 void copy_element(std::vector<S> &v) {
-  v[0] = v[1]; // expected-error {{'v[1]' overlaps another argument the call can write through; the write could change or}}
+  v[0] = v[1]; // expected-error {{'v[1]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 void copy_element_ok(std::vector<S> &v) { v[0] = S(v[1]); }
 
 struct Holder {
   std::vector<S> v;
   void copy_field_element() {
-    v.front() = v.at(2); // expected-error {{'v.at(2)' overlaps another argument the call can write through; the write could change or}}
+    v.front() = v.at(2); // expected-error {{'v.at(2)' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
   }
   void copy_field_element_ok() { v.front() = S(v.at(2)); }
 };
 
 // Swap-and-pop: move the last element over element i, then drop the last.
 void swap_and_pop(std::vector<S> &v, size_t i) {
-  v[i] = std::move(v.back()); // expected-error {{'std::move(v.back())' overlaps another argument the call can write through; the write}}
+  v[i] = std::move(v.back()); // expected-error {{'std::move(v.back())' overlaps another argument the callee takes as a mutable borrow; a write through it}}
   v.pop_back();
 }
 // Popping after the assignment keeps i == v.size() - 1 correct too.

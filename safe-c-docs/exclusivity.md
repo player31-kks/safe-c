@@ -156,7 +156,7 @@ copy_into(s, s);
 ```
 
 ```text
-example.cpp:7:16: error: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
+example.cpp:7:16: error: 's' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 's' refers to [SCX0001]
     7 |   copy_into(s, s);
       |                ^
 example.cpp:7:16: note: pass the object once
@@ -236,7 +236,7 @@ same(s, s);
 ```
 
 ```text
-example.cpp:9:31: error: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
+example.cpp:9:31: error: 's' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 's' refers to [SCX0001]
     9 |   std::printf("%d\n", same(s, s));
       |                               ^
 example.cpp:5:6: note: make 'a' and 'b' const: bool same(const std::string &a, const std::string &b)
@@ -315,7 +315,7 @@ std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
 ```
 
 ```text
-example.cpp:16:65: error: std::equal may call 'cmp' with the same element as both arguments, and 'cmp' takes writable views; two writable views of one element are not allowed [SCX0031]
+example.cpp:16:65: error: std::equal may call 'cmp' with the same element as both arguments, and 'cmp' takes mutable views; two mutable views of one element are not allowed [SCX0031]
    16 |   return std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
       |                                                                 ^
 example.cpp:6:6: note: make cmp's parameters read-only: bool cmp(std::span<const int> a, std::span<const int> b)
@@ -323,7 +323,7 @@ example.cpp:6:6: note: make cmp's parameters read-only: bool cmp(std::span<const
       |      ^
 ```
 
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bZDdboMwDIXv8xRH6g1IqHS7BMaLoGpKglWiQsLyA52qvvvkMq3dtDv72Mf-7J2xekw9oZHjyXkTh6kVux8xzNI-5wvp6HwrRFkixL6q6CPJEZP8xCBtDz3NiAMhyInAZsTVaNoL5dzI1ezu4kpjbGwhC_xRVI6rAGR3OOINqjscawF4islbRJ-oFjchjI2YpLHZ1s3ppWPD9aXA640t97kbcPN7R4slcMcS9nMKw7uS-pxdcpbKEuS989V2ijxTwOpNlGokLIbWUCMFeoLWzobIAO0D8_GabAl7RScGLXgf2f47-kfV05zzdV8)
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bVDLboMwELz7K0bKBSQEaY9A-REUVcasghVsUz9Iqij_Xm2omrTqbXdmZ2d2d9qqOY2EVs5H53WcTCd2P2BYpH3uV1LR-U6IqkKIY13TR5IzjPzEJO0IZRbEiRCkIbAY8awVlWJwbmY2u6uYabWNHWSBP8iQ4yoA2e8PeMPQ7w-NADzF5C2iT9SImxDaRhipbbZNc3vpWXB9KfB6Y8l97xa4_e3RYQ08sYZySWF6H6Q6ZZecoaoCee98vZ0iTxRgUpTDTFg1nUODFOgps3I2RPbvHikfn8nWUA505JwF25Edv6t_UGWWnI_7Ag)
 
 <details><summary>Rust equivalent</summary>
 

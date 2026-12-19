@@ -1,4 +1,4 @@
-// expect: 'b' overlaps another argument the call can write through; the write could change or free what 'b' refers to [SCX0001]
+// expect: 'b' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'b' refers to [SCX0001]
 // Merge point: a constructor the library runs. emplace_back forwards both
 // views to Two's constructor, a call the checked code never shows.
 #include <cstdio>

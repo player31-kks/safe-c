@@ -59,7 +59,7 @@ int grows(std::vector<int> &v) { // expected-error {{'a' points into 'v'}}
 }
 // Refused: a read-only span next to the same container by mutable reference.
 void overlap(std::vector<int> &v) { // expected-error {{points into 'v'}}
-  h(std::span<const int>(v), v); // expected-error {{'v' overlaps another argument the call can write through; the write could change or free}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  h(std::span<const int>(v), v); // expected-error {{'v' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 
 // Safe C++ fix notes.
