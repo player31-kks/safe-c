@@ -1,4 +1,4 @@
-// expect: a destructor in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
+// expect: a destructor in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 #include <vector>
 #define CAT(a, b) a##b
 #define LB CAT(cla, ng)::lifetimebound
