@@ -6,5 +6,6 @@ import SafeCxx.Compose
 import SafeCxx.Recv
 import SafeCxx.Holes
 import SafeCxx.Flow
+import SafeCxx.Range
 import SafeCxx.Recipients
 import SafeCxx.Pmr

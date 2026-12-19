@@ -17,6 +17,7 @@ the proofs assume about the library.
 | `Recv.lean` | One recipient judgement (`Recv.check`), programs written with every recipient the compiler lists (`RIns`), and `recipients_sound` |
 | `Recipients.lean` | The compiler's `Merge` kinds, each with the constructs and theorems that cover it; `check.sh` fails on a kind with no row |
 | `Join.lean` | The order on loan states, the join at an `if` and a loop head, the loop fixpoint, and monotone checker steps |
+| `Range.lean` | Iterator ranges: one container per end pair, rule 5 on a range end, and the callee rule (partial) |
 | `Flow.lean` | `if` and loops: the join and the fixpoint reject what they must, and checking a loop body once is unsound |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
@@ -225,11 +226,19 @@ theorem that does not exist.
   and moves nothing), runs the lambda only during the call, and keeps no copy of it. The range
   `[first, last)` is one argument holding the loans of both ends, so the iterator-range exemption below is
   not needed for it.
-- **The iterator-range exemption is not used.** The checker at a call applies rule 5 to every pair of
-  arguments (`callOk`, not `callOkR`), so `program_sound` says nothing about a call that relies on the
-  exemption. Two iterators of one range may point to the same element, so the callee's picture is not
-  `Faithful` there; the compiler instead gives each iterator the loans of the others and checks at the
-  call that the two ends have the same loan path. A proof would need a relation that allows that aliasing.
+- **The iterator-range exemption is proved only in part** (`Range.lean`). `program_sound` covers calls checked
+  with `callOk`. Proved: the compiler's check on a range end pair (one path, at most one element step,
+  SCX0003) puts both ends in one container (`range_one_container`), and rule 5 against the other arguments sees
+  the range end as its container (`ov_fieldsStar`). So `f(first, last, x)` with one pair reads as `f(c, x)`,
+  the callee reaching each iterator as an element of `c`, and `program_sound` covers that reading (with rule 4
+  at the call ending borrows of `c` itself, stricter than the compiler's `c.*`). The callee rule, all
+  iterator parameters of one type are one range, is what rejects a callee that keeps one pair and changes
+  memory through the other (`range_callee_rejects`; checked one parameter per iterator it is accepted,
+  `range_split_callee_accepts`). Not proved: several pairs of one type, from different containers or from one
+  container twice. The callee names them all as elements of one container, while at run time they are
+  elements of up to one container per pair, an element possibly reached through two pairs. A frame picture for
+  that needs a binding from the callee's elements of the range to elements of several containers, shared
+  between pairs. The call itself is not refused, so across pairs the exemption rests on the callee check.
 - **A library function that forwards arguments to a constructor runs that constructor on them** (`emplace_back`,
   `emplace`, `std::in_place`) and does nothing else with them, so the recipient is the constructor and its
   parameter kinds are the ones checked (`RIns.fwd`). Reading the forwarded arguments as read-only, because the
@@ -433,7 +442,7 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 - Templates: the model is of one instantiated function.
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
   in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
-  frame) is not modeled; the iterator-range exemption of rule 5; calls into the library, which are
+  frame) is not modeled; the iterator-range exemption across several pairs of one type (see above); calls into the library, which are
   `modify` and `bor` steps under the library assumption, not runs of library code.
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
