@@ -1003,22 +1003,22 @@ static bool isSafeCXXReadOnlyFormatArg(const FunctionDecl &FD,
           RD->getName() == "basic_string_view");
 }
 
-// span<const T>(v): std::span's range constructor takes R&&, so a non-const
-// container binds to a non-const reference, but [span.cons] says it only
-// initializes data_ with ranges::data(r) and size_ with ranges::size(r): it
-// never moves or frees what the range holds. With a const element type the
-// span reads the elements, so the container is a shared borrow. Only for the
-// library's own containers, whose data() and size() are the library's.
-static bool readsForConstSpan(const FunctionDecl *FD,
-                              ArrayRef<const Expr *> Args, unsigned I) {
+// std::span<T>(v): the range constructor takes R&&, so a non-const container
+// binds to a non-const reference, but [span.cons] says it only initializes
+// data_ with ranges::data(r) and size_ with ranges::size(r): it never moves or
+// frees what the range holds, so building the span invalidates no borrow of
+// the container. Writes made later through the span are the span's own calls
+// and are checked there. Only for the library's own containers, whose data()
+// and size() are the library's.
+static bool buildsSpanOfContainer(const FunctionDecl *FD,
+                                  ArrayRef<const Expr *> Args, unsigned I) {
   const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
   const auto *Span =
       Ctor ? dyn_cast<ClassTemplateSpecializationDecl>(Ctor->getParent())
            : nullptr;
   if (!Span || !isInStlNamespace(Span) || !Span->getIdentifier() ||
       Span->getName() != "span" || Span->getTemplateArgs().size() == 0 ||
-      Span->getTemplateArgs()[0].getKind() != TemplateArgument::Type ||
-      !Span->getTemplateArgs()[0].getAsType().isConstQualified())
+      Span->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
     return false;
   const auto *RD = Args[I]
                        ->getType()
@@ -1028,6 +1028,18 @@ static bool readsForConstSpan(const FunctionDecl *FD,
   return RD && isInStlNamespace(RD) && RD->getIdentifier() &&
          llvm::is_contained({"vector", "array", "basic_string", "span"},
                             RD->getName());
+}
+
+// span<const T>(v) also only reads the elements, so for the overlap check the
+// container is a shared borrow. A writable span stays a mutable one.
+static bool readsForConstSpan(const FunctionDecl *FD,
+                              ArrayRef<const Expr *> Args, unsigned I) {
+  return buildsSpanOfContainer(FD, Args, I) &&
+         cast<ClassTemplateSpecializationDecl>(
+             cast<CXXConstructorDecl>(FD)->getParent())
+             ->getTemplateArgs()[0]
+             .getAsType()
+             .isConstQualified();
 }
 
 // isInPlaceTransform with the call's arguments lined up with FD's parameters.
@@ -3024,7 +3036,7 @@ void FactsGenerator::handleInvalidatingCall(const Expr *Call,
                  !T->getPointeeType().isConstQualified() &&
                  !isSafeCXXReadOnlyFormatArg(*FD, *PVD) &&
                  !buildsStdViewElement(Call, FD, Args, I) &&
-                 !readsForConstSpan(FD, Args, I))
+                 !buildsSpanOfContainer(FD, Args, I))
         Invalidate(Args[I]);
       else if (!T->isReferenceType() && !T->isPointerType() &&
                getSafeCXXBorrowShape(Target) == SafeCXXBorrowShape::Unknown &&
