@@ -67,7 +67,7 @@ compile. [Proof](#proof) shows the rules are sound across calls at any depth.
 
 ## 1. All memory access is explicit and analyzable
 
-Rule 2 needs a function to reach your object only through its arguments, so the other ways are refused.
+A function reaches memory only through its arguments and its own locals, so the checker sees every borrow it uses. The other ways to reach memory are refused.
 
 <!-- example: 1 -->
 **Mutable global.** Any function can call `add` and reallocate `names` while its caller holds a reference into it.
@@ -231,69 +231,6 @@ example.cpp:18:19: note: or store indices
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.jVHLbsIwELz7K0agSomEklD1RGg-of0AiioTb4rVxI78CKKIf69iA41aDvVp7Z2dmR3PpapbLwjr2johdcXmtxfbczW9D1Q7bSrGrDO-dnjRgnCCdWK1ir31-FSh3stWGFIlpHIYeOsJz3h6LHEuGctzvCoCNx--I-UW2HmHQdLBbpZb9FoqZ8dBjY46bY6XXrFFzRUaQ5SxQUuBA28_k6A-Ol3_VMFFFedSnBhuFJtim13dZYYsmYGSZVGkJa4nz9HxY9CB2xN2vmnI3DXIEJfvjVSuSWYP4k3NFjfoKDaMy0f2PIe3BN44MoGenRkbA-q4VEn0-TdLo7WzyTItGWL9ewX5RZf2dPh-GCMqFFnv7f59x-tpgAGZBJE0EP4LOvUTx8K_xPBLdmbf)
 
-### Functions the library calls
-
-<!-- example: 2c -->
-**A callback that writes.** `std::equal` may hand `cmp` the same element as both arguments, so `a[0] = b[0]` would write through one view while it reads the other.
-
-```cpp
-bool cmp(std::span<int> a, std::span<int> b) {
-  a[0] = b[0];
-  return true;
-}
-
-std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
-```
-
-```text
-example.cpp:16:65: error: std::equal may call 'cmp' with the same element as both arguments, and 'cmp' takes writable views; two writable views of one element are not allowed [SCX0031]
-   16 |   return std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
-      |                                                                 ^
-example.cpp:6:6: note: make cmp's parameters read-only: bool cmp(std::span<const int> a, std::span<const int> b)
-    6 | bool cmp(std::span<int> a, std::span<int> b) {
-      |      ^
-```
-
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bZDdboMwDIXv8xRH6g1IqHS7BMaLoGpKglWiQsLyA52qvvvkMq3dtDv72Mf-7J2xekw9oZHjyXkTh6kVux8xzNI-5wvp6HwrRFkixL6q6CPJEZP8xCBtDz3NiAMhyInAZsTVaNoL5dzI1ezu4kpjbGwhC_xRVI6rAGR3OOINqjscawF4islbRJ-oFjchjI2YpLHZ1s3ppWPD9aXA640t97kbcPN7R4slcMcS9nMKw7uS-pxdcpbKEuS989V2ijxTwOpNlGokLIbWUCMFeoLWzobIAO0D8_GabAl7RScGLXgf2f47-kfV05zzdV8)
-
-<details><summary>Rust equivalent</summary>
-
-```rust
-vs.iter().zip(vs.iter())
-  .all(|(a, b)| { a[0] = b[0]; true })
-// error[E0594]: cannot assign to `a[_]`,
-// which is behind a `&` reference
-```
-
-[Open in the Rust Playground](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20main%28%29%20%7B%0A%20%20%20%20let%20mut%20x%20%3D%20%5B1%2C%202%5D%3B%0A%20%20%20%20let%20vs%20%3D%20vec%21%5B%26mut%20x%5B..%5D%5D%3B%0A%20%20%20%20%2F%2F%20A%20closure%20given%20to%20an%20iterator%20adaptor%20gets%20shared%20references%2C%0A%20%20%20%20%2F%2F%20and%20zip%20may%20hand%20it%20the%20same%20element%20twice.%0A%20%20%20%20let%20same%20%3D%20vs.iter%28%29.zip%28vs.iter%28%29%29.all%28%7C%28a%2C%20b%29%7C%20%7B%0A%20%20%20%20%20%20%20%20a%5B0%5D%20%3D%20b%5B0%5D%3B%20%2F%2F%20error%3A%20a%20is%20behind%20a%20%26%20reference%0A%20%20%20%20%20%20%20%20true%0A%20%20%20%20%7D%29%3B%0A%20%20%20%20println%21%28%22%7B%7D%22%2C%20same%29%3B%0A%7D%0A)
-
-</details>
-
-A lambda or function passed to an algorithm, and operators like `<`, `==` and `=`, follow one contract:
-- its reference and view parameters may be the same object;
-- where the library stores its result back over an argument (`std::transform` in place, `std::accumulate`), the
-  result can't borrow from the arguments;
-- a `mutable` one doesn't keep a view or iterator from one call to the next.
-
-<!-- cpp-ok: 2ok -->
-**Accepted: one argument, overlapping read-only views.** The nested views of 2b, read-only. They overlap, but nothing writes through them, so nothing frees.
-
-```cpp
-int sum(std::span<const std::span<const Node>> views) {
-  int total = 0;
-  for (std::span<const Node> v : views)
-    for (const Node &n : v) total += n.value;
-  return total;
-}
-
-std::vector<std::span<const Node>> views;
-views.push_back(std::span<const Node>(roots));
-views.push_back(std::span<const Node>(roots[0].children));
-sum(views);
-```
-
-[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
-
 ### Mutability
 
 Rust marks every borrow at the call (`&x` or `&mut x`), and a binding can't change unless it is declared `mut`.
@@ -360,6 +297,69 @@ same(s, s);    // ok: neither can write
 A function the library calls is checked the same way. The `std::equal` callback in
 [functions the library calls](#functions-the-library-calls) is refused, and the note names the signature with
 `std::span<const int>` parameters. With them it compiles.
+
+### Functions the library calls
+
+<!-- example: 2c -->
+**A callback that writes.** `std::equal` may hand `cmp` the same element as both arguments, so `a[0] = b[0]` would write through one view while it reads the other.
+
+```cpp
+bool cmp(std::span<int> a, std::span<int> b) {
+  a[0] = b[0];
+  return true;
+}
+
+std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
+```
+
+```text
+example.cpp:16:65: error: std::equal may call 'cmp' with the same element as both arguments, and 'cmp' takes writable views; two writable views of one element are not allowed [SCX0031]
+   16 |   return std::equal(vs.begin(), vs.end(), vs.begin(), vs.end(), cmp);
+      |                                                                 ^
+example.cpp:6:6: note: make cmp's parameters read-only: bool cmp(std::span<const int> a, std::span<const int> b)
+    6 | bool cmp(std::span<int> a, std::span<int> b) {
+      |      ^
+```
+
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.bZDdboMwDIXv8xRH6g1IqHS7BMaLoGpKglWiQsLyA52qvvvkMq3dtDv72Mf-7J2xekw9oZHjyXkTh6kVux8xzNI-5wvp6HwrRFkixL6q6CPJEZP8xCBtDz3NiAMhyInAZsTVaNoL5dzI1ezu4kpjbGwhC_xRVI6rAGR3OOINqjscawF4islbRJ-oFjchjI2YpLHZ1s3ppWPD9aXA640t97kbcPN7R4slcMcS9nMKw7uS-pxdcpbKEuS989V2ijxTwOpNlGokLIbWUCMFeoLWzobIAO0D8_GabAl7RScGLXgf2f47-kfV05zzdV8)
+
+<details><summary>Rust equivalent</summary>
+
+```rust
+vs.iter().zip(vs.iter())
+  .all(|(a, b)| { a[0] = b[0]; true })
+// error[E0594]: cannot assign to `a[_]`,
+// which is behind a `&` reference
+```
+
+[Open in the Rust Playground](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=fn%20main%28%29%20%7B%0A%20%20%20%20let%20mut%20x%20%3D%20%5B1%2C%202%5D%3B%0A%20%20%20%20let%20vs%20%3D%20vec%21%5B%26mut%20x%5B..%5D%5D%3B%0A%20%20%20%20%2F%2F%20A%20closure%20given%20to%20an%20iterator%20adaptor%20gets%20shared%20references%2C%0A%20%20%20%20%2F%2F%20and%20zip%20may%20hand%20it%20the%20same%20element%20twice.%0A%20%20%20%20let%20same%20%3D%20vs.iter%28%29.zip%28vs.iter%28%29%29.all%28%7C%28a%2C%20b%29%7C%20%7B%0A%20%20%20%20%20%20%20%20a%5B0%5D%20%3D%20b%5B0%5D%3B%20%2F%2F%20error%3A%20a%20is%20behind%20a%20%26%20reference%0A%20%20%20%20%20%20%20%20true%0A%20%20%20%20%7D%29%3B%0A%20%20%20%20println%21%28%22%7B%7D%22%2C%20same%29%3B%0A%7D%0A)
+
+</details>
+
+A lambda or function passed to an algorithm, and operators like `<`, `==` and `=`, follow one contract:
+- its reference and view parameters may be the same object;
+- where the library stores its result back over an argument (`std::transform` in place, `std::accumulate`), the
+  result can't borrow from the arguments;
+- a `mutable` one doesn't keep a view or iterator from one call to the next.
+
+<!-- cpp-ok: 2ok -->
+**Accepted: one argument, overlapping read-only views.** The nested views of 2b, read-only. They overlap, but nothing writes through them, so nothing frees.
+
+```cpp
+int sum(std::span<const std::span<const Node>> views) {
+  int total = 0;
+  for (std::span<const Node> v : views)
+    for (const Node &n : v) total += n.value;
+  return total;
+}
+
+std::vector<std::span<const Node>> views;
+views.push_back(std::span<const Node>(roots));
+views.push_back(std::span<const Node>(roots[0].children));
+sum(views);
+```
+
+[Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.lVHBTsMwDL3nK542gVoxuoE4tVs_gQNXQChrXRrRJVXidhrT_h0l7cbEEBI3289-fs-eKl00XUlYFo5LZXIxPVVcK_V53lPBxuZCOLZdwXg0JWEPx2WaDtjSl3IUtWpKSzqD0oxeNh1hhYf7DIdMiPkcTyTLW6ObHXpFW4eN3MH0ZBvZptCGa6XfsbWKyc3gzKlUWSKXCM_quk0UNnuVy8Jox_iZBzX5sCPGXiDoYcOywQqLTACVsbjgGVz0SMdRAYyd3ziutcfjke5mBZ0Ep57VEndWD1AmDiIo3kilo0HG5cmsMeyiuzhM-_h58Zoc75hYcuqTRvh8-C_HvjcESdu5-m0ti4_fnUZhYRzI5_PjIxy4JlTKOg40M6w7hj1-7n_k526GRaG5tUpzFU2uyhc9mYWfDheP_dW-AA)
 
 ## 3. Borrows are invalidated when their memory may be freed or moved
 
