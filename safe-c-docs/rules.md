@@ -133,7 +133,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (129; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (133; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -176,6 +176,10 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
 | `count-group-base` | a pointer and its count are set together, through a plain variable ('p->n', 's.n'); make a pointer to the element first |
 | `count-group-between` | a pointer and its count are set together, with nothing between them; move this before or after them, or use '_Set' |
+| `cxx-bounds-index` | Safe C++ cannot prove '%0' for '%1' |
+| `cxx-bounds-iter` | Safe C++ cannot prove '%0' stays within its container |
+| `cxx-bounds-range-for` | Safe C++ cannot prove the range-for loop over '%0' stays within it |
+| `cxx-bounds-unknown` | Safe C++ cannot prove '%0' in bounds: the size of '%1' is not known here |
 | `escape-always` | %0 can switch off Safe C's checks wherever the declaration is used, so '__unsafe' does not allow it; %1 |
 | `flex-bytes` | %0 keeps the length of its own array, so writing its bytes can make the length wrong; assign its fields by name |
 | `flex-cast` | nothing says the memory behind this pointer has the array that %0 ends with, or its length; allocate a %0 and fill it field by field |

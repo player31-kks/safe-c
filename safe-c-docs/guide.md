@@ -534,7 +534,7 @@ Most of what a port adds is plain C or C++ that the compiler verifies as safe: n
 
 **C++:** mostly rewritten into standard C++ the checker accepts (spans, indexes, `unique_ptr`, `string_view`).
 
-| Port | Upstream lines | Lines changed | Net | Plain C++, verified safe | Lifetime annotations | `_Nullable` | `__unsafe` (trusted) |
+| Port | Upstream lines | Lines changed | Net | Plain C++, verified safe | Lifetime attributes | `_Nullable` | `__unsafe` (trusted) |
 |---|---|---|---|---|---|---|---|
 | re2 | 24,471 | 6,486 | +667 | **98%** | 0.6% | <0.1% | 1.6% |
 | leveldb | 6,913 | 3,123 | +1,117 | **95%** | 1.2% | 0% | 3.6% |
@@ -568,7 +568,7 @@ Pass the range instead. Examples with compiler output: [different containers](ht
 
 ### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
 Aliasing becomes a memory bug when one path frees, moves or destroys memory another path points into. Rust stops it with
-exclusivity: while a mutable reference exists, nothing else may use that memory. Safe C++ ends a borrow at any operation
+exclusivity: while a mutable reference exists, nothing else may use that memory. Safe C++ invalidates a borrow at any operation
 that may free, move or destroy what it points into, enforces exclusivity only at calls (an argument can't overlap a
 mutable one), and closes every other way into an object. Safe C does the same in terms of owners.
 

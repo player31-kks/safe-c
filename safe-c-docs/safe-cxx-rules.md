@@ -245,7 +245,7 @@ The code that uses it is:
 
 - A method that returns a reference or view borrows the object (`int &r = v[0];`), shared if the method is const. A free
   function of the library that takes the container borrows from it.
-- A non-const call ends borrows into the container, except a method with a const twin of the same name and parameters
+- A non-const call invalidates borrows into the container, except a method with a const twin of the same name and parameters
   (`operator[]`, `front`, `begin`), which only hands out what is inside. `begin()` and `end()` count as such
   methods without a twin: a range-for loop already relies on them not moving the elements. Two references from `v[0]` and `v[1]` are fine.
 - A raw pointer from any of its methods (or a `[[gsl::Pointer]]` class's) is refused (`*v.end()`, `v.find(x)`, `v.data()`): it may point one past the last
@@ -262,7 +262,7 @@ its bounds.
 ## Memory resources (std::pmr)
 
 `std::pmr::vector`, `string`, `deque`, `list`, `map`, `set`, `unordered_map` and `unordered_set` are allowed, with the same
-member rules as their `std::` versions. A container borrows the memory resource it was built with, and the lifetime checker
+member rules as their `std::` versions. A container borrows the memory resource it was built with, and the borrow checker
 keeps it from outliving that resource. The rules are the ones `safe-c-lean/SafeCxx/Pmr.lean` proves sound (`pmr_sound`): no
 allocation, free or read through a container ever touches a released or destroyed arena, and no swap mixes two resources.
 
@@ -302,7 +302,7 @@ What each operation does to the resource:
 | assignment, `clear()`, `push_back`, `insert`, `emplace` | the target keeps its own; elements are rebuilt on it |
 | `swap`, `splice`, `merge` | accepted only when the checker sees both built on the same local arena, or both on the default resource (SCX0212) |
 | `iter_swap`, `swap_ranges` on std::pmr elements | refused (SCX0212) |
-| `a.release()` | ends every borrow of `a`: a container still on it may not be used or destroyed after |
+| `a.release()` | invalidates every borrow of `a`: a container still on it may not be used or destroyed after |
 | the arena's end of scope | the same: a container on it must end first |
 
 A field of a class is on the default resource unless it is marked `[[clang::lifetime]]`, so whatever builds it must be too
@@ -386,7 +386,7 @@ Namespaces:
 On an owner's methods, the `SafeCXXEffect` key says what a call does to the elements: `reads` (it hands out or reads
 elements, like `at` or `begin`: a borrow of the object survives it), `keeps-elements` (it adds or relinks elements and
 moves none, like `std::list::push_back`: a reference to an element survives it, an iterator does not) or `invalidates`.
-A non-const method with no entry ends every borrow into the object, and the error names it: "no notes for
+A non-const method with no entry invalidates every borrow into the object, and the error names it: "no notes for
 'mylib::Vec::resize', so the checker assumes it may move or free what 'v' holds". `safecxx-std.apinotes` states these
 for the std containers and iterators, and is the only place the compiler learns them for std: a std member with no
 entry gets the worst case. A library states them for its own classes in its own API notes, with the same keys and the

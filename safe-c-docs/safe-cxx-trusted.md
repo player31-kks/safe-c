@@ -93,12 +93,12 @@ uses it as an opaque view of everything it was built from. The rules below are n
   A result of `std::for_each` (the callable it returns) or of a fold (`accumulate`, `reduce`, `transform_reduce`,
   `inner_product`, `ranges::fold_left` and the like) that holds an object of the class is refused: the callable or
   operation may have kept a borrow of an element there. Keep the state in a variable a lambda captures by reference.
-- T10. A non-const call ends borrows into the object and into what it borrows. A const call doesn't end any borrow.
+- T10. A non-const call invalidates borrows into the object and into what it borrows. A const call doesn't invalidate any borrow.
   A destructor, copy, move or assignment the class writes (or a field's) is a non-const call on every object it
   touches, the source of a copy included, even a const one: `Foo b = a`, `push_back(a)` and `std::optional<Foo>(a)` end
   borrows into what `a` borrows. So does any library call that may destroy, copy, move or assign the objects held by
   a container, `std::optional` or smart pointer (`clear`, `erase`, `pop_back`, `reset`, `= std::nullopt`, `= nullptr`,
-  assignment, a copy of the container, the reallocation in `push_back`): it ends borrows into what every element
+  assignment, a copy of the container, the reallocation in `push_back`): it invalidates borrows into what every element
   borrows. Const members, element accessors and `swap` of a `vector`, `deque`, `unique_ptr` or `shared_ptr` end
   nothing.
 - T11. An object taken by non-const reference (a parameter of any function or constructor, or the object of a

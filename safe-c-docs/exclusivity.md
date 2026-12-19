@@ -109,7 +109,7 @@ example.cpp:3:35: note: or store an index into the container it points into
   object is then tracked as a borrow, like a Rust struct with a lifetime parameter.
 - An object shared through `std::shared_ptr` can't be changed (use `std::shared_ptr<const T>`). Rust needs
   `Rc<RefCell<T>>` for that.
-- A thread gets only what it owns, or one exclusive borrow each through `safe::join`.
+- A thread gets only what it owns, or one mutable borrow each through `safe::join`.
 
 <!-- cpp-ok: 1ok -->
 **Accepted: an atomic counter and a const global.** Neither global can free memory a caller is borrowing.
@@ -404,7 +404,7 @@ v.push(3);
 
 </details>
 
-Rust ends the borrow at any other use of `v`. Safe C++ ends it only where the memory may be freed, moved or
+Rust ends the borrow at any other use of `v`. Safe C++ invalidates it only where the memory may be freed, moved or
 destroyed: a non-const method on the object, or passing the object by non-const reference or pointer. A const call
 doesn't end anything. A field you didn't pass is untouched (`f(s.w)` leaves `s.v[0]` alone). A borrow is a reference,
 pointer, iterator or view, tracked by path: a variable, then fields, then elements (`s.v[0]`).
@@ -689,7 +689,7 @@ implements them exactly. It assumes the standard library does what its specifica
 
 ## Other languages that work this way
 
-Rust ties exclusivity to the type `&mut`. Safe C++ ends borrows at operations that may free memory and checks
+Rust ties exclusivity to the type `&mut`. Safe C++ invalidates borrows at operations that may free memory and checks
 exclusivity at calls. So do these:
 
 - **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
@@ -708,7 +708,7 @@ inside each function (rule 3) and limits where a borrow can be stored (rule 1).
 ## Safe C
 
 Safe C uses the same idea in terms of owners. A pointer that isn't `_Owned` is a borrow, and freeing or replacing what
-an object owns ends every borrow into it. At a call, two arguments can't reach the same owner if the call may change
+an object owns invalidates every borrow into it. At a call, two arguments can't reach the same owner if the call may change
 one:
 
 <!-- c-example: grow -->
