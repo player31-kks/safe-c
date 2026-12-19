@@ -3980,12 +3980,28 @@ public:
       banOverlappingWritableViews(S, CE->getBeginLoc());
   }
 
+  void refuseOverrides(InitListExpr *Sem) {
+    for (Expr *Init : Sem->inits()) {
+      if (!Init)
+        continue;
+      if (auto *U = dyn_cast<DesignatedInitUpdateExpr>(Init))
+        VisitStmt(U);
+      else if (auto *L = dyn_cast<InitListExpr>(Init); L && L->isSemanticForm())
+        refuseOverrides(L);
+    }
+  }
   bool VisitInitListExpr(InitListExpr *E) {
     if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm();
         Sem && !Sem->isSyntacticForm())
       checkListConstructors(Sem);
-    if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm())
+    if (InitListExpr *Sem = E->isSemanticForm() ? E : E->getSemanticForm()) {
       checkPmrFieldInits(Sem->getType(), Sem->inits());
+      // The walk sees only the written list. A designator that overrides part
+      // of an earlier initializer ({.p = f(), .p.a = 1}) exists only in the
+      // semantic form, so the kind table's refusal is applied here.
+      if (E->isSyntacticForm() || !E->getSyntacticForm())
+        refuseOverrides(Sem);
+    }
     if (const auto *RD = E->getType()->getAsCXXRecordDecl();
         RD && (lifetimes::isSafeCXXViewClass(RD) || isTrustedClass(RD))) {
       if (!StaticTableInit) {
