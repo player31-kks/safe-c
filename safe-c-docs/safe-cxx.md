@@ -58,7 +58,7 @@ are defined in an unchecked file goes through its vtable and is not checked at l
 
 ## The model
 
-Ownership uses the syntax C++ already has. [Exclusivity and aliasing](exclusivity.md) shows each borrow rule next to Rust and why they add up.
+Ownership uses the syntax C++ already has. [How Safe C/C++ achieves temporal memory safety](exclusivity.md) shows each borrow rule next to Rust and why they add up.
 
 - **Owners**: values, `std::unique_ptr`, containers, `std::string`, `std::optional`, `std::variant`, `std::function`,
   `std::any`.

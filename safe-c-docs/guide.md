@@ -177,7 +177,7 @@ Safe C++ ([all the rules](safe-cxx-rules.md)):
 - No raw memory: `new`, `delete`, pointer math, unchecked casts and unions are refused.
 - A reference, view or iterator can't be used after something moves or frees what it points into.
 - Fields and containers hold owning types or checked view classes, not bare references.
-- One writer or many readers: two references to the same object can't be used to write and read at once ([exclusivity and aliasing](exclusivity.md)).
+- One writer or many readers: two references to the same object can't be used to write and read at once ([temporal memory safety](exclusivity.md)).
 - No use after move, and no `*p` on a pointer or optional that may be null without a check.
 - Indexing and iterators are bounds checked by hardened libc++.
 - No mutable globals. A thread gets only what it owns, and shares data through a locked class, an atomic or a `std::shared_ptr<const T>`.
@@ -572,7 +572,7 @@ exclusivity: while a mutable reference exists, nothing else may use that memory.
 that may free, move or destroy what it points into, enforces exclusivity only at calls (an argument can't overlap a
 mutable one), and closes every other way into an object. Safe C does the same in terms of owners.
 
-[Exclusivity and aliasing](exclusivity.md) walks through each rule next to the Rust program that does the same job,
+[How Safe C/C++ achieves temporal memory safety](exclusivity.md) walks through each rule next to the Rust program that does the same job,
 with both compilers' output, and why the rules add up to a sound whole.
 
 ### What's the difference between the borrow checker and lifetimes?

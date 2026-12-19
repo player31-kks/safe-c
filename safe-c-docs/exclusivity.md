@@ -1,4 +1,4 @@
-# Exclusivity and aliasing
+# How Safe C/C++ achieves temporal memory safety
 
 _How Safe C++ and Safe C prevent aliasing bugs, compared with Rust and other languages._
 
