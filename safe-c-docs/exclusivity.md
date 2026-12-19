@@ -4,36 +4,16 @@ _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compar
 
 ## Temporal safety
 
-Temporal safety means memory is never used after it is freed or moved. It is checked entirely at compile time.
-
-### Aliasing
-
-Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` are the same `int`.
-Writing through either is safe: after `v[0] = 7`, `r` still points to a valid `int`.
-
-It becomes a bug when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
-and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the heap.
-
-### Exclusivity
-
-Exclusivity prevents it. While a mutable reference to some memory exists, nothing else may read or write that memory,
-so nothing else can free it.
-
-Rust and Safe C++ both mark exclusivity in the type and check it with dataflow analysis (the kind of analysis behind
-the uninitialized-variable warning). In Rust, `&mut T` is exclusive and `&T` is shared. In Safe C++, a reference,
-pointer, iterator or view without `const` is exclusive and one with `const` is shared. The difference is the default:
-Rust's plain `&` is shared, C++'s plain `&` is exclusive, so a C++ function that only reads should take `const`.
-Swift enforces exclusivity on `inout` arguments.
+Temporal safety means memory is never used after it is freed or moved. Safe C/C++ checks it entirely at compile time.
 
 Ownership is ordinary C++. Every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
 struct holding them) that frees it in its destructor. Raw owning pointers, `delete` and use after `std::move` are
-refused. These four rules cover borrows from those owners, and together they give temporal memory safety:
+refused. Every other pointer, reference, iterator or view is a borrow, and four rules make every borrow safe:
 
 1. **All memory access is explicit and analyzable.** A function reaches memory only through its arguments and through
    globals that are never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
-2. **A recipient gets exclusive access to anything it can write.** Two borrows handed to the same call, constructor,
-   container or lambda can't overlap when one of them can write. The recipient never checks for overlap, because
-   every place that hands it borrows does.
+2. **A writable borrow is exclusive.** Two borrows handed to the same function, constructor, container or lambda
+   can't overlap when one of them can write. Every call is checked, so the function never has to check for overlap.
 3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis in each function ends every
    borrow of memory that a call may free or move. `push_back` ends every reference into the vector.
 4. **Borrows carry the lifetimes of what they borrow from.** The result of
@@ -43,27 +23,6 @@ refused. These four rules cover borrows from those owners, and together they giv
 Each rule below shows Safe C++ with the compiler's real output, with the Rust program folded under it. Every example
 opens in the [Safe C++ playground](https://safe-c-project.github.io/playground/) or the
 [Rust Playground](https://play.rust-lang.org).
-
-
-### How each call site is checked
-
-A function may assume that a parameter it can write through doesn't overlap any of its other arguments. Every call
-is checked so that this holds:
-
-1. Every borrow records what it may point into: `s`, some element of `v`, the children of some element of `n.kids`.
-2. At a call, the arguments are compared in pairs. If the compiler can't tell whether two of them point into the
-   same memory, it assumes they do.
-3. If an argument the callee can write through may overlap another argument, the call is refused (SCX0001). Only
-   the signature counts: the body may be in another file, behind a virtual call, or changed later.
-4. The library calls your functions too, like `std::equal` calling `compare`. Those calls aren't in your code, so
-   a function with writable parameters can't be handed to a library function that may pass it the same object
-   twice (SCX0031).
-5. Any way a borrow could reach a function without going through a checked call is refused: a borrow kept in a
-   class field, a mutable global, a write through `shared_ptr`, or a call through a function pointer that passes a
-   borrow.
-
-So two writable borrows of the same memory can't reach one function: every path goes through a check or doesn't
-compile. [Proof](#proof) shows the rules are sound across calls at any depth.
 
 ## 1. All memory access is explicit and analyzable
 
@@ -151,7 +110,22 @@ int visit() {
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
-## 2. A recipient gets exclusive access to anything it can write
+## 2. A writable borrow is exclusive
+
+Aliasing is when the same memory can be reached two ways. After `int &r = v[0];`, `r` and `v[0]` are the same `int`.
+Writing through either is safe: after `v[0] = 7`, `r` still points to a valid `int`.
+
+It becomes a bug when one path frees or moves the memory. `v.push_back(3)` may move `v`'s elements to a bigger buffer
+and free the old one. Then `r` points at freed memory, and `r = 5` corrupts the heap.
+
+Exclusivity prevents it. While a mutable reference to some memory exists, nothing else may read or write that memory,
+so nothing else can free it.
+
+Rust and Safe C++ both mark exclusivity in the type and check it with dataflow analysis (the kind of analysis behind
+the uninitialized-variable warning). In Rust, `&mut T` is exclusive and `&T` is shared. In Safe C++, a reference,
+pointer, iterator or view without `const` is exclusive and one with `const` is shared. The difference is the default:
+Rust's plain `&` is shared, C++'s plain `&` is exclusive, so a C++ function that only reads should take `const`.
+Swift enforces exclusivity on `inout` arguments.
 
 <!-- example: 2 -->
 **Two arguments alias.** `out` and `in` are the same string, so `push_back` may move the buffer the loop is reading: a use after free.
@@ -297,6 +271,26 @@ same(s, s);    // ok: neither can write
 A function the library calls is checked the same way. The `std::equal` callback in
 [functions the library calls](#functions-the-library-calls) is refused, and the note names the signature with
 `std::span<const int>` parameters. With them it compiles.
+
+### How each call site is checked
+
+A function may assume that a parameter it can write through doesn't overlap any of its other arguments. Every call
+is checked so that this holds:
+
+1. Every borrow records what it may point into: `s`, some element of `v`, the children of some element of `n.kids`.
+2. At a call, the arguments are compared in pairs. If the compiler can't tell whether two of them point into the
+   same memory, it assumes they do.
+3. If an argument the callee can write through may overlap another argument, the call is refused (SCX0001). Only
+   the signature counts: the body may be in another file, behind a virtual call, or changed later.
+4. The library calls your functions too, like `std::equal` calling `compare`. Those calls aren't in your code, so
+   a function with writable parameters can't be handed to a library function that may pass it the same object
+   twice (SCX0031).
+5. Any way a borrow could reach a function without going through a checked call is refused: a borrow kept in a
+   class field, a mutable global, a write through `shared_ptr`, or a call through a function pointer that passes a
+   borrow.
+
+So two writable borrows of the same memory can't reach one function: every path goes through a check or doesn't
+compile. [Proof](#proof) shows the rules are sound across calls at any depth.
 
 ### Functions the library calls
 
@@ -621,7 +615,7 @@ them and refuses when inference isn't enough.
 | Rule | Same in both | Safe C++ accepts more | Rust accepts more | The fix when refused |
 |---|---|---|---|---|
 | 1. All memory access is explicit and analyzable | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs `[[clang::lifetime_params]]`, `[[clang::lifetime]]` and a constructor | pass the global as a parameter, or make it const; mark the field that borrows, or store an owning value or an index |
-| 2. A recipient gets exclusive access to anything it can write | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
+| 2. A writable borrow is exclusive | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
 | 3. Borrows are invalidated when their memory may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | | take the borrow again after the call |
 | 4. Borrows carry the lifetimes of what they borrow from | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked | `[[clang::lifetimebound]]` on the declaration; `[[clang::lifetime_params]]` on a class holding two borrows that die at different times |
 
