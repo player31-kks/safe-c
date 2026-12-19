@@ -18,6 +18,7 @@ the proofs assume about the library.
 | `Recipients.lean` | The compiler's `Merge` kinds, each with the constructs and theorems that cover it; `check.sh` fails on a kind with no row |
 | `Join.lean` | The order on loan states, the join at an `if` and a loop head, the loop fixpoint, and monotone checker steps |
 | `Range.lean` | Iterator ranges: one container per end pair, rule 5 on a range end, and the callee rule (partial) |
+| `Shared.lean` | `shared_ptr`: copies share one read-only object; no borrow through a copy outlives it |
 | `Flow.lean` | `if` and loops: the join and the fixpoint reject what they must, and checking a loop body once is unsound |
 | `Holes.lean` | Known bug patterns rejected, safe neighbours accepted, and unsound readings of the rules with their bad runs |
 
@@ -110,6 +111,12 @@ the proofs assume about the library.
   indirect calls. `fp_ints_ok`, `virtual_overlap`, `function_kills` in `Flow.lean`; the compiler gives the same
   verdicts (`fp(x, x)` with `int&` parameters accepted, `b.push(v, v[0])` and a `std::function` that may
   change `v` rejected).
+- **`shared_ptr`** (`Shared.lean`). Copies of one pointer share one object; a borrow taken through a copy is a
+  loan on that copy; `b = a`, `a.reset()`, a move or a scope end change the copy and end its loans (rule 4);
+  nothing may change the object through any copy (SCX0085). The run counts the copies that point to the object
+  and frees it when the last one lets go. `shared_sound`: no accepted sequence uses a borrow into the object
+  after it is freed or its contents move, however many copies share it and in whatever order they let go. A
+  read-only alias is never compared by rule 5 (`readonly_compat`), so it cannot break exclusivity.
 - **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
   on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
   `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
@@ -402,9 +409,10 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
    4 stands for anything under `s.a.b.c`, elements included). No clause is needed for `P` at the cap.
 5. **Rule 6 says nothing about borrowing a variable after its scope ended.** The model makes such a loan
    invalid from the start.
-6. **Shared ownership is outside the model.** `auto b = a; int& y = (*a)[0]; b->push_back(1); y;` with
-   `shared_ptr` puts the loans on different bases, and the checker accepts it (`shared_accepted`). The heap
-   gives each base its own storage, so nothing here covers it.
+6. **Shared ownership needs SCX0085.** `auto b = a; int& y = (*a)[0]; b->push_back(1); y;` with
+   `shared_ptr` puts the loans on different bases, and rules 2 to 6 accept it (`shared_accepted`,
+   `Shared.write_accepted_without_ro`); the run reads moved memory (`Shared.write_unsound`). The compiler
+   refuses any change through a `shared_ptr` (SCX0085), and with that rule no run is bad (`Shared.shared_sound`).
 7. **The overlap rule must compare in both directions.** An element that cannot move memory (a const
    span) put into a value next to one that can must still be compared with it, whichever goes in first.
    `{span<Node>(roots), span<const Node>(roots[0].children)}` handed to `visit`, which takes
@@ -433,7 +441,9 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 - The library's own correctness, and the library assumption above (in particular `std::string`'s short
   buffer, `std::optional`'s inline payload and `std::array` are treated as element steps, which is
   conservative only if the assumption holds for them).
-- Shared ownership (`shared_ptr`, any type whose copies share storage).
+- Shared ownership beyond `shared_ptr` of a read-only object (`Shared.lean`): another type whose copies share
+  storage, and the `Shared` model joined to the heap and calls of `program_sound` (it is its own small model of
+  copies, borrows through them and the object's lifetime).
 - View classes (user-written view types, view fields, lifetimebound annotations and their checks).
 - `__unsafe` blocks and signatures.
 - Lambdas beyond one that runs only during a call (`RIns.lam`; the compiler refuses a lambda that borrows and

@@ -9,3 +9,4 @@ import SafeCxx.Flow
 import SafeCxx.Range
 import SafeCxx.Recipients
 import SafeCxx.Pmr
+import SafeCxx.Shared
