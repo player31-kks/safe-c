@@ -9,7 +9,8 @@
      int *_Nullable p = ints_at(&v, 0);        null if there is no such element
      int x; if (ints_get(&v, 0, &x)) ...       a copy
      ints_set(&v, 0, 5); ints_pop(&v, &x); ints_free(&v);
-   What ints_at returns ends at the next call that changes v.
+     if (!ints_reserve(&v, 1000)) ...        room for 1000 without growing again
+   What ints_at returns ends at the next call that changes v (reserve too).
 
    For owners (strings from strdup, structs from malloc), also say how to see
    one without owning it:
@@ -50,6 +51,22 @@ struct VEC_NAME {
 };
 
 #if !defined(VEC_OWNED) || !VEC_OWNED
+/* Room for n elements in all, so the next adds up to n do not allocate. */
+static inline int VEC_(reserve)(struct VEC_NAME *v, size_t n) {
+  if (n == 0 || (v->p && n <= v->cap))
+    return 1;
+  if (n < v->len || n > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+    return 0;
+  VEC_TYPE *_Owned _Nullable bigger = calloc(n, sizeof(VEC_TYPE));
+  if (!bigger)
+    return 0;
+  if (v->p && v->len <= v->cap)
+    memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, n);
+  return 1;
+}
+
 static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
   if (!v->p || v->len >= v->cap) {
     if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
@@ -105,10 +122,9 @@ static inline void VEC_(free)(struct VEC_NAME *_Empties v) {
 
 #else
 /* Owners: moved one at a time, since copying an owner's bytes would make two. */
-static inline int VEC_(grow_)(struct VEC_NAME *v) {
-  if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+static inline int VEC_(grow_to_)(struct VEC_NAME *v, size_t cap) {
+  if (cap < v->len || cap > SIZE_MAX / 4 / sizeof(VEC_TYPE))
     return 0;
-  size_t cap = v->len * 2 + 8;
   VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
   if (!bigger)
     return 0;
@@ -117,6 +133,19 @@ static inline int VEC_(grow_)(struct VEC_NAME *v) {
   free(_Take(v->p));
   _Set(v->p, v->cap, bigger, cap);
   return 1;
+}
+
+static inline int VEC_(grow_)(struct VEC_NAME *v) {
+  if (v->len > SIZE_MAX / 8 / sizeof(VEC_TYPE))
+    return 0;
+  return VEC_(grow_to_)(v, v->len * 2 + 8);
+}
+
+/* Room for n elements in all, so the next adds up to n do not allocate. */
+static inline int VEC_(reserve)(struct VEC_NAME *v, size_t n) {
+  if (n == 0 || (v->p && n <= v->cap))
+    return 1;
+  return VEC_(grow_to_)(v, n);
 }
 
 /* Takes x: it is in v, or freed if there is no memory. */

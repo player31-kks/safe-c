@@ -60,8 +60,10 @@ v_own4.c REJECT
 v_own5.c REJECT
 v_own6.c REJECT
 v_own7.c REJECT
+v_own8.c REJECT
 v1.c REJECT
 v10.c ACCEPT-OK
+v11.c REJECT
 v2.c REJECT
 v3.c REJECT
 v4.c STOPPED

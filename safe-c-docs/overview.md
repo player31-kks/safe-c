@@ -150,7 +150,7 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 | Header | For | Instead of |
 |---|---|---|
 | [`text.h`](../safe-c-std/text.h) | `str` and `text`: split, trim, compare, numbers, lines | `strtok`, `strchr`, `atoi`, `getline` |
-| [`vec.h`](../safe-c-std/vec.h) | a growing array, once per type (`#define VEC_NAME`, `VEC_TYPE`); of owners too (`VEC_OWNED`), such as strings from `strdup` | `realloc` by hand |
+| [`vec.h`](../safe-c-std/vec.h) | a growing array, once per type (`#define VEC_NAME`, `VEC_TYPE`); of owners too (`VEC_OWNED`), such as strings from `strdup`; `_reserve` makes room for a known count in one allocation | `realloc` by hand |
 | [`map.h`](../safe-c-std/map.h) | text to plain data | hash tables by hand |
 | [`file.h`](../safe-c-std/file.h) | read a whole file; replace one all at once | `fread` loops, half-written files |
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
