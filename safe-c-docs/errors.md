@@ -10,6 +10,7 @@ Each Safe C++ refusal prints one error, ending in its code, and one note per way
 ```
 error: … overlaps another argument the call can write through; the write could change or free what … refers to [SCX0001]
 note: (a fix written for the code at hand, when the compiler can build one)
+note: make … const: …
 note: pass the object once
 note: or copy what the call needs into a local first
 ```
@@ -19,6 +20,7 @@ note: or copy what the call needs into a local first
 **Fixes:**
 
 - (a fix written for the code at hand, when the compiler can build one)
+- make … const: …
 - pass the object once
 - copy what the call needs into a local first
 

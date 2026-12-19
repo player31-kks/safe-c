@@ -765,7 +765,7 @@ public:
           continue;
         if (!aliasAllowed(F, Args[I], Args[J]) &&
             borrowsConflict(F, Args[I], Args[J])) {
-          SemaHelper->reportSafeCXXOverlap(Args[J].E, Args[I].E);
+          SemaHelper->reportSafeCXXOverlap(Args[J].E, Args[I].E, F->getCall());
           return;
         }
       }

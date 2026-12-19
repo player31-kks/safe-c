@@ -39,6 +39,7 @@ SCX(1, ArgumentOverlap,
     "%0 overlaps another argument the call can write through; the write could "
     "change or free what %0 refers to",
     "?1 %1\n"
+    "?2 make %2 const: %3\n"
     "!1 pass the object once\n"
     "!1 or copy what the call needs into a local first")
 SCX(2, IteratorFromOtherContainer,
