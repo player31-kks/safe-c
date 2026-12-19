@@ -8,6 +8,13 @@ a6.c REJECT
 a7.c REJECT
 a8.c ACCEPT-OK
 a9.c REJECT
+ar1.c REJECT
+ar2.c REJECT
+ar3.c REJECT
+ar4.c REJECT
+ar5.c REJECT
+ar6.c REJECT
+ar7.c ACCEPT-OK
 j1.c REJECT
 j2.c REJECT
 j3.c REJECT
@@ -21,6 +28,7 @@ m1.c REJECT
 m2.c REJECT
 m3.c ACCEPT-OK
 m4.c ACCEPT-OK
+okA.c ACCEPT-OK
 okm.c ACCEPT-OK
 okR.c ACCEPT-OK
 okS.c ACCEPT-OK
@@ -60,8 +68,10 @@ v_own4.c REJECT
 v_own5.c REJECT
 v_own6.c REJECT
 v_own7.c REJECT
+v_own8.c REJECT
 v1.c REJECT
 v10.c ACCEPT-OK
+v11.c REJECT
 v2.c REJECT
 v3.c REJECT
 v4.c STOPPED
