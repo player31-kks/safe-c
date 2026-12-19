@@ -202,6 +202,29 @@ static bool mayBeAliased(const VarDecl *Root,
          Root->getType()->isPointerType() || AddrTaken.count(Root);
 }
 
+/// The values a tag assignment's right side can have: a constant, or a
+/// conditional whose arms are (`k < 5 ? ADD : MUL`). False for anything else.
+/// Each value is converted to the tag's type T, as the store converts it.
+static bool tagValuesOf(const ASTContext &Ctx, const Expr *E, QualType T,
+                        TagValues &Vs) {
+  if (const auto *CO = dyn_cast<ConditionalOperator>(E->IgnoreParenImpCasts()))
+    return tagValuesOf(Ctx, CO->getTrueExpr(), T, Vs) &&
+           tagValuesOf(Ctx, CO->getFalseExpr(), T, Vs);
+  std::optional<llvm::APSInt> V = E->getIntegerConstantExpr(Ctx);
+  if (!V || !T->isIntegralOrEnumerationType())
+    return false;
+  llvm::APSInt C = Ctx.MakeIntValue(0, T);
+  if (T->isBooleanType()) {
+    C = Ctx.MakeIntValue(*V != 0, T);
+  } else {
+    C = V->extOrTrunc(C.getBitWidth());
+    C.setIsUnsigned(!T->isSignedIntegerOrEnumerationType());
+  }
+  if (!hasValue(Vs, C))
+    Vs.push_back(C);
+  return true;
+}
+
 /// Updates facts for one statement (assignments to tags, kills).
 static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
                      const llvm::DenseSet<const VarDecl *> &AddrTaken) {
@@ -246,11 +269,13 @@ static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
           });
           // The union still holds the old member's bytes until the newly
           // named member is written.
-          setFact(F, *P,
-                  BO->getOpcode() == BO_Assign
-                      ? BO->getRHS()->getIntegerConstantExpr(Ctx)
-                      : std::nullopt,
-                  /*Written=*/false);
+          llvm::erase_if(F, [&](const auto &KV) { return KV.first == *P; });
+          TagValues Vs;
+          if (BO->getOpcode() != BO_Assign ||
+              !tagValuesOf(Ctx, BO->getRHS(), L->getType(), Vs))
+            Vs.clear();
+          Vs.Written = false;
+          F.push_back({*P, Vs});
           return;
         } else {
           // A tag written through a place the analysis cannot name (a[j].k):
