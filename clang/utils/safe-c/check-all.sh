@@ -46,6 +46,9 @@ GATES=(
   "respell|bun clang/utils/safe-cxx/respell/respell.ts --check --cxx $B/bin/clang++"
   # Safe C++ across files: disagreeing declarations fail to link or stop at startup.
   "cxxlink|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/link/check.sh"
+  # Every Stmt/Expr kind in StmtNodes.td has one row in SafeCXXKinds.def, every Refused kind C++ can reach has a
+  # census test that shows it refused, and every function a row cites exists (clang/utils/safe-cxx/kinds).
+  "kinds|bun clang/utils/safe-cxx/kinds/check.ts"
   "cxxconform|CXX=$B/bin/clang++ bun clang/utils/safe-cxx/conformance/gen.ts --check"
   # The Safe C++ hole judges still call a known race and a known UBSan error a HOLE (plain clang++ as the checker).
   # __bounds_proven under Safe C++: no libc++ bounds trap left at -O2 in a proven function, and the count still
