@@ -147,7 +147,7 @@ struct NodeView {
 void both(NodeView a, NodeView b);
 void overlap(std::vector<Node> &v) {
   NodeView a(v);
-  both(a, a); // expected-error {{'a' overlaps another argument the call can write through; the write could change or free}}
+  both(a, a); // expected-error {{'a' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
 }
 void container(std::vector<Node> &n) {
   std::vector<NodeView> v;

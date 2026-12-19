@@ -1,4 +1,4 @@
-// expect: 'std::span<Node>(roots[0].children)' overlaps another argument the call can write through; the write could change or free what 'std::span<Node>(roots[0].children)' refers to [SCX0001]
+// expect: 'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'std::span<Node>(roots[0].children)' refers to [SCX0001]
 // A reserve() through one span frees the buffer a second, overlapping span reads.
 #include <vector>
 #include <span>

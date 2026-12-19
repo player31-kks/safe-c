@@ -1,4 +1,4 @@
-// expect: std::nth_element may call '[](S &a, S &b) { return bad(a, b); }' with the same element as both arguments, and '[](S &a, S &b) { return bad(a, b); }' takes writable references; two writable views of one element are not allowed [SCX0031]
+// expect: std::nth_element may call '[](S &a, S &b) { return bad(a, b); }' with the same element as both arguments, and '[](S &a, S &b) { return bad(a, b); }' takes mutable references; two mutable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <cstdio>
 #include <deque>

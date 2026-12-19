@@ -1,4 +1,4 @@
-// expect: std::nth_element may call '[](auto &...xs) { return cmpf(xs...); }' with the same element as both arguments, and '[](auto &...xs) { return cmpf(xs...); }' takes writable views; two writable views of one element are not allowed [SCX0031]
+// expect: std::nth_element may call '[](auto &...xs) { return cmpf(xs...); }' with the same element as both arguments, and '[](auto &...xs) { return cmpf(xs...); }' takes mutable views; two mutable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <cstdio>
 #include <vector>

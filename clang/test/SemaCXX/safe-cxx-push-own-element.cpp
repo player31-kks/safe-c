@@ -46,18 +46,18 @@ void emplace(std::vector<Node> &v) { v.emplace_back(v[0]); }
 
 // Refused: a part of an element, which the growth may free first.
 void part(std::vector<Node> &v) {
-  v.push_back(v[0].children[0]); // expected-error {{'v[0].children[0]' overlaps another argument the call can write through; the write could}}
+  v.push_back(v[0].children[0]); // expected-error {{'v[0].children[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could}}
 }
 // Refused: an element moved in; the library may assume it aliases nothing.
 void moved(std::vector<Node> &v) { // expected-error {{points into 'v'}}
-  v.push_back(std::move(v[0])); // expected-error {{'std::move(v[0])' overlaps another argument the call can write through; the write could}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  v.push_back(std::move(v[0])); // expected-error {{'std::move(v[0])' overlaps another argument the callee takes as a mutable borrow; a write through it could}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 // Refused: a user function or another member, which may do anything with it.
 void user(std::vector<Node> &v) { // expected-error {{points into 'v'}}
-  mine(v, v[0]); // expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  mine(v, v[0]); // expected-error {{'v[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 void other_member(std::vector<Node> &v) { // expected-error {{points into 'v'}}
-  v.append(v[0]); // expected-error {{'std::vector::append' is not allowed in Safe C++: it has no Safe C++ annotations}} expected-error {{'v[0]' overlaps another argument the call can write through; the write could change or}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  v.append(v[0]); // expected-error {{'std::vector::append' is not allowed in Safe C++: it has no Safe C++ annotations}} expected-error {{'v[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 // Refused: a view of the container pushed into it.
 void views(std::vector<std::span<Node>> v) {

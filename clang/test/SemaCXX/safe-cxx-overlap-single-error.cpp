@@ -51,10 +51,10 @@ void write(std::span<std::vector<int>> s);
 // One error each: the overlap.
 void callA(VV &v) {
   std::span<std::vector<int>> s1(v), s2(v);
-  walk(s1, s2); // expected-error {{'s2' overlaps another argument the call can write through}}
+  walk(s1, s2); // expected-error {{'s2' overlaps another argument the callee takes as a mutable borrow}}
 }
 void callB(std::vector<std::string> &v) {
-  mv(std::span<std::string>(v), std::span<std::string>(v)); // expected-error {{'std::span<std::string>(v)' overlaps another argument the call can write through}}
+  mv(std::span<std::string>(v), std::span<std::string>(v)); // expected-error {{'std::span<std::string>(v)' overlaps another argument the callee takes as a mutable borrow}}
 }
 
 // Accepted: two spans of one vector, both read after.
@@ -79,7 +79,7 @@ int passV(std::vector<int> &v) { // expected-error {{'s' points into 'v'}}
 // Refused: a callee taking the container and a span of it. Both errors are
 // real here: both() can free v's buffer while the span is in use.
 void containerAndSpan(VV &v) { // expected-error {{points into 'v'}}
-  both(v, std::span<std::vector<int>>(v)); // expected-error {{overlaps another argument the call can write through}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
+  both(v, std::span<std::vector<int>>(v)); // expected-error {{overlaps another argument the callee takes as a mutable borrow}} expected-note {{this call may move or free what 'v' holds}} expected-note {{is used here}}
 }
 
 // Refused: a write through one span frees what a borrow from the other span,
@@ -118,10 +118,10 @@ size_t oneWritable(std::string &a, const std::string &b) { return a.size() + b.s
 void assign(std::string &a, std::string &b) { a = b; }
 size_t lengthsNoBody(std::string &a, std::string &b);
 void constFix(std::string &s) {
-  lengths(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
-  oneWritable(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
-  assign(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
-  lengthsNoBody(s, s); // expected-error {{'s' overlaps another argument the call can write through}}
+  lengths(s, s); // expected-error {{'s' overlaps another argument the callee takes as a mutable borrow}}
+  oneWritable(s, s); // expected-error {{'s' overlaps another argument the callee takes as a mutable borrow}}
+  assign(s, s); // expected-error {{'s' overlaps another argument the callee takes as a mutable borrow}}
+  lengthsNoBody(s, s); // expected-error {{'s' overlaps another argument the callee takes as a mutable borrow}}
 }
 
 // Safe C++ fix notes.

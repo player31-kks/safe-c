@@ -1,4 +1,4 @@
-// expect: std::lexicographical_compare may call 'bad' with the same element as both arguments, and 'bad' takes writable references; two writable views of one element are not allowed [SCX0031]
+// expect: std::lexicographical_compare may call 'bad' with the same element as both arguments, and 'bad' takes mutable references; two mutable views of one element are not allowed [SCX0031]
 #include <algorithm>
 #include <cstdio>
 #include <deque>

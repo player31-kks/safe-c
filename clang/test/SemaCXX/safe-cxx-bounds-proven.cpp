@@ -429,5 +429,5 @@ __bounds_proven int two_params(std::vector<int> &a, const std::vector<int> &b,
   return b[i];
 }
 int same_vector_twice(std::vector<int> &v) {
-  return two_params(v, v, 0); // expected-error {{'v' overlaps another argument the call can write through}} expected-note {{pass the object once}} expected-note {{or copy what the call needs}}
+  return two_params(v, v, 0); // expected-error {{'v' overlaps another argument the callee takes as a mutable borrow}} expected-note {{pass the object once}} expected-note {{or copy what the call needs}}
 }

@@ -62,7 +62,7 @@ struct [[gsl::Pointer]] WV {
 
 int writer(std::vector<Node> &v) {
   WV w(v);
-  return w.drop(w); // expected-error {{'w' overlaps another argument the call can write through; the write could change or free}}
+  return w.drop(w); // expected-error {{'w' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
 }
 
 int reader(std::string_view s) {

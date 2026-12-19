@@ -46,12 +46,12 @@ void optChildRef(std::optional<std::span<Node>> a, const std::vector<Node> &b);
 void writableChild() {
   std::vector<Node> roots;
   std::optional<std::span<Node>> a{std::span<Node>(roots[0].children)};
-  optChild(a, std::span<const Node>(roots)); // expected-error {{'std::span<const Node>(roots)' overlaps another argument the call can write through; the}}
+  optChild(a, std::span<const Node>(roots)); // expected-error {{'std::span<const Node>(roots)' overlaps another argument the callee takes as a mutable borrow; a write}}
 }
 void writableSame() {
   std::vector<Node> roots;
   std::optional<std::span<Node>> a{std::span<Node>(roots)};
-  optChildRef(a, roots); // expected-error {{'roots' overlaps another argument the call can write through; the write could change or}}
+  optChildRef(a, roots); // expected-error {{'roots' overlaps another argument the callee takes as a mutable borrow; a write through it could change or}}
 }
 
 // Read-only views of the parent in a container, writable view of the child.
@@ -61,12 +61,12 @@ void readParent() {
   std::vector<Node> roots;
   std::vector<std::span<const Node>> a;
   a.push_back(std::span<const Node>(roots));
-  constParent(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the call can write}}
+  constParent(a, std::span<Node>(roots[0].children)); // expected-error {{'std::span<Node>(roots[0].children)' overlaps another argument the callee takes as a mutable borrow}}
 }
 void readParentArr() {
   std::vector<Node> roots;
   std::array<std::span<const Node>, 1> a{std::span<const Node>(roots)};
-  constParentArr(a, roots[0].children); // expected-error {{'roots[0].children' overlaps another argument the call can write through; the write could}}
+  constParentArr(a, roots[0].children); // expected-error {{'roots[0].children' overlaps another argument the callee takes as a mutable borrow; a write through it could}}
 }
 
 // A container of writable views of ints writes too.
@@ -75,7 +75,7 @@ void writableInts() {
   std::vector<int> xs;
   std::vector<std::span<int>> a;
   a.push_back(std::span<int>(xs));
-  ints(a, xs); // expected-error {{'xs' overlaps another argument the call can write through; the write could change or free}}
+  ints(a, xs); // expected-error {{'xs' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
 }
 
 // Accepted: only reads on both sides, or disjoint objects.

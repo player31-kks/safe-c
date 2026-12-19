@@ -1,4 +1,4 @@
-// expect: 's' overlaps another argument the call can write through; the write could change or free what 's' refers to [SCX0001]
+// expect: 's' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 's' refers to [SCX0001]
 // Rust parity: both Safe C++ and Rust refuse this program.
 #include <algorithm>
 #include <map>

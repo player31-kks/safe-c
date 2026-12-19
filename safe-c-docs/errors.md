@@ -5,17 +5,17 @@
 Each Safe C++ refusal prints one error, ending in its code, and one note per way to fix it, the most common first.
 `…` stands for a name from your code. The examples are spike programs the compiler gate runs.
 
-## SCX0001: … overlaps another argument the call can write through
+## SCX0001: … overlaps another argument the callee takes as a mutable borrow
 
 ```
-error: … overlaps another argument the call can write through; the write could change or free what … refers to [SCX0001]
+error: … overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what … refers to [SCX0001]
 note: (a fix written for the code at hand, when the compiler can build one)
 note: make … const: …
 note: pass the object once
 note: or copy what the call needs into a local first
 ```
 
-**Why:** the write could change or free what … refers to.
+**Why:** a write through it could change or free what … refers to.
 
 **Fixes:**
 
@@ -854,15 +854,15 @@ Accepted:
 int parse() { return std::atoi("12"); }
 ```
 
-## SCX0031: … may call … with the same element as both arguments, and … takes writable …
+## SCX0031: … may call … with the same element as both arguments, and … takes mutable …
 
 ```
-error: … may call … with the same element as both arguments, and … takes writable …; two writable views of one element are not allowed [SCX0031]
+error: … may call … with the same element as both arguments, and … takes mutable …; two mutable views of one element are not allowed [SCX0031]
 note: make …'s parameters read-only: …
 note: make …'s parameters read-only: std::span<const T> for views, const references or values for the rest
 ```
 
-**Why:** two writable views of one element are not allowed.
+**Why:** two mutable views of one element are not allowed.
 
 **Fixes:**
 

@@ -1,4 +1,4 @@
-// expect: 'v[0].children' overlaps another argument the call can write through; the write could change or free what 'v[0].children' refers to [SCX0001]
+// expect: 'v[0].children' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'v[0].children' refers to [SCX0001]
 // std::swap of a vector and a vector inside one of its elements: the first
 // move empties v, so the second argument names memory the temporary now owns,
 // and the last move assigns that temporary into a part of itself.

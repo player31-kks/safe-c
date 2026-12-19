@@ -1,4 +1,4 @@
-// expect: 'v.rbegin()' overlaps another argument the call can write through; the write could change or free what 'v.rbegin()' refers to [SCX0001]
+// expect: 'v.rbegin()' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'v.rbegin()' refers to [SCX0001]
 // An iterator and a reverse_iterator into one vector, passed to one function:
 // clearing through b frees the buffer r (taken through a) points into.
 #include <iterator>

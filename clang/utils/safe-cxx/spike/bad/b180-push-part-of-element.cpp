@@ -1,4 +1,4 @@
-// expect: 'v[0].children[0]' overlaps another argument the call can write through; the write could change or free what 'v[0].children[0]' refers to [SCX0001]
+// expect: 'v[0].children[0]' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free what 'v[0].children[0]' refers to [SCX0001]
 // A part of an element, not an element itself: the standard's guarantee for
 // push_back covers an element of the container, not memory inside one.
 #include <cstdio>

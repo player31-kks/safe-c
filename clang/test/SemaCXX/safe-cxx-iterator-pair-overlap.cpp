@@ -73,14 +73,14 @@ public:
 
 int iterators() {
   std::vector<Node> d1(2);
-  Two<std::vector<Node>::iterator> o{d1.begin(), d1.begin()}; // expected-error {{'d1.begin()' overlaps another argument the call can write through; the write could change}}
+  Two<std::vector<Node>::iterator> o{d1.begin(), d1.begin()}; // expected-error {{'d1.begin()' overlaps another argument the callee takes as a mutable borrow; a write through it could change}}
   return o.first();
 }
 
 int spans() {
   std::vector<Node> d1(2);
   std::span<Node> s(d1);
-  TwoSpans<std::span<Node>> o{s, s}; // expected-error {{'s' overlaps another argument the call can write through; the write could change or free}}
+  TwoSpans<std::span<Node>> o{s, s}; // expected-error {{'s' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
   return o.first();
 }
 
@@ -110,7 +110,7 @@ int libraryRanges() {
 }
 
 template <class It> int forward(It a, It b) {
-  Two<It> t(a, b); // expected-error {{'b' overlaps another argument the call can write through; the write could change or free}}
+  Two<It> t(a, b); // expected-error {{'b' overlaps another argument the callee takes as a mutable borrow; a write through it could change or free}}
   return t.first();
 }
 int callForward() {

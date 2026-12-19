@@ -1,4 +1,4 @@
-// expect: std::equal may call 'compare' with the same element as both arguments, and 'compare' takes writable references; two writable views of one element are not allowed [SCX0031]
+// expect: std::equal may call 'compare' with the same element as both arguments, and 'compare' takes mutable references; two mutable views of one element are not allowed [SCX0031]
 // A const reference to a span of mutable elements still hands out writable elements: const View& is no fix.
 
 #include <algorithm>
