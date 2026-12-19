@@ -1,4 +1,4 @@
-// expect: an assignment operator in view class 'App'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
+// expect: an assignment operator in view class 'App'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 // Safe, but refused on purpose: the exemption that let a view class have
 // operator= from a value holding no borrow (an appending output iterator) was
 // removed (exemption audit). Use std::back_inserter.

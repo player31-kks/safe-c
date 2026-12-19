@@ -1,0 +1,8 @@
+// A standard library that is not libc++ and defines none of the version
+// macros Safe C++ looks for; only a missing _LIBCPP_VERSION gives it away.
+namespace std {
+template <class T> struct vector {
+  T *p;
+  T &operator[](unsigned long i) { return p[i]; }
+};
+}

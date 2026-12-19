@@ -5,7 +5,6 @@
 // RUN: %clang_cc1 -std=c++20 -fsafe-cxx -fsyntax-only -verify -fmodules -fimplicit-module-maps -fmodules-cache-path=%t/ModulesCache -fdisable-module-hash -fapinotes-modules -isystem %S/Inputs/Headers %s
 // expected-no-diagnostics
 
-#define _LIBCPP_VERSION 1
 #include "SafeCXXKind.h"
 
 unsigned size(const lib::View &v) { return v.size(); }

@@ -1,4 +1,4 @@
-// expect: a field of class type in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
+// expect: a field of class type in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 #include <array>
 #include <optional>
 #include <string>

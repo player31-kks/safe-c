@@ -1,4 +1,4 @@
-// expect: a copy or move constructor in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and runs no code of its own [SCX0019]
+// expect: a copy or move constructor in view class 'V'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 #include <utility>
 #include <vector>
 #define CAT(a, b) a##b
