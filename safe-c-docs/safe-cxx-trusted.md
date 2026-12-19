@@ -123,7 +123,7 @@ uses it as an opaque view of everything it was built from. The rules below are n
   a field's field is a pointer, reference, view or iterator, however a borrow gets into it; a class marked
   `[[gsl::Owner]]` promises, as part of its audited contract, that its pointers are storage it owns): a by-value
   parameter holding one, which the caller destroys after
-  the callee's locals (take it by reference), and a container of several that can store a writable borrow, where
+  the callee's locals (take it by reference), and a container of several that can store a mutable borrow, where
   destroying, `clear()` or `pop_*` runs one element's destructor while another still borrows what it frees (use
   one `std::optional` or `std::unique_ptr` per object).
 - T15. No raw pointer to it in checked code (`p.get()`, a member returning one, `delete`). Hold it by value, by

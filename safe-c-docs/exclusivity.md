@@ -4,9 +4,9 @@ _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compar
 
 - [Temporal safety](#temporal-safety)
   - [1. All memory access is explicit and analyzable](#1-all-memory-access-is-explicit-and-analyzable)
-  - [2. A writable borrow is exclusive](#2-a-writable-borrow-is-exclusive)
+  - [2. A mutable borrow is exclusive](#2-a-mutable-borrow-is-exclusive)
     - [Mutability](#mutability)
-    - [How each call site is checked](#how-each-call-site-is-checked)
+    - [How callers are checked](#how-callers-are-checked)
     - [Functions the library calls](#functions-the-library-calls)
   - [3. Borrows are invalidated when their memory may be freed or moved](#3-borrows-are-invalidated-when-their-memory-may-be-freed-or-moved)
   - [4. Borrows carry the lifetimes of what they borrow from](#4-borrows-carry-the-lifetimes-of-what-they-borrow-from)
@@ -26,12 +26,12 @@ Temporal safety means memory is never used after it is freed or moved. Safe C/C+
 
 Ownership is ordinary C++. Every heap object has one owner (`std::unique_ptr`, `std::vector`, `std::string`, or a
 struct holding them) that frees it in its destructor. Raw owning pointers, `delete` and use after `std::move` are
-refused. Every other pointer, reference, iterator or view is a borrow, and four rules make every borrow safe:
+refused. Every other pointer, reference, iterator or view is a borrow, and a borrow checker enforces four rules that make every borrow safe:
 
 1. **All memory access is explicit and analyzable.** A function reaches memory only through its arguments and through
    globals that are never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
-2. **A writable borrow is exclusive.** Two borrows handed to the same function, constructor, container or lambda
-   can't overlap when one of them can write. Every call is checked, so the function never has to check for overlap.
+2. **A mutable borrow is exclusive.** Two borrows handed to the same function, constructor, container or lambda
+   can't overlap when one of them can write. Every caller is checked, so the callee never has to check for overlap.
 3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis in each function ends every
    borrow of memory that a call may free or move. `push_back` ends every reference into the vector.
 4. **Borrows carry the lifetimes of what they borrow from.** The result of
@@ -128,15 +128,16 @@ int visit() {
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
-## 2. A writable borrow is exclusive
+## 2. A mutable borrow is exclusive
 
 Aliasing is when one piece of memory can be reached two ways, like `int &r = v[0];`. It becomes a bug once one
 way frees or moves the memory: `v.push_back(3)` may reallocate, and then `r` points at freed memory. Exclusivity
-prevents it: while a writable borrow of some memory exists, nothing else may use that memory, so nothing else can
+prevents it: while a mutable borrow of some memory exists, nothing else may use that memory, so nothing else can
 free it.
 
 Rust and Safe C++ both put this in the type. `&mut T`, and a reference, pointer, iterator or view without `const`, are
-exclusive; `&T` and `const` ones are shared. The default differs: Rust's plain `&` is shared and C++'s is exclusive,
+mutable borrows; `&T` and `const` ones are shared borrows, and any number of them may overlap. Rust calls this the
+law of exclusivity, and in both languages a borrow checker enforces it at compile time. The default differs: Rust's plain `&` is shared and C++'s is exclusive,
 so a C++ function that only reads should take `const`.
 
 <!-- example: 2 -->
@@ -220,7 +221,7 @@ example.cpp:18:19: note: or store indices
 ### Mutability
 
 <!-- example: 2d -->
-**Read-only, but not const.** `same(s, s)` is refused even though the body only reads, because its parameters aren't `const` (see [how each call site is checked](#how-each-call-site-is-checked)). The first note names the fix.
+**Read-only, but not const.** `same(s, s)` is refused even though the body only reads, because its parameters aren't `const` (see [how callers are checked](#how-callers-are-checked)). The first note names the fix.
 
 ```cpp
 bool same(std::string &a, std::string &b) {
@@ -276,10 +277,10 @@ same(s, s);    // ok: neither can write
 
 Library callbacks get the same fix: see [functions the library calls](#functions-the-library-calls).
 
-### How each call site is checked
+### How callers are checked
 
-A function may assume that a parameter it can write through doesn't overlap any of its other arguments. Every call
-is checked so that this holds:
+A callee may assume that a mutable borrow it is given doesn't overlap any of its other arguments. Every caller is
+checked so that this holds:
 
 1. Every borrow records what it may point into: `s`, some element of `v`, the children of some element of `n.kids`.
 2. At a call, the arguments are compared in pairs. If the compiler can't tell whether two of them point into the
@@ -287,13 +288,13 @@ is checked so that this holds:
 3. If an argument the callee can write through may overlap another argument, the call is refused (SCX0001). Only
    the signature counts: the body may be in another file, behind a virtual call, or changed later.
 4. The library calls your functions too, like `std::equal` calling `compare`. Those calls aren't in your code, so
-   a function with writable parameters can't be handed to a library function that may pass it the same object
+   a function with mutable reference parameters can't be handed to a library function that may pass it the same object
    twice (SCX0031).
 5. Any way a borrow could reach a function without going through a checked call is refused: a borrow kept in a
    class field, a mutable global, a write through `shared_ptr`, or a call through a function pointer that passes a
    borrow.
 
-So two writable borrows of the same memory can't reach one function: every path goes through a check or doesn't
+So two mutable borrows of the same memory can't reach one function: every path goes through a check or doesn't
 compile. [Proof](#proof) shows the rules are sound across calls at any depth.
 
 ### Functions the library calls
@@ -619,7 +620,7 @@ them and refuses when inference isn't enough.
 | Rule | Same in both | Safe C++ accepts more | Rust accepts more | The fix when refused |
 |---|---|---|---|---|
 | 1. All memory access is explicit and analyzable | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs `[[clang::lifetime_params]]`, `[[clang::lifetime]]` and a constructor | pass the global as a parameter, or make it const; mark the field that borrows, or store an owning value or an index |
-| 2. A writable borrow is exclusive | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
+| 2. A mutable borrow is exclusive | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
 | 3. Borrows are invalidated when their memory may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | | take the borrow again after the call |
 | 4. Borrows carry the lifetimes of what they borrow from | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked | `[[clang::lifetimebound]]` on the declaration; `[[clang::lifetime_params]]` on a class holding two borrows that die at different times |
 
@@ -664,7 +665,7 @@ hide from the analysis, or break an assumption the rules rely on:
 
 A Rust reference can write only if it is `&mut`. A C++ reference can write unless it is `const`. A missing `const`
 makes Safe C++ treat an argument as writing, so it causes a refusal, never a hole. `const` is shallow on views: a
-`const std::span<Node>` still gives a writable `Node &`. What counts is the element type: `std::span<const Node>` is
+`const std::span<Node>` still gives a mutable `Node &`. What counts is the element type: `std::span<const Node>` is
 like Rust's `&[Node]`.
 
 Bounds checks come from hardened libc++, and the [thread rules](safe-cxx-rules.md#threads) rule out data

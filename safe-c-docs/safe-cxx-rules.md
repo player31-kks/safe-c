@@ -233,7 +233,7 @@ as one value that borrows everything any element borrows:
   and over `r[0].children`, or the same `r` twice). Views of separate objects, and read-only views, may. This holds for
   every way the container gains an element. A container of views passed to a function is compared with the other
   arguments by what its elements borrow.
-- `std::remove_if`, `std::unique` and `std::erase_if` over a container of writable views are refused: their moves can
+- `std::remove_if`, `std::unique` and `std::erase_if` over a container of mutable views are refused: their moves can
   leave two equal views.
 
 ## Your own containers
@@ -468,7 +468,7 @@ that covers every variant.
 | A reference to an element kept while you change something inside that element (`Node &first = v[0]; v[0].children.push_back(x);`) | keep the index (`first = 0`) and read `v[first]` |
 | Writing a view through an iterator or a library algorithm into a container of views (`std::copy` into `v.begin()`, `*it = sv`) | assign by index on the container's own variable, `v[i] = sv`, or `push_back` |
 | In-place `std::ranges::transform(v, v.begin(), f)` or `std::transform(v.begin(), v.end(), v.begin(), f)` | `for (auto &x : v) x = f(x);` |
-| A writable reference parameter in a function the standard library calls (`[](int &a, int &b)` as a comparator) | take parameters by value or by const reference |
+| A mutable reference parameter in a function the standard library calls (`[](int &a, int &b)` as a comparator) | take parameters by value or by const reference |
 | `std::vector` and `std::deque` constructors that take an allocator | use the default allocator |
 | `std::exchange(c, d)` on containers of views: the returned container is treated as also borrowing what `d` borrows | use `std::swap` |
 
