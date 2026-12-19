@@ -8,7 +8,7 @@
 // CXX (default: build.noindex/bin/clang++ of this checkout) is the Safe C++ compiler, run with
 // -fsafe-cxx -fsyntax-only. ASAN_CXX (default Homebrew clang++) builds each false accept as plain C++
 // with -DBODY (callee bodies and main) under ASan to see whether it is a real memory error.
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cpus, tmpdir } from "node:os";
 import { extractLibMembers, writeSnapshot, libMemberPrograms, INCLUDES as LM_INCLUDES } from "./libmembers.ts";
@@ -1535,6 +1535,9 @@ async function asan(f: string) {
   const b = await run([ASAN_CXX, "-std=c++23", ...sysroot, "-DBODY", "-fsanitize=address", "-g", "-O0", f, "-o", exe]);
   if (b.code !== 0) return `build failed: ${(b.err.split("\n").find((l) => l.includes("error")) ?? "").trim()}`;
   const x = await run([exe]);
+  // Each ASan executable is megabytes; a full run builds thousands.
+  rmSync(exe, { force: true });
+  rmSync(exe + ".dSYM", { recursive: true, force: true });
   const m = x.err.match(/AddressSanitizer: ([\w-]+)/);
   return m ? `ASan ${m[1]}` : x.code === 0 ? "clean" : `exit ${x.code}`;
 }
