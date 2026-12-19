@@ -2454,6 +2454,8 @@ static bool isAllowedCast(CastKind K) {
 // never let in because its name looks like an iterator's.
 static bool isAllowedStdType(StringRef N) {
   static const llvm::StringSet<> Names = {"function",
+                                          // holds a weak_ptr to the object
+                                          "enable_shared_from_this",
                                           "bad_function_call",
                                           "any",
                                           "bad_any_cast",
