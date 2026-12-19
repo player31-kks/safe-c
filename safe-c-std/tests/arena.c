@@ -62,6 +62,19 @@ int main(void) {
   CHECK(t != NULL);
   if (t)
     CHECK(sum(t) == expect(3));
+  /* bytes written before a reset read back as zero in new blocks of any size */
+  arena_reset(a);
+  unsigned char *_Nullable f = arena_alloc(a, 100, 1);
+  CHECK(f != NULL);
+  for (int i = 0; f && i < 100; i++)
+    f[i] = 0xff;
+  arena_reset(a);
+  for (int k = 0; k < 4; k++) {
+    unsigned char *_Nullable g = arena_alloc(a, 25, 1);
+    CHECK(g != NULL);
+    for (int i = 0; g && i < 25; i++)
+      CHECK(g[i] == 0);
+  }
   arena_free(a);
   puts("ok");
   return 0;

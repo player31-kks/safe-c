@@ -145,18 +145,23 @@ and 20 are errors that name a replacement (`clang/utils/safe-c/libc/check.sh`).
 
 [The 47 functions that are errors, and what to use instead.](library.md)
 
-Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md), and `arena.h`, whose allocator, reset and free are trusted:
+Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md), and `arena.h`, whose allocator, reset and free are trusted, along with the one line in `arena_str` and in `ARENA_REFS` that sets a const length in a fresh block:
 
 | Header | For | Instead of |
 |---|---|---|
 | [`text.h`](../safe-c-std/text.h) | `str` and `text`: split, trim, compare, numbers, lines | `strtok`, `strchr`, `atoi`, `getline` |
 | [`vec.h`](../safe-c-std/vec.h) | a growing array, once per type (`#define VEC_NAME`, `VEC_TYPE`); of owners too (`VEC_OWNED`), such as strings from `strdup`; `_reserve` makes room for a known count in one allocation | `realloc` by hand |
+| `vec.h` `_resize` | exactly n elements, the new ones zero | `calloc` plus a length by hand |
+| `vec.h` `VEC_VIEW` | a local pointer and count over a vector for a hot loop: checked once where it is made, then each index only against the count, so the loop vectorizes; a borrow of the vector | indexing through the struct every time |
 | [`map.h`](../safe-c-std/map.h) | text to plain data | hash tables by hand |
+| [`vstream.h`](../safe-c-std/vstream.h) | variants of different sizes packed in one byte array, each at its own size; payloads are copied in and out by a cursor, never pointed into | a tagged union padded to its largest member |
 | [`file.h`](../safe-c-std/file.h) | read a whole file; replace one all at once | `fread` loops, half-written files |
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
 | [`json.h`](../safe-c-std/json.h) | JSON, kept by index | trees of pointers |
 | [`pool.h`](../safe-c-std/pool.h) | handles that know when they are stale | pointers between nodes of a graph |
 | [`arena.h`](../safe-c-std/arena.h) | a bump arena: blocks (`_In_pool`) that stay put while more are allocated and all end at `arena_reset` or `arena_free` | one `malloc` per tree node, or a pool by hand |
+| `arena.h` `arena_str` | a copy of some bytes in the arena with its length, which a node can point to | a pointer and length into a buffer that must outlive the nodes |
+| `arena.h` `ARENA_REFS` | a growing array of pointers to blocks, itself a block of the same arena: growth copies into a bigger block and the old one stays valid until reset | a vector of pointers that dangle when the arena resets |
 | [`thread.h`](../safe-c-std/thread.h) | threads, once per job type: spawn moves an owned job in, join waits; `struct mutex` for `_Guarded_by` | `pthread_create` with a `void *` |
 | [`result.h`](../safe-c-std/result.h) | optional, if you want Rust-style results: `RESULT`, `OK`, `ERR`, `TRY`; the value cannot be read before `ok` is checked | an `int` code and an out-pointer (the other headers use those) |
 

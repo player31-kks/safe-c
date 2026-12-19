@@ -11,6 +11,17 @@
      ints_set(&v, 0, 5); ints_pop(&v, &x); ints_free(&v);
      if (!ints_reserve(&v, 1000)) ...        room for 1000 without growing again
    What ints_at returns ends at the next call that changes v (reserve too).
+     if (!ints_resize(&v, 50)) ...        50 elements, the new ones zero
+
+   For a hot loop, a view: a local pointer and its count, checked once where
+   it is made, so each a[i] in the loop is checked on i against a_n alone,
+   which the optimizer can hoist out of the loop or vectorize:
+     if (!v.p) ...                         a vector that never grew has no array
+     VEC_VIEW(a, v);                       declares int *a and size_t a_n = v.len
+     for (size_t i = 0; i < a_n; i++) s += a[i];
+   A view borrows v: using it after a call that changes v (add, reserve,
+   resize, set, free) is refused. Elements are read and written in place, so
+   a vector of owners has no view.
 
    For owners (strings from strdup, structs from malloc), also say how to see
    one without owning it:
@@ -36,6 +47,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef VEC_VIEW
+#define VEC_VIEW(name, v) _Slice(__typeof__(*(v).p), name, (v).p, 0, (v).len)
+#endif
 
 #define VEC_JOIN_(a, b) a##_##b
 #define VEC_JOIN(a, b) VEC_JOIN_(a, b)
@@ -67,19 +82,34 @@ static inline int VEC_(reserve)(struct VEC_NAME *v, size_t n) {
   return 1;
 }
 
+/* Exactly n elements: the new ones are zero, and those past n are dropped. */
+static inline int VEC_(resize)(struct VEC_NAME *v, size_t n) {
+  if (n > v->len && !VEC_(reserve)(v, n))
+    return 0;
+  if (n > v->len && v->p && n <= v->cap)
+    memset(v->p + v->len, 0, (n - v->len) * sizeof(VEC_TYPE));
+  v->len = n;
+  return 1;
+}
+
+/* Out of line, so that add saves no registers on the path that has room. */
+__attribute__((noinline)) static inline int VEC_(grow_)(struct VEC_NAME *v) {
+  if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
+    return 0;
+  size_t cap = v->len * 2 + 8;
+  VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
+  if (!bigger)
+    return 0;
+  if (v->p && v->len <= v->cap)
+    memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, cap);
+  return 1;
+}
+
 static inline int VEC_(add)(struct VEC_NAME *v, VEC_TYPE x) {
-  if (!v->p || v->len >= v->cap) {
-    if (v->len > SIZE_MAX / 4 / sizeof(VEC_TYPE))
-      return 0;
-    size_t cap = v->len * 2 + 8;
-    VEC_TYPE *_Owned _Nullable bigger = calloc(cap, sizeof(VEC_TYPE));
-    if (!bigger)
-      return 0;
-    if (v->p && v->len <= v->cap)
-      memcpy(bigger, v->p, v->len * sizeof(VEC_TYPE));
-    free(_Take(v->p));
-    _Set(v->p, v->cap, bigger, cap);
-  }
+  if ((!v->p || v->len >= v->cap) && !VEC_(grow_)(v))
+    return 0;
   if (!v->p)
     return 0;
   v->p[v->len] = x;

@@ -40,7 +40,7 @@ struct MAP_(slot) {
   MAP_VALUE value;
 };
 struct MAP_NAME {
-  size_t cap;
+  size_t cap; /* a power of two, so a hash is masked to a slot rather than divided */
   struct MAP_(slot) *_Owned _Nullable __counted_by(cap) p;
   size_t len, filled;
   struct text keys;
@@ -50,30 +50,32 @@ static inline size_t MAP_(find_)(const struct MAP_NAME *m, struct str key) {
   if (!m->p || m->cap == 0)
     return m->cap;
   uint32_t h = map_hash_(key);
-  size_t i = h % m->cap;
+  size_t i = h & (m->cap - 1);
   for (size_t n = 0; n < m->cap; n++) {
     if (m->p[i].state == 0)
       return m->cap;
     if (m->p[i].state == 1 && m->p[i].hash == h &&
         str_eq(str_part(text_str(&m->keys), m->p[i].at, m->p[i].len), key))
       return i;
-    i = (i + 1) % m->cap;
+    i = (i + 1) & (m->cap - 1);
   }
   return m->cap;
 }
 static inline int MAP_(grow_)(struct MAP_NAME *m) {
   if (m->len > SIZE_MAX / 8 / sizeof(struct MAP_(slot)))
     return 0;
-  size_t cap = m->len * 4 + 8;
+  size_t cap = 16;
+  while (cap < m->len * 2 + 8) /* filled to a quarter or more, under a half */
+    cap *= 2;
   struct MAP_(slot) *_Owned _Nullable bigger =
       calloc(cap, sizeof(struct MAP_(slot)));
   if (!bigger)
     return 0;
   for (size_t o = 0; m->p && o < m->cap; o++)
     if (m->p[o].state == 1) {
-      size_t i = m->p[o].hash % cap;
+      size_t i = m->p[o].hash & (cap - 1);
       while (bigger[i].state)
-        i = (i + 1) % cap;
+        i = (i + 1) & (cap - 1);
       bigger[i] = m->p[o];
     }
   free(_Take(m->p));
@@ -99,9 +101,9 @@ static inline int MAP_(put)(struct MAP_NAME *m, struct str key, MAP_VALUE value)
   if (!m->p || m->cap == 0 || !text_add(&m->keys, key.p, key.len))
     return 0;
   uint32_t h = map_hash_(key);
-  i = h % m->cap;
+  i = h & (m->cap - 1);
   while (m->p[i].state)
-    i = (i + 1) % m->cap;
+    i = (i + 1) & (m->cap - 1);
   struct MAP_(slot) s = {1, h, at, key.len, value};
   m->p[i] = s;
   m->len++;

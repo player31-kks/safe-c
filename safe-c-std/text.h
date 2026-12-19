@@ -132,20 +132,25 @@ static inline void text_free(struct text *_Empties t) {
 }
 
 /* Adds n bytes: 1, or 0 and no change if there is no memory. */
+/* Kept out of line so that text_add, called per byte in output loops, saves
+   no registers on the path that has room. */
+__attribute__((noinline)) static inline int text_grow_(struct text *t, size_t need) {
+  size_t cap = need * 2 + 16;
+  char *_Owned _Nullable bigger = calloc(cap, 1);
+  if (!bigger)
+    return 0;
+  if (t->p && t->len <= t->cap)
+    memcpy(bigger, t->p, t->len);
+  free(_Take(t->p));
+  _Set(t->p, t->cap, bigger, cap);
+  return 1;
+}
 static inline int text_add(struct text *t, const char *__counted_by(n) from, size_t n) {
   if (n > SIZE_MAX / 4 || t->len > SIZE_MAX / 4)
     return 0;
   size_t need = t->len + n;
-  if (!t->p || need > t->cap) {
-    size_t cap = need * 2 + 16;
-    char *_Owned _Nullable bigger = calloc(cap, 1);
-    if (!bigger)
-      return 0;
-    if (t->p && t->len <= t->cap)
-      memcpy(bigger, t->p, t->len);
-    free(_Take(t->p));
-    _Set(t->p, t->cap, bigger, cap);
-  }
+  if ((!t->p || need > t->cap) && !text_grow_(t, need))
+    return 0;
   if (!t->p)
     return 0;
   memcpy(t->p + t->len, from, n);
