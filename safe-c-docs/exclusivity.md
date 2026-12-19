@@ -2,6 +2,24 @@
 
 _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compared with Rust._
 
+- [Temporal safety](#temporal-safety)
+  - [1. All memory access is explicit and analyzable](#1-all-memory-access-is-explicit-and-analyzable)
+  - [2. A writable borrow is exclusive](#2-a-writable-borrow-is-exclusive)
+    - [Mutability](#mutability)
+    - [How each call site is checked](#how-each-call-site-is-checked)
+    - [Functions the library calls](#functions-the-library-calls)
+  - [3. Borrows are invalidated when their memory may be freed or moved](#3-borrows-are-invalidated-when-their-memory-may-be-freed-or-moved)
+  - [4. Borrows carry the lifetimes of what they borrow from](#4-borrows-carry-the-lifetimes-of-what-they-borrow-from)
+    - [Writing lifetimes yourself](#writing-lifetimes-yourself)
+  - [Compared with Rust](#compared-with-rust)
+  - [Irregular library APIs](#irregular-library-apis)
+  - [What this relies on](#what-this-relies-on)
+  - [Proof](#proof)
+  - [Other languages that work this way](#other-languages-that-work-this-way)
+  - [Safe C](#safe-c)
+- [Spatial safety](#spatial-safety)
+  - [What is checked at compile time and at run time](#what-is-checked-at-compile-time-and-at-run-time)
+
 ## Temporal safety
 
 Temporal safety means memory is never used after it is freed or moved. Safe C/C++ checks it entirely at compile time.
