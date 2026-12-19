@@ -106,10 +106,12 @@ times slower than upstream; without it, 1.04.
 | Behaviour | its own tests pass | identical output on 43 command lines | its 727 tests pass |
 | Port notes | [PORT.md](../clang/utils/safe-cxx/ports/json11/PORT.md) | [PORT.md](../clang/utils/safe-cxx/ports/argparse/PORT.md) | [the author's write-up](https://cristianadam.eu/20261217/porting-markus-to-safe-cpp/) |
 
-markus is a Markdown library whose author ported it on his own. He also ran the 19 adversarial dangling and
-use-after-free cases from [P4415R0](https://wg21.link/p4415r0) (the C++ Profiles implementation report) through
-`safec++`: all 19 refused. Profiles checks these patterns with an analysis; Safe C++ refuses them by not allowing the
-patterns at all.
+markus is a Markdown library whose author ported it on his own.
+
+The 19 adversarial dangling and use-after-free cases from [P4415R0](https://wg21.link/p4415r0) (the C++ Profiles
+implementation report) run as a gate ([cases and results](../clang/utils/safe-cxx/p4415/README.md)). 18 are refused at
+compile time: 16 by the rule about the bug, and 2 because `new` is not allowed. The 19th holds a reference into a
+`std::map` across an insert, which keeps references valid, so it compiles and runs clean under AddressSanitizer.
 
 The argparse port turned up 172 real hazards in upstream argparse. Examples:
 
