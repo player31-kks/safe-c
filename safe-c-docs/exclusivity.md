@@ -9,6 +9,7 @@ _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compar
     - [3. Borrows are invalidated when their memory may be freed or moved](#3-borrows-are-invalidated-when-their-memory-may-be-freed-or-moved)
     - [4. Borrows carry the lifetimes of what they borrow from](#4-borrows-carry-the-lifetimes-of-what-they-borrow-from)
     - [Compared with Rust](#compared-with-rust)
+    - [Without a new reference type](#without-a-new-reference-type)
     - [Irregular library APIs](#irregular-library-apis)
     - [What this relies on](#what-this-relies-on)
     - [Proof](#proof)
@@ -635,6 +636,27 @@ Two mutable references to the same `int` (`int &a = v[0]; int &b = v[0];`) are a
 free anything. It can still be a logic bug, as in any C++. Clang doesn't assume C++ references don't alias, so it
 can't miscompile it.
 
+#### Without a new reference type
+
+Safe C++ uses ordinary C++ references, pointers, iterators and views. Three things make that work:
+
+1. **Mutable unless `const` all the way down.** A Rust reference can write only if it is `&mut`. A C++ reference can
+   write unless it is `const`, so a missing `const` causes a refusal, never a hole. But `const` in C++ is shallow, so
+   the checker reads it deeply: a borrow is shared only if everything it reaches is `const`.
+
+   | Parameters | Called as | Safe C++ | Why |
+   |---|---|---|---|
+   | `const std::span<Node> &a, const std::span<Node> &b` | `cmp(s, s)` | refused | `a[0]` is still a mutable `Node &`, so each is a mutable borrow |
+   | `std::span<const Node> a, std::span<const Node> b` | `same(v, v)` | accepted | const all the way down, like Rust's `&[Node]` |
+   | `const std::vector<int *> &a, const std::vector<int *> &b` | `bump(p, p)` | refused | a borrow stored inside a class can't be a parameter (SCX0177) |
+
+2. **Lifetimes from existing Clang attributes.** A function that returns or stores a borrow is described by its
+   signature, by default, or with `[[clang::lifetimebound]]` and `[[clang::lifetime_capture_by]]`, which Clang
+   already supports (see [writing lifetimes yourself](#writing-lifetimes-yourself)).
+3. **A table of the standard library.** Which standard library calls may free or move memory, and which returned
+   references are tied to which arguments, is built into the compiler, the way Rust's standard library marks it with
+   `&mut self`. That table is trusted, not proven (see [irregular library APIs](#irregular-library-apis)).
+
 #### Irregular library APIs
 
 The standard library doesn't follow a single convention. Some iterator pairs must come from one container, a returned
@@ -665,11 +687,6 @@ hide from the analysis, or break an assumption the rules rely on:
   pointer, which no borrow tracking can follow. So C++'s strict aliasing rule never comes up.
 - **Hand-written copy and move assignment.** The standard library may assign an object to itself, and an operator
   that frees before it copies then reads freed memory. `= default` is always correct.
-
-A Rust reference can write only if it is `&mut`. A C++ reference can write unless it is `const`. A missing `const`
-makes Safe C++ treat an argument as writing, so it causes a refusal, never a hole. `const` is shallow on views: a
-`const std::span<Node>` still gives a mutable `Node &`. What counts is the element type: `std::span<const Node>` is
-like Rust's `&[Node]`.
 
 Bounds checks come from hardened libc++, and the [thread rules](safe-cxx-rules.md#threads) rule out data
 races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
