@@ -100,6 +100,15 @@ the proofs assume about the library.
   v.push_back(1); }` is rejected (`loop_fix_rejects`), checking its body once accepts it
   (`loop_one_pass_accepts`), and its run of two passes reads freed memory (`loop_bad`). A borrow taken again
   each pass, a loop-local variable, and a borrow that grows each pass up to the depth cap are accepted.
+- **Indirect calls** (`PIns.icall ps args`). A call through a function pointer, a virtual function or a
+  `std::function`: the run calls any function of the program whose parameters are `ps`, and the checker knows
+  only `ps` (`stepI`). It is the direct call's step, except that rule 5 is not needed where no parameter owns
+  anything (`noOwn`: references to numbers or enums, what the compiler allows through a function pointer;
+  SCX0152 refuses any other), since a write through such a parameter moves nothing. `icall_bridge`: at a call
+  the step accepts, the frame of every function with that signature is right, so `program_sound` holds with
+  indirect calls. `fp_ints_ok`, `virtual_overlap`, `function_kills` in `Flow.lean`; the compiler gives the same
+  verdicts (`fp(x, x)` with `int&` parameters accepted, `b.push(v, v[0])` and a `std::function` that may
+  change `v` rejected).
 - **Every recipient** (`Recv.lean`). A recipient is anything that receives several borrows at once and relies
   on them being apart: a call, a constructor, a container or aggregate, a lambda. Each is one check,
   `Recv.check`: every input is valid, and no two inputs may overlap (rule 3) when the recipient can write through
@@ -302,6 +311,7 @@ For a function given a value holding several borrows, the proofs also assume:
 | `call_rel` | (f) After a call, every caller borrow rule 4 kept still points where it did, whatever the callee and its callees did. |
 | `stepA_mono`, `stepP_call_mono` | Every checker step is monotone: from a state below (fewer loans, fewer ended), it succeeds and ends below. |
 | `iterFix_spec`, `leOn_le`, `loop_inv` | A loop head state found by `iterFix` is above the entry state and a fixpoint of the body. |
+| `icall_bridge` | At an indirect call the step accepts from the signature alone, the frame of every function with that signature is right. |
 | `prun_sound` | A run along any path through `if` and loops ends in a state below the checker's, related to it by `Rel`. |
 | `program_sound` | (f) If every function body passes the checker, no run of the program, along any path through its `if`s and loops, at any call depth, uses a dangling borrow. |
 | `ov_pass_ne`, `pass_apart` | (g) Loans of different range-for passes, below a common field prefix, do not may-overlap, and places inside them are apart. |
@@ -424,8 +434,7 @@ accepted (`aggregate_*`, `ctor_*`, `store_*`, `lambda_*`, `capture_by_*`).
 - Of calls (see "Calls" above): return values, so a borrow a callee returns (rule 2's `**`) is checked only
   in the caller, and the callee's side of it (that it returns a borrow into an argument, not into its own
   frame) is not modeled; the iterator-range exemption of rule 5; calls into the library, which are
-  `modify` and `bor` steps under the library assumption, not runs of library code; function pointers and
-  virtual calls (a call names its callee).
+  `modify` and `bor` steps under the library assumption, not runs of library code.
 - Run-time bounds checks, the null check (smart pointers, optionals), and the move check (use after
   `std::move`).
 - Control flow beyond `if` and loops (those are covered: `program_sound`, `prun_sound`): `break`, `continue`,

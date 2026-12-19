@@ -66,4 +66,22 @@ theorem loop_grow_kill : checkP cap (prog1 [])
     [.ins (bor 0 (pl v)), .loop [.ins (bor 0 ⟨.held 0, [.fld fV, .own]⟩)], .ins (modify (pl v)), .ins (use 0)] = false := by
   decide +kernel
 
+
+/-! ## Indirect calls -/
+
+def intK : ElemKind := ⟨true, false⟩
+
+/-- `void (*fp)(int&, int&) = add; fp(x, x);`: the parameters own nothing, so a write through one moves nothing,
+and the compiler accepts the call. So does the model, whatever function `fp` holds. -/
+theorem fp_ints_ok : checkP cap (prog1 []) [.icall [.ref intK, .ref intK] [.ref (pl x), .ref (pl x)]] = true := by
+  decide +kernel
+
+/-- `b.push(v, v[0])` through `virtual void push(std::vector<int>&, int&)`: rejected from the signature. -/
+theorem virtual_overlap : checkP cap (prog1 [])
+    [.icall [.ref ElemKind.top, .ref intK] [.ref (pl v), .ref (pl v [.own])]] = false := by decide +kernel
+
+/-- `int& r = v[0]; f(v); r;` with `std::function<void(std::vector<int>&)> f`: the call may change `v`. -/
+theorem function_kills : checkP cap (prog1 [])
+    [.ins (bor 0 (pl v [.own])), .icall [.ref ElemKind.top] [.ref (pl v)], .ins (use 0)] = false := by decide +kernel
+
 end SafeCxx
