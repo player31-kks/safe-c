@@ -12,8 +12,8 @@ _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compar
   - [What this relies on](#what-this-relies-on)
   - [Proof](#proof)
 - [Safe C++: spatial safety](#safe-cxx-spatial-safety)
-- [Safe C: temporal safety](#safe-c-temporal-safety)
-- [Safe C: spatial safety](#safe-c-spatial-safety)
+- [Safe C: temporal safety](#c-temporal-safety)
+- [Safe C: spatial safety](#c-spatial-safety)
 - [Other languages that work this way](#other-languages-that-work-this-way)
 - [What is checked at compile time and at run time](#what-is-checked-at-compile-time-and-at-run-time)
 
@@ -702,7 +702,7 @@ fold away at -O2.
 Other indexing is checked at run time by hardened libc++, which `-fsafe-cxx` always turns on, and a failed check
 stops the program at once.
 
-<a id="safe-c-temporal-safety"></a>
+<a id="c-temporal-safety"></a>
 
 ## Safe C: temporal safety
 
@@ -726,7 +726,7 @@ Safe C also refuses `restrict`, because nothing checks its claim that no other p
 Safe C's rules are modeled in Lean too, in [safe-c-lean](../safe-c-lean), with the same limit: the model was written
 from the rules, not from the compiler source.
 
-<a id="safe-c-spatial-safety"></a>
+<a id="c-spatial-safety"></a>
 
 ## Safe C: spatial safety
 
