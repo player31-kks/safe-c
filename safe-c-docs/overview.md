@@ -145,7 +145,7 @@ and 20 are errors that name a replacement (`clang/utils/safe-c/libc/check.sh`).
 
 [The 47 functions that are errors, and what to use instead.](library.md)
 
-Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md), and `arena.h`, whose allocator, reset and free are trusted:
+Where C has no safe way to do something, small headers in [safe-c-std](../safe-c-std) do it, with no unsafe code inside except `thread.h`, whose five trusted functions wrap pthreads (proved against a Lean model, THREADIMPL.md), and `arena.h`, whose allocator, reset and free are trusted, along with the one line in `arena_str` and in `ARENA_REFS` that sets a const length in a fresh block:
 
 | Header | For | Instead of |
 |---|---|---|
