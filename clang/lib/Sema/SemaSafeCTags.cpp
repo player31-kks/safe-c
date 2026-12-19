@@ -121,6 +121,27 @@ static void killRoot(TagFacts &F, const ValueDecl *Root) {
   for (const TagPath &P : Paths)
     forgetFact(F, P);
 }
+// A struct stored at W: forget the tags it may overwrite, those under W and
+// those in a union member that overlaps W. A tag in a sibling field of a
+// struct on W's path (the tag of the union W is a member of) keeps its fact:
+// `e.kind = A; e.a = v;` leaves e.kind known.
+static void killUnder(TagFacts &F, const TagPath &W) {
+  llvm::SmallVector<TagPath, 2> Paths;
+  for (const auto &KV : F) {
+    const TagPath &Q = KV.first;
+    if (Q.Root != W.Root)
+      continue;
+    unsigned K = 0;
+    while (K < Q.Fields.size() && K < W.Fields.size() &&
+           Q.Fields[K] == W.Fields[K])
+      ++K;
+    if (K == Q.Fields.size() || K == W.Fields.size() ||
+        W.Fields[K]->getParent()->isUnion())
+      Paths.push_back(Q);
+  }
+  for (const TagPath &P : Paths)
+    forgetFact(F, P);
+}
 // A tag test narrows the values the tag may hold; whether the member was
 // written since the tag changed stays as it was.
 static void narrowFact(TagFacts &F, const TagPath &P, llvm::APSInt V) {
@@ -240,9 +261,12 @@ static void transfer(const ASTContext &Ctx, const Stmt *St, TagFacts &F,
       }
     }
     // Reassigning a variable, or a struct holding a tag, forgets its tags.
-    if (std::optional<TagPath> P = structPath(L))
-      if (P->Fields.empty() || L->getType()->isRecordType())
+    if (std::optional<TagPath> P = structPath(L)) {
+      if (P->Fields.empty())
         killRoot(F, P->Root);
+      else if (L->getType()->isRecordType())
+        killUnder(F, *P);
+    }
     return;
   }
   if (const auto *UO = dyn_cast<UnaryOperator>(St);
