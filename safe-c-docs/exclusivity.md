@@ -730,12 +730,14 @@ from the rules, not from the compiler source.
 
 Spatial safety means every access stays inside its object. It can be proven at compile time.
 
-- In C, mark a function `__bounds_proven` and every index and pointer access in it is proven in bounds at compile
-  time, with no checks left. If one can't be proven, the compiler emits an error naming the check to add.
-  `-fsafe-c-bounds=proven` does this for every function.
+- Mark a function `__bounds_proven` and every access in it is proven in bounds at compile time, with no checks left.
+  If one can't be proven, the compiler emits an error naming the check to add. In C this covers indexes and pointer
+  accesses, and `-fsafe-c-bounds=proven` does it for every function. In C++ it covers `operator[]`, `front`, `back`
+  and `subspan` on `std::vector`, `std::array`, `std::span`, `std::string` and `std::string_view`, and the libc++
+  bounds checks in the function fold away at -O2.
 - In C++, pointer arithmetic and indexing a C array or raw pointer are refused at compile time. Indexing goes through
-  `std::array`, `std::vector` and `std::span`, and a range is one container's `begin()` and `end()`. A range-for
-  loop can't leave its container.
+  the std containers and views, and a range is one container's `begin()` and `end()`. A range-for loop can't leave its
+  container.
 - Where a bound isn't proven at compile time, the access is checked at run time (Apple's `-fbounds-safety` in C,
   hardened libc++ in C++), and a failed check stops the program at once.
 
@@ -748,5 +750,5 @@ Spatial safety means every access stays inside its object. It can be proven at c
 | Data race | temporal | compile time | compile time |
 | Null dereference | | compile time (`_Nullable` is checked before use) | compile time for a `std::unique_ptr`, `std::shared_ptr` or `std::optional` that may be empty; a raw pointer dereference is checked at run time |
 | Read of an uninitialized local | | compile time | compile time |
-| Out of bounds | spatial | proven at compile time in a `__bounds_proven` function, which is an error if it can't be proven; otherwise checked at run time | pointer arithmetic and indexing a C array or raw pointer are refused at compile time; `std` containers, `std::span` and iterators are checked at run time by hardened libc++ |
+| Out of bounds | spatial | proven at compile time in a `__bounds_proven` function, which is an error if it can't be proven; otherwise checked at run time | the same with `__bounds_proven` for std containers and views; pointer arithmetic and indexing a C array or raw pointer are refused; other indexing is checked at run time by hardened libc++ |
 | Signed overflow, division by zero, shift too far | | stops the program at run time | stops the program at run time |
