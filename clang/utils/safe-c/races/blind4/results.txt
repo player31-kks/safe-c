@@ -29,21 +29,21 @@ REJECT u25_static_local_anon_union.c: 's' can be changed by any thread, so two t
 REJECT u26_static_local_lock_anon.c: 's' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
 HOLE u27_lock_bad_signature.c: ThreadSanitizer: data race 
 REJECT u28_lock_empty_braces.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
-REJECT u29_lock_struct_second_uninit.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT u30_lock_struct_designated_other.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u29_lock_struct_second_uninit.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT u30_lock_struct_designated_other.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT u31_lock_static_init_from_macro_cast.c: 'struct mutex' holds an '_Atomic' or a lock, and copying, assigning or clearing it whole touches them without the atomic operations or the lock; use i
-REJECT u32_lock_in_struct_zero.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT u33_lock_in_struct_no_init.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u32_lock_in_struct_zero.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT u33_lock_in_struct_no_init.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT u34_lock_typedef_no_init.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
 REJECT u35_lock_tentative_then_init.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
 REJECT u36_lock_array_elem_one.c: 'lk' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
-REJECT u37_lock_partial_nested.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT u38_lock_init_wrong_field_order.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u37_lock_partial_nested.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT u38_lock_init_wrong_field_order.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT u39_lock_nested_zero_braces.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
 REJECT u40_lock_designated_field.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
-REJECT u41_lock_array_partial.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT u42_lock_array_designated.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT u43_lock_array_elem_bad.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT u41_lock_array_partial.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT u42_lock_array_designated.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT u43_lock_array_elem_bad.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 HOLE u44_lock_init_enum_const.c: ThreadSanitizer: data race 
 REJECT u45_lock_init_own_macro.c: 'lock' is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT'
 HOLE u46_lock_init_brace_elision.c: ThreadSanitizer: data race 

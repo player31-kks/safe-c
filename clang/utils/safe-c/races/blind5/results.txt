@@ -76,10 +76,10 @@ REJECT v70_cas_expected_atomic.c: incompatible pointer types passing '_Atomic(lo
 REJECT v71_cas_expected_decay.c: this pointer's bounds are not checked by an atomic operation; pass '&variable' or '&s.field', or store it in a '__single' pointer first
 REJECT v72_cas_expected_cast.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
 REJECT v73_atomic_exchange_into_guarded.c: writing variable 'hits' requires holding mutex 'lock' exclusively
-REJECT v74_static_tls_lock_guard.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
-REJECT v75_static_guard_param_lock.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
-REJECT v76_global_guard_tls_struct_field.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT v77_static_local_guard_static_tls.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global loc
+REJECT v74_static_tls_lock_guard.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global loc
+REJECT v75_static_guard_param_lock.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global loc
+REJECT v76_global_guard_tls_struct_field.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT v77_static_local_guard_static_tls.c: 'c' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global loc
 HOLE v78_mach_task_self_write.c: ThreadSanitizer: data race 
 HOLE v79_mach_task_self_write_read.c: ThreadSanitizer: data race 
 HOLE v80_mach_task_self_ptr.c: ThreadSanitizer: data race 

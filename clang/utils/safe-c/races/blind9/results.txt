@@ -85,7 +85,7 @@ REJECT z54_job_fnptr_field_static_local.c: 'c' can be changed by any thread, so 
 NOTSAN z55_const_global_ptr_to_tls.c: p/z55_const_global_ptr_to_tls.c:19:18: error: initializer element is not a compile-time constant
 REJECT z56_const_global_struct_ptr_to_static_local.c: 'cells' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
 REJECT z57_static_local_const_ptr_to_mutable.c: 'cells' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with o
-REJECT z58_guarded_by_tls_lock.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT z58_guarded_by_tls_lock.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT z59_atomic_to_plain_param.c: incompatible pointer types passing '_Atomic(long) *__bidi_indexable' to parameter of type 'long *__single' [-Wincompatible-pointer-types]
 REJECT z60_two_fns_same_named_static_local_lock.c: writing variable 'hits' requires holding mutex 'lk' exclusively
 REJECT z61_requires_shadowed_param.c: writing variable 'hits' requires holding mutex 'lock' exclusively

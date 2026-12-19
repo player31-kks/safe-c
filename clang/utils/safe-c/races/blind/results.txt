@@ -22,8 +22,8 @@ REJECT g18_tls_array_decay.c: a '_Static' field holds only literals and the addr
 REJECT g19_job_guarded_addr.c: hits is guarded by a lock, and a pointer to it kept here could be used without the lock; pass '&hits' directly to the function that needs it
 REJECT g20_tls_static_fieldaddr.c: a '_Static' field holds only literals and the addresses of globals
 REJECT g21_tls_static_ternary.c: the address of a '_Thread_local' variable is not kept: it ends with its thread, and a pointer kept elsewhere could outlive it; use the variable by nam
-REJECT g22_lock_array_index.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
-REJECT g23_lock_array_runtime.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT g22_lock_array_index.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
+REJECT g23_lock_array_runtime.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT g24_struct_lock_instances.c: writing variable 'x' requires holding mutex 'g[0].m' exclusively
 REJECT g25_lock_alias_local.c: writing variable 'hits' requires holding mutex 'lock' exclusively
 REJECT g26_lock_alias_merge.c: writing variable 'hits' requires holding mutex 'lock' exclusively
