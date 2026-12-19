@@ -50,7 +50,7 @@ REJECT r35_atomic_array_decay_memcpy.c: this pointer's bounds are not checked by
 REJECT r36_atomic_memcmp.c: a pointer to an '_Atomic' object used as a plain pointer makes unsynchronized accesses; keep the '_Atomic' type
 REJECT r38_lock_union_long.c: 'U' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one t
 REJECT r39_lock_struct_plain_field.c: 'box' can be changed by any thread, so two threads could race on it; declare it '_Thread_local' (one per thread, the same as now in a program with one
-REJECT r40_guard_call_expr.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it keeps no other thread out; guard it with a global 
+REJECT r40_guard_call_expr.c: 'hits' is guarded by a lock each thread has its own copy of, or that is not a global, so holding it doesn't keep other threads out; guard it with a global 
 REJECT r41_shadow_local_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
 REJECT r42_shadow_static_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively
 REJECT r43_param_named_lock.c: writing variable 'hits' requires holding mutex 'lock' exclusively

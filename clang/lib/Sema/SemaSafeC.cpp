@@ -249,7 +249,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"guard-not-shared", false,
      "%0 is guarded by a lock each thread has its own copy of, or that is not "
      "a "
-     "global, so holding it keeps no other thread out; guard it with a global "
+     "global, so holding it doesn't keep other threads out; guard it with a "
+     "global "
      "lock"},
     {"global-shared", false,
      "%0 can be changed by any thread, so two threads could race on it; "
