@@ -626,6 +626,27 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "with"},
     {"bounds-note-ctype", true,
      "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
+    // Safe C++, in a __bounds_proven function.
+    {"cxx-bounds-index", false, "Safe C++ cannot prove '%0' for '%1'"},
+    {"cxx-bounds-unknown", false,
+     "Safe C++ cannot prove '%0' in bounds: the size of '%1' is not known "
+     "here"},
+    {"cxx-bounds-iter", false,
+     "Safe C++ cannot prove '%0' stays within its container"},
+    {"cxx-bounds-range-for", false,
+     "Safe C++ cannot prove the range-for loop over '%0' stays within it"},
+    {"cxx-bounds-note-check", true, "add '%0' before it"},
+    {"cxx-bounds-note-unknown", true,
+     "Safe C++ follows the size of a local container or parameter, of a "
+     "std::array, and of views built from them; it forgets it at a call that "
+     "may change it (a non-const member, or passing it by non-const "
+     "reference), and does not follow one a reference, pointer or lambda "
+     "capture can reach"},
+    {"cxx-bounds-note-iter", true,
+     "index the container instead ('v[i]' after 'i < v.size()'), or loop over a "
+     "std::span, std::array or string ('for (int x : std::span(v))'): a "
+     "std::vector's iterator checks against its capacity, which the loop "
+     "does not compare with"},
 };
 } // namespace
 

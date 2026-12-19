@@ -4404,7 +4404,18 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // bounds check there is proven here or is an error. It needs every
   // expression in the CFG, which the analyses above asked for under -fsafe-c
   // (thread safety).
-  if (S.getLangOpts().SafeC && safec::boundsProven(D)) {
+  // Safe C++ keeps libc++'s checks (no CodeGen change): the proof is what
+  // lets the optimizer remove them. It runs on a CFG with the edges into
+  // catch handlers, so a change in a try block reaches a use in a handler.
+  if (S.getLangOpts().SafeCXX && !S.getLangOpts().SafeC &&
+      safec::boundsProven(D) && !SafeCXXIsUnsafeFunction(D)) {
+    AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
+    BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
+    BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
+    BoundsAC.getCFGBuildOptions().AddEHEdges = true;
+    BoundsAC.getCFGBuildOptions().EveryElementInTryThrows = true;
+    checkSafeCStaticBounds(S, D, BoundsAC);
+  } else if (S.getLangOpts().SafeC && safec::boundsProven(D)) {
     if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
         P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
       checkSafeCStaticBounds(S, D, AC);

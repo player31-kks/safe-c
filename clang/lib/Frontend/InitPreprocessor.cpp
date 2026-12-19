@@ -1028,6 +1028,13 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
     // As in Safe C: a function or block whose rules are lifted, so it is what
     // to audit.
     Builder.defineMacro("__unsafe", "[[clang::suppress(\"safe-cxx\")]]");
+    // As in Safe C (safec.h): every bounds check in the function must be
+    // proven when it is compiled. libc++ keeps its checks; once proven, the
+    // optimizer removes them.
+    Builder.defineMacro("__bounds_proven",
+                        "__attribute__((annotate(\"safec_bounds_proven\")))");
+    Builder.defineMacro("__bounds_unproven",
+                        "__attribute__((annotate(\"safec_bounds_unproven\")))");
     std::pair<const char *, const char *> Hardening[] = {
         {"_LIBCPP_HARDENING_MODE", "_LIBCPP_HARDENING_MODE_FAST"},
         {"_LIBCPP_ABI_BOUNDED_ITERATORS", "1"},
