@@ -1,4 +1,4 @@
-// expect: points into 'b', which a later call may move or free
+// expect: names a comparator whose parameters are writable
 #include <queue>
 #include <vector>
 // The heap may compare an element with itself: the comparator's two
