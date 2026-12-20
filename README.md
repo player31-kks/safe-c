@@ -10,7 +10,8 @@
 <p align="center">
   <a href="https://safe-c-project.github.io/playground/"><b>Try it in the browser</b></a> ·
   <a href="https://safe-c-project.github.io/docs/install/"><b>Get started</b></a> ·
-  <a href="https://safe-c-project.github.io/docs/"><b>Docs</b></a>
+  <a href="https://safe-c-project.github.io/docs/"><b>Docs</b></a> ·
+  <a href="https://discord.gg/4ncnTQExnV"><b>Discord</b></a>
 </p>
 
 <p align="center"><sub>Currently in alpha · Built on ISO C, ISO C++ and Clang</sub></p>
@@ -59,6 +60,7 @@ Or the [installer script](https://safe-c-project.github.io/docs/install/), or a 
 - [Evidence](https://safe-c-project.github.io/docs/evidence/): CVEs blocked, attack rounds, Lean proofs, real libraries ported
 - [Compared to Fil-C, P3390, Carbon and others](https://safe-c-project.github.io/docs/comparison/)
 - [FAQ](https://safe-c-project.github.io/docs/faq/)
+- [Discord](https://discord.gg/4ncnTQExnV): questions, ports in progress, ideas
 
 Found a memory bug it accepts? [Report it](https://github.com/safe-c-project/safe-c/issues/new?template=hole.md).
 
