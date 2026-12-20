@@ -1841,6 +1841,234 @@ static QualType libraryElementType(ArrayRef<const Expr *> Args) {
   return QualType();
 }
 
+
+// Core rule 6, the unchecked boundary. std calls what it is given with no
+// checked call site, so it may hand one object to two parameters (equal over
+// one range, a heap comparing an element with itself). A body takes its
+// parameters to be apart (core rule 4), so a callable that may be called with
+// two arguments, one of them able to write, may never reach std. Both halves
+// are defined from the language, not from a list of shapes:
+//  - "may be called" is [over.call.object]: every operator(), own or
+//    inherited, plain or template, and every conversion to a pointer or
+//    reference to function, own or inherited.
+//  - "able to write" is a non-const borrow reachable anywhere inside the
+//    parameter's type (deepWritable). A type it cannot see into counts.
+namespace rule6 {
+struct Target {
+  llvm::SmallVector<QualType, 4> Params;
+  bool Variadic = false;
+};
+
+static bool deepWritable(QualType T, QualType Elem,
+                         llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (T.isNull())
+    return true;
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
+  if (T->isReferenceType()) {
+    if (!T.getNonReferenceType().isConstQualified())
+      return true;
+    T = T.getNonReferenceType();
+  }
+  T = T.getUnqualifiedType();
+  if (T->isDependentType()) {
+    // A generic parameter gets the element the library hands it; with none
+    // known it could be anything.
+    if (Elem.isNull())
+      return true;
+    return deepWritable(Elem.getNonReferenceType(), QualType(), Seen);
+  }
+  T = T.getCanonicalType();
+  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
+      T->isFunctionType() || T->isFunctionPointerType() ||
+      T->isFunctionReferenceType())
+    return false;
+  if (T->isPointerType() || T->isArrayType()) {
+    QualType P = T->isPointerType() ? T->getPointeeType()
+                                    : QualType(T->getArrayElementTypeNoTypeQual(), 0);
+    if (!P.isConstQualified())
+      return true;
+    return deepWritable(P.getUnqualifiedType(), QualType(), Seen);
+  }
+  if (lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T))
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return true;
+  if (!Seen.insert(T.getTypePtr()).second)
+    return false;
+  // A std class (optional, pair, tuple, a container, a read-only view) holds
+  // what its type arguments say; a const view's element is still looked into.
+  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      CT && isInStd(CT)) {
+    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          deepWritable(A.getAsType(), QualType(), Seen))
+        return true;
+    return false;
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (deepWritable(B.getType(), QualType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (F->isMutable() || deepWritable(F->getType(), QualType(), Seen))
+      return true;
+  return false;
+}
+
+// Whether a parameter of type T reaches memory the caller has: a reference,
+// a pointer, a view, or a class holding one. A value that holds none (a
+// number, an owned string) is a copy and cannot overlap anything.
+static bool deepBorrows(QualType T, QualType Elem,
+                        llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (T.isNull())
+    return true;
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
+  if (T->isReferenceType())
+    return true;
+  T = T.getUnqualifiedType();
+  if (T->isDependentType())
+    return Elem.isNull() ? true
+                         : deepBorrows(Elem.getNonReferenceType(), QualType(),
+                                       Seen);
+  T = T.getCanonicalType();
+  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
+      T->isFunctionType() || T->isFunctionPointerType())
+    return false;
+  if (T->isPointerType() || lifetimes::isPointerLikeType(T))
+    return true;
+  if (T->isArrayType())
+    return deepBorrows(QualType(T->getArrayElementTypeNoTypeQual(), 0),
+                       QualType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return true;
+  if (!Seen.insert(T.getTypePtr()).second)
+    return false;
+  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      CT && isInStd(CT)) {
+    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          deepBorrows(A.getAsType(), QualType(), Seen))
+        return true;
+    return false;
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (deepBorrows(B.getType(), QualType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (deepBorrows(F->getType(), QualType(), Seen))
+      return true;
+  return false;
+}
+
+static void addFunctionType(QualType FT, llvm::SmallVectorImpl<Target> &Out) {
+  FT = FT.getCanonicalType();
+  if (FT->isPointerType() || FT->isReferenceType())
+    FT = FT->getPointeeType();
+  if (const auto *FPT = FT->getAs<FunctionProtoType>()) {
+    Target T;
+    T.Params.append(FPT->param_type_begin(), FPT->param_type_end());
+    T.Variadic = FPT->isVariadic();
+    Out.push_back(T);
+  } else if (FT->isFunctionType() || FT->isDependentType()) {
+    Out.push_back({{QualType(), QualType()}, true});
+  }
+}
+
+static void callTargets(const CXXRecordDecl *RD,
+                        llvm::SmallVectorImpl<Target> &Out,
+                        llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || !Seen.insert(RD).second)
+    return;
+  for (const Decl *D : RD->decls()) {
+    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+      D = FTD->getTemplatedDecl();
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+        MD && MD->getOverloadedOperator() == OO_Call) {
+      Target T;
+      for (const ParmVarDecl *P : MD->parameters())
+        T.Params.push_back(P->getType());
+      T.Variadic = MD->isVariadic();
+      Out.push_back(T);
+    } else if (const auto *CD = dyn_cast<CXXConversionDecl>(D)) {
+      QualType CT = CD->getConversionType();
+      if (CT->isDependentType() || CT->isFunctionPointerType() ||
+          CT->isFunctionReferenceType() ||
+          (CT->isReferenceType() &&
+           CT->getPointeeType()->isFunctionPointerType()))
+        addFunctionType(CT->isReferenceType() &&
+                                CT->getPointeeType()->isFunctionPointerType()
+                            ? CT->getPointeeType()
+                            : CT,
+                        Out);
+    }
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    callTargets(B.getType()->getAsCXXRecordDecl(), Out, Seen);
+}
+
+// True when T, given to std as a template argument, could be called by std
+// with one object as two arguments one of which writes.
+static bool aliasUnsafe(QualType T, QualType Elem, unsigned Depth = 0) {
+  if (T.isNull() || Depth > 8)
+    return false;
+  T = T.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  llvm::SmallVector<Target, 4> Targets;
+  if (T->isFunctionPointerType() || T->isFunctionType()) {
+    addFunctionType(T, Targets);
+  } else if (const auto *RD = T->getAsCXXRecordDecl()) {
+    // A std wrapper (std::function<bool(A&, B&)>, reference_wrapper<F>)
+    // calls what its type arguments name.
+    if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+        CT && isInStd(CT)) {
+      for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
+        if (A.getKind() == TemplateArgument::Type) {
+          QualType AT = A.getAsType();
+          const auto *ARD = AT->getAsCXXRecordDecl();
+          bool Callable = AT->isFunctionType() || AT->isFunctionPointerType() ||
+                          (ARD && !isInStd(ARD));
+          if (Callable && aliasUnsafe(AT, Elem, Depth + 1))
+            return true;
+        }
+      return false;
+    }
+    // std's own function objects (std::ranges::less, std::plus) are std
+    // code, covered by std's contract like its algorithms.
+    if (isInStd(RD))
+      return false;
+    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+    callTargets(RD, Targets, Seen);
+  }
+  for (const Target &Tg : Targets) {
+    // Overlap needs two parameters that reach memory (a pack or a C
+    // variadic may be any number of them), one of them able to write.
+    llvm::SmallPtrSet<const Type *, 8> Seen;
+    unsigned Reaching = Tg.Variadic ? 2 : 0;
+    bool Writes = Tg.Variadic && Tg.Params.empty();
+    for (QualType P : Tg.Params) {
+      Seen.clear();
+      if (!deepBorrows(P, Elem, Seen))
+        continue;
+      Reaching += !P.isNull() && P->getAs<PackExpansionType>() ? 2 : 1;
+      Seen.clear();
+      Writes |= deepWritable(P, Elem, Seen);
+    }
+    if (Reaching >= 2 && Writes)
+      return true;
+  }
+  return false;
+}
+} // namespace rule6
+
 // The call operators a callable object offers: a lambda's, generic or not,
 // and a class's own operator() overloads and templates (their patterns, so
 // instantiations the library makes later are judged too).
@@ -1879,11 +2107,14 @@ static bool hasAliasUnsafeCallableArg(QualType T) {
       T.getNonReferenceType()->getAsCXXRecordDecl());
   if (!CTSD || !isInStd(CTSD))
     return false;
+  QualType Elem;
   for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray())
-    if (A.getKind() == TemplateArgument::Type)
-      if (const auto *RD = A.getAsType()->getAsCXXRecordDecl();
-          RD && !isInStd(RD) && isAliasUnsafeCallable(RD))
+    if (A.getKind() == TemplateArgument::Type) {
+      if (Elem.isNull())
+        Elem = A.getAsType();
+      else if (rule6::aliasUnsafe(A.getAsType(), Elem))
         return true;
+    }
   return false;
 }
 
@@ -3163,6 +3394,69 @@ private:
   // they may change what they capture by reference; the lifetime analysis
   // checks those places against the call's other arguments.
   llvm::SmallPtrSet<const LambdaExpr *, 4> AlgorithmLambdas;
+  // A std class given a comparator that writes through two parameters
+  // (WritableComparatorType), reported once per type.
+  llvm::SmallPtrSet<const Type *, 4> AliasUnsafeTypesSeen;
+
+  // Every way such a type comes to exist is checked, not only a variable
+  // of it: a temporary, a deduced type, a name handed to make_unique. The
+  // comparator's own body takes its parameters to be apart, which holds only
+  // if no std class may call it with one object twice.
+  // A std function template given a callable: the callable is one of its
+  // template arguments, however it was spelled or deduced.
+  void checkRule6Call(const CallExpr *CE) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (!FD || !isInStd(FD) || S.getSourceManager().isInSystemHeader(
+                                   CE->getBeginLoc()))
+      return;
+    const TemplateArgumentList *TA = FD->getTemplateSpecializationArgs();
+    if (!TA)
+      return;
+    llvm::SmallVector<const Expr *, 4> Args(CE->arguments());
+    QualType Elem = libraryElementType(Args);
+    for (const TemplateArgument &A : TA->asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          rule6::aliasUnsafe(A.getAsType(), Elem)) {
+        if (!AliasUnsafeCallsSeen.insert(CE).second)
+          return;
+        // Handed as an argument: name the algorithm and the callable.
+        QualType Want = A.getAsType().getCanonicalType().getUnqualifiedType();
+        for (const Expr *Arg : Args) {
+          QualType AT = Arg->getType().getNonReferenceType()
+                            .getCanonicalType().getUnqualifiedType();
+          if (AT->isFunctionType())
+            AT = S.Context.getPointerType(AT);
+          if (AT != Want)
+            continue;
+          const FunctionDecl *Callee = calledFunction(Arg);
+          if (!Callee)
+            if (const auto *RD = AT->getAsCXXRecordDecl()) {
+              llvm::SmallVector<const FunctionDecl *, 2> Ops;
+              callOperators(RD, Ops);
+              if (!Ops.empty())
+                Callee = Ops.front();
+            }
+          refuseWritableCallback(S, Arg, FD, Callee);
+          return;
+        }
+        refuse(S, CE->getBeginLoc(), Rule::WritableComparatorType,
+               {A.getAsType().getAsString()});
+        return;
+      }
+  }
+  llvm::SmallPtrSet<const CallExpr *, 4> AliasUnsafeCallsSeen;
+
+  void checkAliasUnsafeType(QualType T, SourceLocation Loc,
+                            const std::string &Name) {
+    if (Loc.isInvalid() || S.getSourceManager().isInSystemHeader(Loc) ||
+        !hasAliasUnsafeCallableArg(T))
+      return;
+    const Type *Key =
+        T.getNonReferenceType().getCanonicalType().getUnqualifiedType()
+            .getTypePtr();
+    if (AliasUnsafeTypesSeen.insert(Key).second)
+      refuse(S, Loc, Rule::WritableComparatorType, {Name});
+  }
   // A condition variable wait's predicate. Waits stand only at the start of
   // a monitor method, where no borrow exists yet, so it may change this.
   llvm::SmallPtrSet<const LambdaExpr *, 4> CVPredicates;
@@ -4246,6 +4540,8 @@ public:
   bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
     checkInternalName(TL.getTypePtr()->getTemplateName().getAsTemplateDecl(),
                       TL.getBeginLoc());
+    checkAliasUnsafeType(TL.getType(), TL.getBeginLoc(),
+                         TL.getType().getAsString());
     return true;
   }
 
@@ -4333,9 +4629,7 @@ public:
       ArgvSpanVars.insert(VD);
     if (isNamedLambda(VD))
       return true;
-    if (hasAliasUnsafeCallableArg(VD->getType()))
-      refuse(S, VD->getLocation(), Rule::WritableComparatorType,
-             {nameOf(VD)});
+    checkAliasUnsafeType(VD->getType(), VD->getLocation(), nameOf(VD));
     // A sink is written in place as a call's argument, so the call's overlap
     // check sees the container it appends to next to the other arguments.
     if (isGrowingIterator(stdRecordName(VD->getType().getNonReferenceType())))
@@ -6410,25 +6704,18 @@ public:
           bool Bad = false;
           for (QualType PT : FPT->param_types())
             Bad |= isWritableParamType(PT, Elem);
+          // Two arguments, one writable: core rule 6 (checkRule6Call).
           if (Bad && Proj)
             refuse(S, Args[I]->getBeginLoc(), Rule::FunctionTakingWritableReferencesHandedLibrary);
-          else if (Bad && (FPT->getNumParams() >= 2 || FPT->isVariadic()))
-            refuseWritableCallback(S, Args[I], FD, calledFunction(Args[I]));
           continue;
         }
+        // Two arguments, one writable: core rule 6 (checkRule6Call). What
+        // is left here is a projection, called on one object at a time.
         for (const FunctionDecl *Op : Ops)
-          if ((Proj || Op->getNumParams() >= 2 ||
-               llvm::any_of(Op->parameters(),
-                            [](const ParmVarDecl *P) {
-                              return P->isParameterPack();
-                            })) &&
+          if (Proj &&
               llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
                 return isWritableParamType(P->getType(), Elem);
               })) {
-            if (!Proj) {
-              refuseWritableCallback(S, Args[I], FD, Op);
-              break;
-            }
             ban(S, Args[I]->getBeginLoc(),
                 "a projection taking a writable reference",
                 "the library may pass the same object twice (nth_element "
@@ -6709,6 +6996,7 @@ public:
 
   bool VisitCallExpr(CallExpr *CE) {
     checkUnsafeBufferUsageCallee(CE->getDirectCallee(), CE->getBeginLoc());
+    checkRule6Call(CE);
     checkUnseenMultiBorrow(CE);
     noteStdinUse(CE);
     // An immediately called lambda cannot outlive its captures.
@@ -6822,6 +7110,8 @@ public:
     return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr *CE) {
+    checkAliasUnsafeType(CE->getType(), CE->getBeginLoc(),
+                         CE->getType().getAsString());
     // An inherited constructor is checked as the one it forwards to.
     const CXXConstructorDecl *Ctor =
         lifetimes::getSafeCXXTargetConstructor(CE->getConstructor());
