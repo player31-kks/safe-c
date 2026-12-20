@@ -903,7 +903,9 @@ static bool algorithmWritesInputs(const FunctionDecl *FD,
     return true;
   // The object of std::ranges::all_of(...) is no callable it is given.
   for (unsigned I = 0; I < Args.size(); ++I)
-    if (getParamForArg(*FD, I) && callableMayWriteArgs(Args[I]->getType()))
+    if (getParamForArg(*FD, I) &&
+        callableMayWriteArgs(Args[I]->getType(),
+                             safeCXXLibraryElementType(Args)))
       return true;
   return false;
 }
@@ -3954,7 +3956,7 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
       if (AlgName.empty() || !P)
         return false;
       QualType T = P->getType().getNonReferenceType();
-      if (callableMayWriteArgs(T))
+      if (callableMayWriteArgs(T, safeCXXLibraryElementType(Args)))
         return true;
       const auto *RD = T->getAsCXXRecordDecl();
       return ResultIntoElements && RD &&

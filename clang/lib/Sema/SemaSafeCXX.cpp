@@ -1631,6 +1631,9 @@ static std::string readOnlySignature(Sema &S, const FunctionDecl *FD) {
     QualType T = Param->getType();
     std::string Spelled;
     if (!isWritableParamType(T)) {
+      // Writable deeper inside (std::optional<std::span<T>>): no one-word fix.
+      if (lifetimes::safeCXXTypeCanWrite(T, QualType()))
+        return "";
       Spelled = Print(T);
     } else if (T->isReferenceType()) {
       Spelled = Print(T.getNonReferenceType().withConst()) + " &";
@@ -1854,173 +1857,46 @@ static QualType libraryElementType(ArrayRef<const Expr *> Args) {
 //  - "able to write" is a non-const borrow reachable anywhere inside the
 //    parameter's type (deepWritable). A type it cannot see into counts.
 namespace rule6 {
-struct Target {
-  llvm::SmallVector<QualType, 4> Params;
-  bool Variadic = false;
-};
-
+using Target = lifetimes::SafeCXXCallTarget;
 static bool deepWritable(QualType T, QualType Elem,
-                         llvm::SmallPtrSetImpl<const Type *> &Seen) {
-  if (T.isNull())
-    return true;
-  if (const auto *PE = T->getAs<PackExpansionType>())
-    T = PE->getPattern();
-  if (T->isReferenceType()) {
-    if (!T.getNonReferenceType().isConstQualified())
-      return true;
-    T = T.getNonReferenceType();
-  }
-  T = T.getUnqualifiedType();
-  if (T->isDependentType()) {
-    // A generic parameter gets the element the library hands it; with none
-    // known it could be anything.
-    if (Elem.isNull())
-      return true;
-    return deepWritable(Elem.getNonReferenceType(), QualType(), Seen);
-  }
-  T = T.getCanonicalType();
-  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
-      T->isFunctionType() || T->isFunctionPointerType() ||
-      T->isFunctionReferenceType())
-    return false;
-  if (T->isPointerType() || T->isArrayType()) {
-    QualType P = T->isPointerType() ? T->getPointeeType()
-                                    : QualType(T->getArrayElementTypeNoTypeQual(), 0);
-    if (!P.isConstQualified())
-      return true;
-    return deepWritable(P.getUnqualifiedType(), QualType(), Seen);
-  }
-  if (lifetimes::isPointerLikeType(T) && !viewPointsAtConst(T))
-    return true;
-  const auto *RD = T->getAsCXXRecordDecl();
-  if (!RD)
-    return true;
-  if (!Seen.insert(T.getTypePtr()).second)
-    return false;
-  // A std class (optional, pair, tuple, a container, a read-only view) holds
-  // what its type arguments say; a const view's element is still looked into.
-  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-      CT && isInStd(CT)) {
-    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
-      if (A.getKind() == TemplateArgument::Type &&
-          deepWritable(A.getAsType(), QualType(), Seen))
-        return true;
-    return false;
-  }
-  RD = RD->getDefinition();
-  if (!RD)
-    return true;
-  for (const CXXBaseSpecifier &B : RD->bases())
-    if (deepWritable(B.getType(), QualType(), Seen))
-      return true;
-  for (const FieldDecl *F : RD->fields())
-    if (F->isMutable() || deepWritable(F->getType(), QualType(), Seen))
-      return true;
-  return false;
+                         llvm::SmallPtrSetImpl<const Type *> &) {
+  return lifetimes::safeCXXTypeCanWrite(T, Elem);
 }
-
-// Whether a parameter of type T reaches memory the caller has: a reference,
-// a pointer, a view, or a class holding one. A value that holds none (a
-// number, an owned string) is a copy and cannot overlap anything.
 static bool deepBorrows(QualType T, QualType Elem,
-                        llvm::SmallPtrSetImpl<const Type *> &Seen) {
-  if (T.isNull())
-    return true;
-  if (const auto *PE = T->getAs<PackExpansionType>())
-    T = PE->getPattern();
-  if (T->isReferenceType())
-    return true;
-  T = T.getUnqualifiedType();
-  if (T->isDependentType())
-    return Elem.isNull() ? true
-                         : deepBorrows(Elem.getNonReferenceType(), QualType(),
-                                       Seen);
-  T = T.getCanonicalType();
-  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
-      T->isFunctionType() || T->isFunctionPointerType())
-    return false;
-  if (T->isPointerType() || lifetimes::isPointerLikeType(T))
-    return true;
-  if (T->isArrayType())
-    return deepBorrows(QualType(T->getArrayElementTypeNoTypeQual(), 0),
-                       QualType(), Seen);
-  const auto *RD = T->getAsCXXRecordDecl();
-  if (!RD)
-    return true;
-  if (!Seen.insert(T.getTypePtr()).second)
-    return false;
-  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-      CT && isInStd(CT)) {
-    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
-      if (A.getKind() == TemplateArgument::Type &&
-          deepBorrows(A.getAsType(), QualType(), Seen))
-        return true;
-    return false;
-  }
-  RD = RD->getDefinition();
-  if (!RD)
-    return true;
-  for (const CXXBaseSpecifier &B : RD->bases())
-    if (deepBorrows(B.getType(), QualType(), Seen))
-      return true;
-  for (const FieldDecl *F : RD->fields())
-    if (deepBorrows(F->getType(), QualType(), Seen))
-      return true;
-  return false;
+                        llvm::SmallPtrSetImpl<const Type *> &) {
+  return lifetimes::safeCXXTypeReachesMemory(T, Elem);
 }
-
 static void addFunctionType(QualType FT, llvm::SmallVectorImpl<Target> &Out) {
-  FT = FT.getCanonicalType();
-  if (FT->isPointerType() || FT->isReferenceType())
-    FT = FT->getPointeeType();
-  if (const auto *FPT = FT->getAs<FunctionProtoType>()) {
-    Target T;
-    T.Params.append(FPT->param_type_begin(), FPT->param_type_end());
-    T.Variadic = FPT->isVariadic();
-    Out.push_back(T);
-  } else if (FT->isFunctionType() || FT->isDependentType()) {
-    Out.push_back({{QualType(), QualType()}, true});
-  }
+  lifetimes::safeCXXFunctionTypeTargets(FT, Out);
 }
-
 static void callTargets(const CXXRecordDecl *RD,
                         llvm::SmallVectorImpl<Target> &Out,
-                        llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
-  RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || !Seen.insert(RD).second)
-    return;
-  for (const Decl *D : RD->decls()) {
-    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
-      D = FTD->getTemplatedDecl();
-    if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
-        MD && MD->getOverloadedOperator() == OO_Call) {
-      Target T;
-      for (const ParmVarDecl *P : MD->parameters())
-        T.Params.push_back(P->getType());
-      T.Variadic = MD->isVariadic();
-      Out.push_back(T);
-    } else if (const auto *CD = dyn_cast<CXXConversionDecl>(D)) {
-      QualType CT = CD->getConversionType();
-      if (CT->isDependentType() || CT->isFunctionPointerType() ||
-          CT->isFunctionReferenceType() ||
-          (CT->isReferenceType() &&
-           CT->getPointeeType()->isFunctionPointerType()))
-        addFunctionType(CT->isReferenceType() &&
-                                CT->getPointeeType()->isFunctionPointerType()
-                            ? CT->getPointeeType()
-                            : CT,
-                        Out);
-    }
+                        llvm::SmallPtrSetImpl<const CXXRecordDecl *> &) {
+  lifetimes::safeCXXCallTargets(RD, Out);
+}
+
+static bool targetAliasUnsafe(const Target &Tg, QualType Elem) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  unsigned Reaching = Tg.Variadic ? 2 : 0;
+  bool Writes = Tg.Variadic && Tg.Params.empty();
+  for (QualType P : Tg.Params) {
+    if (!deepBorrows(P, Elem, Seen))
+      continue;
+    Reaching += !P.isNull() && P->getAs<PackExpansionType>() ? 2 : 1;
+    Writes |= deepWritable(P, Elem, Seen);
   }
-  for (const CXXBaseSpecifier &B : RD->bases())
-    callTargets(B.getType()->getAsCXXRecordDecl(), Out, Seen);
+  return Reaching >= 2 && Writes;
 }
 
 // True when T, given to std as a template argument, could be called by std
 // with one object as two arguments one of which writes.
 static bool aliasUnsafe(QualType T, QualType Elem, unsigned Depth = 0) {
-  if (T.isNull() || Depth > 8)
+  if (T.isNull())
     return false;
+  // Template arguments nest finitely; this only stops a runaway, and
+  // counts what it stops at as a callable that may alias.
+  if (Depth > 64)
+    return true;
   T = T.getNonReferenceType().getCanonicalType().getUnqualifiedType();
   llvm::SmallVector<Target, 4> Targets;
   if (T->isFunctionPointerType() || T->isFunctionType()) {
@@ -2034,8 +1910,10 @@ static bool aliasUnsafe(QualType T, QualType Elem, unsigned Depth = 0) {
         if (A.getKind() == TemplateArgument::Type) {
           QualType AT = A.getAsType();
           const auto *ARD = AT->getAsCXXRecordDecl();
+          // Any class is looked into: a std wrapper's own arguments
+          // (reference_wrapper<function<...>>) are judged in turn.
           bool Callable = AT->isFunctionType() || AT->isFunctionPointerType() ||
-                          (ARD && !isInStd(ARD));
+                          ARD;
           if (Callable && aliasUnsafe(AT, Elem, Depth + 1))
             return true;
         }
@@ -2048,23 +1926,11 @@ static bool aliasUnsafe(QualType T, QualType Elem, unsigned Depth = 0) {
     llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
     callTargets(RD, Targets, Seen);
   }
-  for (const Target &Tg : Targets) {
-    // Overlap needs two parameters that reach memory (a pack or a C
-    // variadic may be any number of them), one of them able to write.
-    llvm::SmallPtrSet<const Type *, 8> Seen;
-    unsigned Reaching = Tg.Variadic ? 2 : 0;
-    bool Writes = Tg.Variadic && Tg.Params.empty();
-    for (QualType P : Tg.Params) {
-      Seen.clear();
-      if (!deepBorrows(P, Elem, Seen))
-        continue;
-      Reaching += !P.isNull() && P->getAs<PackExpansionType>() ? 2 : 1;
-      Seen.clear();
-      Writes |= deepWritable(P, Elem, Seen);
-    }
-    if (Reaching >= 2 && Writes)
+  // Overlap needs two parameters that reach memory (a pack or a C variadic
+  // may be any number of them), one of them able to write.
+  for (const Target &Tg : Targets)
+    if (targetAliasUnsafe(Tg, Elem))
       return true;
-  }
   return false;
 }
 } // namespace rule6
@@ -3413,7 +3279,25 @@ private:
     if (!TA)
       return;
     llvm::SmallVector<const Expr *, 4> Args(CE->arguments());
-    QualType Elem = libraryElementType(Args);
+    // A generic parameter gets an element of one of the ranges. With ranges
+    // of different element types, which one it gets is not known, so it is
+    // judged as able to write (no element type).
+    QualType Elem;
+    for (const Expr *A : Args) {
+      // A container named only by reference is not instantiated yet, and
+      // its value_type cannot be read until it is.
+      QualType AT = A->getType().getNonReferenceType();
+      if (AT->getAsCXXRecordDecl() && !AT->isDependentType())
+        (void)S.isCompleteType(CE->getBeginLoc(), AT);
+      if (QualType E = libraryElementType({A}); !E.isNull()) {
+        if (Elem.isNull())
+          Elem = E;
+        else if (E != Elem) {
+          Elem = QualType();
+          break;
+        }
+      }
+    }
     for (const TemplateArgument &A : TA->asArray())
       if (A.getKind() == TemplateArgument::Type &&
           rule6::aliasUnsafe(A.getAsType(), Elem)) {
@@ -3431,10 +3315,15 @@ private:
           const FunctionDecl *Callee = calledFunction(Arg);
           if (!Callee)
             if (const auto *RD = AT->getAsCXXRecordDecl()) {
-              llvm::SmallVector<const FunctionDecl *, 2> Ops;
-              callOperators(RD, Ops);
-              if (!Ops.empty())
-                Callee = Ops.front();
+              llvm::SmallVector<rule6::Target, 4> Targets;
+              lifetimes::safeCXXCallTargets(RD, Targets);
+              for (const rule6::Target &Tg : Targets)
+                if (rule6::targetAliasUnsafe(Tg, Elem)) {
+                  const auto *MD = dyn_cast_or_null<CXXMethodDecl>(Tg.Decl);
+                  if (MD && MD->getOverloadedOperator() == OO_Call)
+                    Callee = MD;
+                  break;
+                }
             }
           refuseWritableCallback(S, Arg, FD, Callee);
           return;

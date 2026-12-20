@@ -1,4 +1,4 @@
-// expect: cannot use 'views' because the result of 'views.begin()' borrows it as non-const
+// expect: with the same element as both arguments
 // A callable that writes through its arguments, passed to a std algorithm that hands it
 // two views of the same element (or one already borrowed). Rust refuses the borrows.
 #include <algorithm>

@@ -1,4 +1,4 @@
-// expect: cannot use 'rows' as non-const because 'saved' borrows it as const
+// expect: 'saved' points into 'rows', which a later call may move or free before
 // A callable that writes through its arguments, passed to a std algorithm that hands it
 // two views of the same element (or one already borrowed). Rust refuses the borrows.
 #include <algorithm>

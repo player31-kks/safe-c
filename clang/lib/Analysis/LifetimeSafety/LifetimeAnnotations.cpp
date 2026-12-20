@@ -1943,54 +1943,226 @@ bool isStdCallableWrapperType(const CXXRecordDecl *RD) {
 }
 
 
-static bool signatureWritesArgs(const FunctionProtoType *FPT) {
-  return llvm::any_of(FPT->getParamTypes(), [](QualType P) {
-    return P->isReferenceType() &&
-           !P.getNonReferenceType().isConstQualified();
-  });
-}
-
-// Each call operator of RD and of its bases, a template's pattern included
-// (a generic lambda's auto& is a non-const reference before deduction).
-static bool recordCallOperators(const CXXRecordDecl *RD, bool &Any,
-                                unsigned Depth = 0) {
-  RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD)
-    return false;
-  // Too deep to follow: assume a call operator down there can write.
-  if (Depth > 8)
-    return Any = true;
-  for (const Decl *D : RD->decls()) {
-    const auto *FD = dyn_cast<FunctionDecl>(D);
-    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
-      FD = FTD->getTemplatedDecl();
-    if (const auto *USD = dyn_cast<UsingShadowDecl>(D))
-      FD = USD->getTargetDecl()->getAsFunction();
-    if (!FD || FD->getOverloadedOperator() != OO_Call)
-      continue;
-    Any = true;
-    if (const auto *FPT = FD->getType()->getAs<FunctionProtoType>();
-        !FPT || signatureWritesArgs(FPT))
+// The shared definitions: a callable's call targets, and a type that can
+// write or reaches memory (see LifetimeAnnotations.h).
+static bool canWrite(QualType T, QualType Elem,
+                         llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (T.isNull())
+    return true;
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
+  if (T->isReferenceType()) {
+    if (!T.getNonReferenceType().isConstQualified())
       return true;
+    T = T.getNonReferenceType();
   }
+  T = T.getUnqualifiedType();
+  if (T->isDependentType()) {
+    // A generic parameter gets the element the library hands it; with none
+    // known it could be anything.
+    if (Elem.isNull())
+      return true;
+    return canWrite(Elem.getNonReferenceType(), QualType(), Seen);
+  }
+  T = T.getCanonicalType();
+  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
+      T->isFunctionType() || T->isFunctionPointerType() ||
+      T->isFunctionReferenceType())
+    return false;
+  if (T->isPointerType() || T->isArrayType()) {
+    QualType P = T->isPointerType() ? T->getPointeeType()
+                                    : QualType(T->getArrayElementTypeNoTypeQual(), 0);
+    if (!P.isConstQualified())
+      return true;
+    return canWrite(P.getUnqualifiedType(), QualType(), Seen);
+  }
+  if (isPointerLikeType(T) && !isSafeCXXReadOnlyView(T))
+    return true;
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return true;
+  if (!Seen.insert(T.getTypePtr()).second)
+    return false;
+  // A std class (optional, pair, tuple, a container, a read-only view) holds
+  // what its type arguments say; a const view's element is still looked into.
+  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      CT && isInStd(CT)) {
+    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          canWrite(A.getAsType(), QualType(), Seen))
+        return true;
+    return false;
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return true;
   for (const CXXBaseSpecifier &B : RD->bases())
-    if (recordCallOperators(B.getType()->getAsCXXRecordDecl(), Any, Depth + 1))
+    if (canWrite(B.getType(), QualType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (F->isMutable() || canWrite(F->getType(), QualType(), Seen))
       return true;
   return false;
 }
 
-bool callableMayWriteArgs(QualType T) {
+// Whether a parameter of type T reaches memory the caller has: a reference,
+// a pointer, a view, or a class holding one. A value that holds none (a
+// number, an owned string) is a copy and cannot overlap anything.
+static bool reachesMemory(QualType T, QualType Elem,
+                        llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (T.isNull())
+    return true;
+  if (const auto *PE = T->getAs<PackExpansionType>())
+    T = PE->getPattern();
+  if (T->isReferenceType())
+    return true;
+  T = T.getUnqualifiedType();
+  if (T->isDependentType())
+    return Elem.isNull() ? true
+                         : reachesMemory(Elem.getNonReferenceType(), QualType(),
+                                       Seen);
+  T = T.getCanonicalType();
+  if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
+      T->isFunctionType() || T->isFunctionPointerType())
+    return false;
+  if (T->isPointerType() || isPointerLikeType(T))
+    return true;
+  if (T->isArrayType())
+    return reachesMemory(QualType(T->getArrayElementTypeNoTypeQual(), 0),
+                       QualType(), Seen);
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return true;
+  if (!Seen.insert(T.getTypePtr()).second)
+    return false;
+  if (const auto *CT = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+      CT && isInStd(CT)) {
+    for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
+      if (A.getKind() == TemplateArgument::Type &&
+          reachesMemory(A.getAsType(), QualType(), Seen))
+        return true;
+    return false;
+  }
+  RD = RD->getDefinition();
+  if (!RD)
+    return true;
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (reachesMemory(B.getType(), QualType(), Seen))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (reachesMemory(F->getType(), QualType(), Seen))
+      return true;
+  return false;
+}
+
+void safeCXXFunctionTypeTargets(QualType FT, llvm::SmallVectorImpl<SafeCXXCallTarget> &Out) {
+  FT = FT.getCanonicalType();
+  if (FT->isPointerType() || FT->isReferenceType())
+    FT = FT->getPointeeType();
+  if (const auto *FPT = FT->getAs<FunctionProtoType>()) {
+    SafeCXXCallTarget T;
+    T.Params.append(FPT->param_type_begin(), FPT->param_type_end());
+    T.Variadic = FPT->isVariadic();
+    Out.push_back(T);
+  } else if (FT->isFunctionType() || FT->isDependentType()) {
+    Out.push_back({{QualType(), QualType()}, true});
+  }
+}
+
+static void callTargetsOf(const CXXRecordDecl *RD,
+                          llvm::SmallVectorImpl<SafeCXXCallTarget> &Out,
+                          llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Seen) {
+  RD = RD ? RD->getDefinition() : nullptr;
+  if (!RD || !Seen.insert(RD).second)
+    return;
+  for (const Decl *D : RD->decls()) {
+    if (const auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+      D = FTD->getTemplatedDecl();
+    if (const auto *MD = dyn_cast<CXXMethodDecl>(D);
+        MD && MD->getOverloadedOperator() == OO_Call) {
+      SafeCXXCallTarget T;
+      for (const ParmVarDecl *P : MD->parameters())
+        T.Params.push_back(P->getType());
+      T.Variadic = MD->isVariadic();
+      T.Decl = MD;
+      Out.push_back(T);
+    } else if (const auto *CD = dyn_cast<CXXConversionDecl>(D)) {
+      QualType CT = CD->getConversionType();
+      size_t Before = Out.size();
+      if (CT->isDependentType() || CT->isFunctionPointerType() ||
+          CT->isFunctionReferenceType() ||
+          (CT->isReferenceType() &&
+           CT->getPointeeType()->isFunctionPointerType()))
+        safeCXXFunctionTypeTargets(CT->isReferenceType() &&
+                                CT->getPointeeType()->isFunctionPointerType()
+                            ? CT->getPointeeType()
+                            : CT,
+                        Out);
+      for (size_t I = Before; I < Out.size(); ++I)
+        Out[I].Decl = CD;
+    }
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    callTargetsOf(B.getType()->getAsCXXRecordDecl(), Out, Seen);
+}
+
+void safeCXXCallTargets(const CXXRecordDecl *RD,
+                        llvm::SmallVectorImpl<SafeCXXCallTarget> &Out) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  callTargetsOf(RD, Out, Seen);
+}
+bool safeCXXTypeCanWrite(QualType T, QualType Elem) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return canWrite(T, Elem, Seen);
+}
+bool safeCXXTypeReachesMemory(QualType T, QualType Elem) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return reachesMemory(T, Elem, Seen);
+}
+
+// A parameter that can write anything reachable inside it: a non-const
+// reference, or a view, pointer or class holding a writable borrow at any
+// depth (std::span<T> by value, std::optional<std::span<T>>).
+static bool signatureWritesArgs(const FunctionProtoType *FPT,
+                                QualType Elem = QualType()) {
+  return FPT->isVariadic() ||
+         llvm::any_of(FPT->getParamTypes(), [&](QualType P) {
+           return safeCXXTypeCanWrite(P, Elem);
+         });
+}
+
+QualType safeCXXLibraryElementType(ArrayRef<const Expr *> Args) {
+  QualType Elem;
+  for (const Expr *A : Args) {
+    const auto *RD = A->getType().getNonReferenceType()->getAsCXXRecordDecl();
+    if (!RD || !RD->hasDefinition())
+      continue;
+    for (const NamedDecl *ND :
+         RD->lookup(&RD->getASTContext().Idents.get("value_type")))
+      if (const auto *TD = dyn_cast<TypedefNameDecl>(ND)) {
+        QualType E = TD->getUnderlyingType().getCanonicalType();
+        if (Elem.isNull())
+          Elem = E;
+        else if (E != Elem)
+          return QualType();
+        break;
+      }
+  }
+  return Elem;
+}
+
+bool callableMayWriteArgs(QualType T, QualType Elem) {
   T = T.getNonReferenceType();
   if (const auto *PT = T->getAs<PointerType>())
     T = PT->getPointeeType();
   if (const auto *FPT = T->getAs<FunctionProtoType>())
-    return signatureWritesArgs(FPT);
+    return signatureWritesArgs(FPT, Elem);
   // std::invoke(pm, obj) calls a non-const member on obj; a data member
   // pointer only reads.
   if (const auto *MPT = T->getAs<MemberPointerType>()) {
     const auto *FPT = MPT->getPointeeType()->getAs<FunctionProtoType>();
     return FPT && (!FPT->getMethodQuals().hasConst() ||
-                   signatureWritesArgs(FPT));
+                   signatureWritesArgs(FPT, Elem));
   }
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
@@ -2003,20 +2175,17 @@ bool callableMayWriteArgs(QualType T) {
       if (const auto *FPT = TS->getTemplateArgs()[0]
                                 .getAsType()
                                 ->getAs<FunctionProtoType>())
-        return signatureWritesArgs(FPT);
-  bool Any = false;
-  if (recordCallOperators(RD, Any))
-    return true;
-  // A class with no call operator in sight (only a conversion to a function
-  // pointer) cannot be judged by its signature.
-  return !Any && llvm::any_of(RD->getDefinition()
-                                  ? RD->getDefinition()->decls()
-                                  : RD->decls(),
-                              [](const Decl *D) {
-                                const auto *CD = dyn_cast<CXXConversionDecl>(D);
-                                return CD && CD->getConversionType()
-                                                 ->isFunctionPointerType();
-                              });
+        return signatureWritesArgs(FPT, Elem);
+  // Every way to call it ([over.call.object]): each operator() and each
+  // conversion to a function pointer or reference, own or inherited.
+  llvm::SmallVector<SafeCXXCallTarget, 4> Targets;
+  safeCXXCallTargets(RD, Targets);
+  return llvm::any_of(Targets, [&](const SafeCXXCallTarget &T) {
+    return (T.Variadic && T.Params.empty()) ||
+           llvm::any_of(T.Params, [&](QualType P) {
+             return safeCXXTypeCanWrite(P, Elem);
+           });
+  });
 }
 bool isSafeCXXLibraryCallable(const FunctionDecl *FD) {
   if (!FD || isInStlNamespace(FD) ||
