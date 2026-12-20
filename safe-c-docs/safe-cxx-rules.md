@@ -190,6 +190,11 @@ it); write the iterator form. Any other output (`s.begin() + 1`, another contain
   sorts, compares or moves) is checked as if the library might pass one object as two arguments:
   - writing through one parameter while using another is refused; take parameters by value or as views of const
     (`std::span<const T>`);
+  - every way the object can be called is checked: its own or inherited `operator()`, and a conversion to a function
+    pointer or reference, own or inherited. A parameter can write if a non-const reference, pointer or view is
+    anywhere inside its type (`std::optional<std::span<T>>`, a struct holding a span). A type the checker cannot see
+    into, or a callable wrapped in another library type (`std::reference_wrapper<std::function<...>>`), counts as
+    one that can write;
   - where the library assigns the result back over an argument (`std::transform` in place, `std::accumulate`,
     `std::reduce`, `std::ranges::fold_left`, the scans), returning a reference or view into an argument is refused;
     return by value. Projections (`std::ranges::sort(v, {}, &P::name)`), `std::max` and `std::min` may return
