@@ -78,7 +78,7 @@ This fork prohibits unsafe standard library functions, adds Clang-specific owner
 ### C++
 C++ is more expressive than C with things like `std::unique_ptr`, RAII, and containers. However it's still possible to have dangling references, use after free, and other memory safety issues. Avoiding these sharp edges relies on careful code authoring.
 
-Safe C++ (`-fsafe-cxx`) accepts only the subset of C++ it can prove safe. It leveragesg existing clang-specific features such as `[[clang::lifetimebound]]` and `[[gsl::Pointer]]`. It also extends them to express how long a borrow
+Safe C++ (`-fsafe-cxx`) accepts only the subset of C++ it can prove safe. It builds on existing clang-specific features such as `[[clang::lifetimebound]]` and `[[gsl::Pointer]]`. It also extends them to express how long a borrow
 lives where needed (like in a struct that stores references or views) with Clang-specific lifetime attributes
 (`[[clang::lifetime_params]]`, `[[clang::lifetime]]`, `[[clang::lifetimes]]`).
 
@@ -508,8 +508,10 @@ safety.
 #### What's the difference between the borrow checker and lifetimes?
 The borrow checker is the part of the compiler that rejects unsafe borrows. Lifetimes are the information it works
 from: how long each reference is used and what it points into. Inside a function the compiler works lifetimes out on
-its own; across function boundaries you sometimes write them, as in Rust (see
-[What needs annotations](#what-needs-annotations-and-what-doesnt)). The borrow checker rejects two kinds of bug:
+its own. At a call it assumes a returned reference points into every reference argument, and you narrow that with
+`[[clang::lifetimebound]]` on the parameter it really points into, the way Rust uses `'a` (see
+[What needs annotations](#what-needs-annotations-and-what-doesnt) and [Lifetimes](adoption-cxx.md#lifetimes)). The
+borrow checker rejects two kinds of bug:
 
 - A reference that outlives what it points to. Stock Clang warns about some of these; Safe C++ makes every one an error.
 - A reference used after what it points into was freed or moved, for example by a `push_back` that reallocates. Rust
@@ -528,8 +530,10 @@ r = 5;
 
 
 #### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
-Safe C++ invalidates a borrow wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
-[How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
+Within a function, mutable borrows can coexist as in ordinary C++, and a borrow is invalidated wherever its memory may be
+freed or moved. At a call, arguments can't overlap if either is mutable, because the callee can't see what its caller
+holds. [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to
+Rust.
 
 #### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
 In [Why Safety Profiles Failed](https://www.circle-lang.org/draft-profiles.html), Sean Baxter argues there's no realistic static
