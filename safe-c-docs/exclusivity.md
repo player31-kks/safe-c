@@ -5,7 +5,7 @@ _How Safe C and Safe C++ prevent use after free and out-of-bounds access, compar
 - [Temporal safety](#temporal-safety)
   - [Safe C++](#cxx-temporal-safety)
     - [1. All memory access is explicit and analyzable](#1-all-memory-access-is-explicit-and-analyzable)
-    - [2. A mutable borrow is exclusive](#2-a-mutable-borrow-is-exclusive)
+    - [2. Borrows that meet at a call don't overlap](#2-borrows-that-meet-at-a-call-dont-overlap)
     - [3. Borrows are invalidated when their memory may be freed or moved](#3-borrows-are-invalidated-when-their-memory-may-be-freed-or-moved)
     - [4. Borrows carry the lifetimes of what they borrow from](#4-borrows-carry-the-lifetimes-of-what-they-borrow-from)
     - [Compared with Rust](#compared-with-rust)
@@ -34,7 +34,7 @@ refused. Every other pointer, reference, iterator or view is a borrow, and a bor
 
 1. **All memory access is explicit and analyzable.** A function reaches memory only through its arguments and through
    globals that are never freed or moved: constants, `std::atomic` numbers and `thread_local` numbers.
-2. **A mutable borrow is exclusive.** Two borrows handed to the same function, constructor, container or lambda
+2. **Borrows that meet at a call don't overlap.** Two borrows handed to the same function, constructor, container or lambda
    can't overlap when one of them can write. Every caller is checked, so the callee never has to check for overlap.
 3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis in each function invalidates
    every borrow of memory that a call may free or move. `push_back` invalidates every reference into the vector.
@@ -132,17 +132,17 @@ int visit() {
 
 [Open in the Safe C++ playground](https://safe-c-project.github.io/playground/#lang=cpp&code=d.Rc7BbsIwDAbgu5_iF1xaaQJxbVlfBYXUNNZSR0pc0Dbt3RFttt0s2_9n70V9XEbG2VmaxQ-0_-sUy6LTQHQ8In10cHhkMYYPTicusMDQZb5yfoPynTNumblg5jnlTyo2dt2mnkVtQBAr_T_mkxbDFNPVxZqvMm2jFdiewJSZ7VW8Yxc4xrTriUQNdyliTYtvwnrgcGPz4eLGsTm1PQGZbcmKYs7EX7wrtn7T_IqHIl_ctG1PP5s4O9EK1my98dp4Ag)
 
-#### 2. A mutable borrow is exclusive
+#### 2. Borrows that meet at a call don't overlap
 
 Aliasing is when one piece of memory can be reached two ways, like `int &r = v[0];`. It becomes a bug once one
-way frees or moves the memory: `v.push_back(3)` may reallocate, and then `r` points at freed memory. Exclusivity
-prevents it: while a mutable borrow of some memory exists, nothing else may use that memory, so nothing else can
-free it.
+way frees or moves the memory: `v.push_back(3)` may reallocate, and then `r` points at freed memory.
 
-Rust and Safe C++ both put this in the type. `&mut T`, and a reference, pointer, iterator or view without `const`, are
-mutable borrows; `&T` and `const` ones are shared borrows, and any number of them may overlap. Rust calls this the
-law of exclusivity, and in both languages a borrow checker enforces it at compile time. The default differs: Rust's plain `&` is shared and C++'s is exclusive,
-so a C++ function that only reads should take `const`.
+Rust prevents it with the law of exclusivity: while a `&mut` borrow exists, nothing else may use that memory.
+Safe C++ doesn't apply that law everywhere. Inside a function, mutable borrows may coexist as in ordinary C++, and
+rule 3 ends a borrow where its memory may be freed or moved. Exclusivity is enforced where a function can't see what
+its caller holds: two borrows handed to the same function, constructor, container or lambda can't overlap if either
+is mutable. A reference, pointer, iterator or view is mutable unless it is `const` all the way down, so a function
+that only reads should take `const`.
 
 <!-- example: 2 -->
 **Two arguments alias.** `out` and `in` are the same string, so `push_back` may move the buffer the loop is reading: a use after free.
@@ -624,7 +624,7 @@ them and refuses when inference isn't enough.
 | Rule | Same in both | Safe C++ accepts more | Rust accepts more | The fix when refused |
 |---|---|---|---|---|
 | 1. All memory access is explicit and analyzable | mutable globals refused, atomics allowed | | a struct holding a reference is one line (`Holder<'a>`); Safe C++ needs `[[clang::lifetime_params]]`, `[[clang::lifetime]]` and a constructor | pass the global as a parameter, or make it const; mark the field that borrows, or store an owning value or an index |
-| 2. A mutable borrow is exclusive | same answers for every case in the table; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
+| 2. Borrows that meet at a call don't overlap | same answers at a call; a callback can't write through what it's handed | | | pass the object once; give a callback const or by-value parameters |
 | 3. Borrows are invalidated when their memory may be freed or moved | using a reference after `push_back` is refused | writing another element while holding a reference (`v[1] = 7`); inserting into a list or map | | take the borrow again after the call |
 | 4. Borrows carry the lifetimes of what they borrow from | returning a borrow of a local is refused | no lifetime to write when the body is in the same file | a declaration in another file names in its signature the argument it borrows from; Safe C++ assumes all of them unless marked | `[[clang::lifetimebound]]` on the declaration; `[[clang::lifetime_params]]` on a class holding two borrows that die at different times |
 
@@ -638,7 +638,9 @@ can't miscompile it.
 
 #### Without a new reference type
 
-Safe C++ uses ordinary C++ references, pointers, iterators and views. Four things make that work:
+Rust puts lifetimes in its reference types (`&'a T`), and Carbon ties pointers to the places they point into. C++
+code can't change its types without breaking every caller, so Safe C++ keeps ordinary C++ references, pointers,
+iterators and views, and puts the same facts in Clang attributes and a table. Four things make that work:
 
 1. **Mutable unless `const` all the way down.** A Rust reference can write only if it is `&mut`. A C++ reference can
    write unless it is `const`, so a missing `const` causes a refusal, never a hole. But `const` in C++ is shallow, so
@@ -671,7 +673,8 @@ The standard library doesn't follow a single convention. Some iterator pairs mus
 reference is tied to only some arguments, and `map::insert(hint, value)` needs a hint from that same map. Safe C++
 handles each kind without annotations in your code. Which standard library calls may free or move memory is built into
 the compiler, as Rust's standard library marks it with `&mut self`. Facts about other libraries' types, such as which
-are views or may cross threads, go in an [API notes](https://clang.llvm.org/docs/APINotes.html) file next to the
+are views, may cross threads, or which methods may free or move elements (the `SafeCXXEffect` key:
+`reads`, `keeps-elements`, `invalidates`), go in an [API notes](https://clang.llvm.org/docs/APINotes.html) file next to the
 library's headers, written once per library.
 
 | Code | Safe C++ | How |
@@ -693,6 +696,10 @@ hide from the analysis, or break an assumption the rules rely on:
   borrow. Both need `const` to mean nothing is written.
 - **Unions, `reinterpret_cast` and C casts.** They let the same bytes be read as another type, such as an integer as a
   pointer, which no borrow tracking can follow. So C++'s strict aliasing rule never comes up.
+- **Code compiled without `-fsafe-cxx`.** A call is checked against the callee's signature, so the callee's body
+  must be checked too: every function a safe file calls is defined in a safe file, is in the standard library table,
+  or is `__unsafe` with its lifetimes written out. Rust has the same assumption: code outside the checker is
+  `unsafe`.
 - **Hand-written copy and move assignment.** The standard library may assign an object to itself, and an operator
   that frees before it copies then reads freed memory. `= default` is always correct.
 
@@ -701,19 +708,24 @@ races. The full list is in [Safe C++ rules](safe-cxx-rules.md).
 
 #### Proof
 
-The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem `program_sound` proves them
+The core rules are modeled in Lean in [safe-c-lean](../safe-c-lean/SafeCxx). The theorem
+[`program_sound`](https://github.com/safe-c-project/safe-c/blob/main/safe-c-lean/SafeCxx/Compose.lean) proves them
 sound together: a program whose functions all pass the checker never uses memory that was freed or moved. The proof is
 by induction on call depth. Each function is proved sound assuming two things of its caller: an argument that can write
 doesn't overlap any other argument, and borrows stay alive for the call. Every call the checker accepts is proved to meet
 both for the callee.
 
-The proof covers rules 2 and 3, values holding several views, range-for loops, and a lambda passed straight to an
-algorithm. The rest is checked by tests, thousands of generated programs with ASan deciding which are real bugs:
-returned borrows (rule 4) and view classes; rule 1 (globals, `shared_ptr`, threads); the callback contract (rule 2);
-and branches and loops other than range-for.
+The proof covers rules 2 and 3, values holding several views, range-for loops, a lambda passed straight to an
+algorithm, and a callback the library may hand the same object twice ([`recipients_sound`](https://github.com/safe-c-project/safe-c/blob/main/safe-c-lean/SafeCxx/Recv.lean)). The
+rest is checked by tests, thousands of generated programs with ASan deciding which are real bugs: returned borrows
+(rule 4) and view classes; rule 1 (globals, `shared_ptr`, threads); and branches and loops other than range-for.
 
 The model was written from the rules, not from the compiler source. It proves the rules sound, not that the compiler
-implements them exactly. It assumes the standard library does what its specification says.
+implements them exactly. It assumes two things the compiler decides: which parameters can write (a borrow without
+`const` all the way down, at any depth inside the parameter's type), and which calls may free or move memory (the
+standard library table and `SafeCXXEffect` notes). It also assumes the standard library does what its specification
+says. The most recent soundness holes were in those two decisions, not in the rules, and each decision now refuses
+what it can't classify.
 
 <a id="c-temporal-safety"></a>
 
@@ -723,7 +735,7 @@ Safe C enforces the same four rules, in terms of owners (`_Owned` pointers) and 
 
 1. **All memory access is explicit and analyzable.** A global can't hold a pointer unless the pointer is `const`, so a
    function reaches memory only through its arguments.
-2. **A mutable borrow is exclusive.** At a call, two arguments can't reach the same owner if the call may change one,
+2. **Borrows that meet at a call don't overlap.** At a call, two arguments can't reach the same owner if the call may change one,
    and `restrict` is refused, because nothing checks its claim that no other pointer reaches the memory.
 3. **Borrows are invalidated when their memory may be freed or moved.** Freeing or replacing what an object owns
    invalidates every borrow into it: reading `p` after `free(_Take(b->d))` is refused.
@@ -764,7 +776,9 @@ can't be proven, the compiler emits an error naming the check to add. The libc++
 fold away at -O2.
 
 Other indexing is checked at run time by hardened libc++, which `-fsafe-cxx` always turns on, and a failed check
-stops the program at once.
+stops the program at once. Google turned hardened libc++ on across its production servers and measured an average
+0.30% slowdown ([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html);
+[Chandler Carruth on how that cost came down](https://chandlerc.blog/posts/2024/11/story-time-bounds-checking/)).
 
 <a id="c-spatial-safety"></a>
 
@@ -781,6 +795,11 @@ Other accesses are checked at run time by Apple's `-fbounds-safety`, and a faile
 Rust ties exclusivity to the type `&mut`. Safe C++ invalidates borrows at operations that may free memory and checks
 exclusivity at calls. So do these:
 
+- **Carbon** ([memory safety intro](https://github.com/carbon-language/carbon-lang/discussions/8302)) makes the same
+  choice about exclusivity: mutable pointers may coexist, and a container's methods are marked with the places they
+  invalidate (`invalidate(^Elts)`), like Safe C++'s standard library table and `SafeCXXEffect`. Carbon puts places
+  in its types, where Safe C++ uses attributes. Carbon also accepts `Swap(ref vec[i], ref vec[j])`, which Safe C++
+  refuses at the call, as Swift does.
 - **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
   mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
   call, as rule 2 refuses `g(v[0], v[1])`.
