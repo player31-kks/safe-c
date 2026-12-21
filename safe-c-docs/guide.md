@@ -536,24 +536,15 @@ holds. [How Safe C/C++ achieves temporal and spatial memory safety](memory-safet
 Rust.
 
 #### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
-In [Why Safety Profiles Failed](https://www.circle-lang.org/draft-profiles.html), Sean Baxter argues there's no realistic static
-analysis that can check a call to `std::sort`: both iterators must come from the same container, be in order, and not
-dangle, and none of that is in the types. So in his proposal `sort` has to be marked with a new `unsafe` keyword. For
-any two iterators he's right. We don't try to check any two iterators. We only allow the
-forms we can prove and refuse the rest. This is the general answer to
-[Rice's theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem), which says no analysis can decide for
-every program whether it is safe. Safe C/C++ is an opinionated subset that refuses what it can't prove, so some safe
-programs need a rewrite, and an unsafe one should never get through. For `sort`:
+For arbitrary C++, yes: by [Rice's theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem), no analysis can decide
+for every program whether it is safe. So Safe C++ restricts the language and adds rules: it accepts only forms it can
+prove safe and refuses the rest. The design trades false positives (safe code that needs a rewrite) for no missed
+bugs.
 
-- Both ends have to be `v.begin(), v.end()` of the same container, or you pass the whole range: `std::ranges::sort(v)`.
-  `std::sort(v1.begin(), v2.end())` and `std::sort(v.end(), v.begin())` are compile errors.
-- Dangling is the borrow checker's job. An iterator borrows its container, so `push_back` between taking the iterators
-  and calling `sort` is a compile error.
-- Your own templates that take an iterator pair get the same rule.
-
-The downside is that a template that forwards its own `first, last` to `std::sort` is refused, even if every caller is fine.
-Pass the range instead. Examples with compiler output: [different containers](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/01-sort-mixed-containers),
-[reversed](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/02-sort-reversed), [dangling](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/03-sort-dangling), [templates](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/04-template-checked-from-body).
+The requirements the types don't carry are written into the compiler as contracts for each standard library function.
+For `std::sort`, both iterators must be `v.begin(), v.end()` of one container (or pass the range,
+`std::ranges::sort(v)`), and a `push_back` between taking them and calling `sort` invalidates them. Your own
+libraries can declare the same contracts in [API notes](adoption-cxx.md#libraries-you-dont-control).
 
 #### Why a Clang fork, and not a plugin?
 A few parts have to live in the compiler:
