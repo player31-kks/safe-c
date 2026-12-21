@@ -557,12 +557,15 @@ Most of what a port adds is plain C or C++ that the compiler verifies as safe: n
 | sqlite | 171,327 | 10,477 | +5,965 | **82%** | 12.7% | 0.5% | 1.2% | 3.6% |
 | zstd | 19,834 | 1,475 | +498 | **63%** | 34.0% | 0.3% | 0.3% | 2.2% |
 
-### Isn't `std::sort(first, last)` impossible to check?
+### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
 In [Why Safety Profiles Failed](https://www.circle-lang.org/draft-profiles.html), Sean Baxter argues there's no realistic static
 analysis that can check a call to `std::sort`: both iterators must come from the same container, be in order, and not
 dangle, and none of that is in the types. So in his proposal `sort` has to be marked with a new `unsafe` keyword. For
 any two iterators he's right. We don't try to check any two iterators. We only allow the
-forms we can prove and refuse the rest:
+forms we can prove and refuse the rest. This is the general answer to
+[Rice's theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem), which says no analysis can decide for
+every program whether it is safe. Safe C/C++ is an opinionated subset that refuses what it can't prove, so some safe
+programs need a rewrite, and an unsafe one should never get through. For `sort`:
 
 - Both ends have to be `v.begin(), v.end()` of the same container, or you pass the whole range: `std::ranges::sort(v)`.
   `std::sort(v1.begin(), v2.end())` and `std::sort(v.end(), v.begin())` are compile errors.
