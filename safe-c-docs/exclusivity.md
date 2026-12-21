@@ -796,9 +796,7 @@ Rust ties exclusivity to the type `&mut`. Safe C++ invalidates borrows at operat
 exclusivity at calls. So do these:
 
 - **Carbon** ([memory safety intro](https://github.com/carbon-language/carbon-lang/discussions/8302)) makes the same
-  choice about exclusivity: mutable pointers may coexist, and a container's methods are marked with the places they
-  invalidate (`invalidate(^Elts)`), like Safe C++'s standard library table and `SafeCXXEffect`. Carbon puts places
-  in its types, where Safe C++ uses attributes.
+  choice: mutable pointers may coexist, and operations that may free or move memory say what they invalidate.
 - **Swift** enforces exclusive access to memory ([SE-0176](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md)),
   mostly at `inout` arguments, with no lifetime annotations in ordinary code. It refuses `swap(&a[0], &a[1])` at the
   call, as rule 2 refuses `g(v[0], v[1])`.
