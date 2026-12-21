@@ -476,13 +476,9 @@ every path at compile time, before the program runs. They work well together: ke
 that is not yet under `-fsafe-c` or `-fsafe-cxx`, and inside `__unsafe` blocks.
 
 #### Does this add anything over clang-tidy or the Clang static analyzer?
-Yes. clang-tidy and the Clang static analyzer find patterns that are often bugs. The static analyzer follows each path
-separately and inlines calls, so its running time can grow as O(2^n). It stops at a fixed limit, and whatever it didn't reach is
-silently skipped. Safe C checks each function on its own against the signatures of what it calls, and merges paths
-where they meet (30 `if`s in a row: about 60 steps instead of 2^30, about a billion paths). It also has ownership,
-lifetime and bounds annotations the analyzers don't. Anything it can't prove safe stays an error instead of being
-silently skipped, so a file that compiles under `-fsafe-c` or `-fsafe-cxx` doesn't have these bugs outside its
-`__unsafe` blocks.
+Yes. Those tools look for patterns that are often bugs, and the static analyzer gives up silently on paths past its
+limit. Safe C/C++ checks every function, and whatever it can't prove safe is an error, so a file that compiles under
+`-fsafe-c` or `-fsafe-cxx` doesn't have these bugs outside its `__unsafe` blocks.
 
 #### How is this different from P3390 (Sean Baxter's Safe C++)?
 In short, P3390 adds to the language to achieve safety, while `-fsafe-cxx` restricts the language to achieve
