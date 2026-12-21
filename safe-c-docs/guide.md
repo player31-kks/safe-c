@@ -516,7 +516,7 @@ its own; across function boundaries you sometimes write them, as in Rust (see
 
 - A reference that outlives what it points to. Stock Clang warns about some of these; Safe C++ makes every one an error.
 - A reference used after what it points into was freed or moved, for example by a `push_back` that reallocates. Rust
-  prevents this with exclusivity; Safe C++ ends the borrow at the `push_back`, so a later use is an error.
+  prevents this with exclusivity; Safe C++ invalidates the borrow at the `push_back`, so a later use is an error.
 
 ```cpp
 std::string_view name() { std::string s = load(); return s; }
@@ -531,7 +531,7 @@ r = 5;
 
 
 #### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
-A borrow ends wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
+Safe C++ invalidates a borrow wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
 [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
 
 #### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
