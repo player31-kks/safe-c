@@ -179,7 +179,8 @@ Safe C++ ([all the rules](safe-cxx-rules.md)):
 - Fields and containers hold owning types or checked view classes, not bare references.
 - One writer or many readers: two references to the same object can't be used to write and read at once ([temporal memory safety](exclusivity.md)).
 - No use after move, and no `*p` on a pointer or optional that may be null without a check.
-- Indexing and iterators are bounds checked by hardened libc++.
+- Indexing and iterators are bounds checked by hardened libc++, which Google runs across its production servers at
+  an average 0.30% cost ([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html)).
 - No mutable globals. A thread gets only what it owns, and shares data through a locked class, an atomic or a `std::shared_ptr<const T>`.
 - Anything the compiler can't check goes in `__unsafe`.
 
@@ -342,6 +343,10 @@ More in [Adopting Safe C](adoption.md) (the four levels a file goes through) and
 
 Most of the checks happen at compile time and add nothing to the binary. The only run-time checks are bounds checks the
 compiler can't prove away, plus traps for a few kinds of undefined behavior.
+
+In Safe C++ the bounds checks are hardened libc++, which Google turned on across its production servers at an average
+0.30% cost ([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html)). The table below is measured on our own ports, mostly C, where Safe C also
+checks indexing through raw pointers.
 
 <p align="center">
   <a href="assets/speed-safety.svg"><img src="assets/speed-safety.svg" alt="Memory safety and speed: Python, TypeScript, Java, Go and Fil-C are memory safe but 1.5 to 100 times slower than C; Rust is safe at 1 to 1.2 times; Safe C++ is safe at 1 to 1.08 times and Safe C at 1 to 1.5 times, measured on the ports; C and C++ run at C speed unchecked." width="900"></a>

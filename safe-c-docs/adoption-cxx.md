@@ -13,7 +13,8 @@
 | Link with other files | same ABI, when both sides use the same libc++ settings ([details](safe-cxx.md#abi)) |
 | Decide you don't like it | drop the flag; the file is standard C++, and other compilers ignore the attributes |
 
-Run-time bounds checks come from hardened libc++, so build with libc++.
+Run-time bounds checks come from hardened libc++, so build with libc++. Google runs hardened libc++ across its
+production servers at an average 0.30% cost ([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html)).
 
 ## Most common rewrites
 

@@ -75,7 +75,9 @@ The borrow checker follows every borrow to its owner:
   refused, and so is `std::swap(v[i], v[j])` (two elements of one vector); swap them with
   `std::iter_swap(v.begin() + i, v.begin() + j)`, whose iterators are bounds-checked.
 
-Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. Signed integer
+Bounds are checked at run time by hardened libc++, and a failed check stops the program at once. It is the
+production standard library, not a debug mode: Google runs it across its servers at an average 0.30% cost
+([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html)). Signed integer
 overflow, division by zero and a shift by too much stop the program too; unsigned arithmetic wraps, as in standard C++.
 Reading a local before it is written, falling off the end of a non-void function, and an operation the compiler can see
 is undefined (dividing by a constant zero, shifting by a constant too large, dereferencing a null constant) are errors;
