@@ -509,10 +509,14 @@ safety.
 ### How it works
 
 #### What's the difference between the borrow checker and lifetimes?
-- **Lifetimes** check that what a reference points to lives long enough. Stock Clang warns about some of these cases;
-  Safe C++ makes every one an error.
-- **The borrow checker** checks that what a reference points into isn't freed or moved while the reference is in use,
-  for example by a `push_back` that reallocates. Safe C++ adds this check.
+The borrow checker is the part of the compiler that rejects unsafe borrows. Lifetimes are the information it works
+from: how long each reference is used and what it points into. Inside a function the compiler works lifetimes out on
+its own; across function boundaries you sometimes write them, as in Rust (see
+[What needs annotations](#what-needs-annotations-and-what-doesnt)). The borrow checker rejects two kinds of bug:
+
+- A reference that outlives what it points to. Stock Clang warns about some of these; Safe C++ makes every one an error.
+- A reference used after what it points into was freed or moved, for example by a `push_back` that reallocates. Rust
+  prevents this with exclusivity; Safe C++ ends the borrow at the `push_back`, so a later use is an error.
 
 ```cpp
 std::string_view name() { std::string s = load(); return s; }
@@ -525,7 +529,6 @@ r = 5;
 // error: 'r' points into 'v', which a later call may move or free before 'r' is used
 ```
 
-Both work inside a function with no annotations. For annotations across function calls, see [What needs annotations](#what-needs-annotations-and-what-doesnt).
 
 #### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
 A borrow ends wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
