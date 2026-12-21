@@ -3221,7 +3221,7 @@ void FactsGenerator::handleSafeCXXOutParamFlow(const FunctionDecl *FD,
     // it to that: Rust's `'s: 'out`), so only those arguments flow there.
     if (!Narrow && Checked && !isa<CXXConstructorDecl>(Def))
       if (const ParmVarDecl *To = getParamForArg(*Def, I);
-          To && isCaptureByTarget(Def, To)) {
+          To && isSafeCXXOutParam(Def, To)) {
         const ParmVarDecl *From = getParamForArg(*Def, J);
         return From && capturesInto(Def, From, To);
       }
@@ -3956,7 +3956,9 @@ void FactsGenerator::handleSafeCXXViewContainerCall(
       if (AlgName.empty() || !P)
         return false;
       QualType T = P->getType().getNonReferenceType();
-      if (callableMayWriteArgs(T, safeCXXLibraryElementType(Args)))
+      // Only a call that can store a borrow puts one into the elements;
+      // writing plain data through a view it is given does not.
+      if (callableMayStoreBorrows(T, safeCXXLibraryElementType(Args)))
         return true;
       const auto *RD = T->getAsCXXRecordDecl();
       return ResultIntoElements && RD &&

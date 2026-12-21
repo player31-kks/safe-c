@@ -106,7 +106,7 @@ int narrow(const std::string &keep) {
 // Refused: storing a parameter not marked for out.
 void unmarked(std::vector<std::string_view> &out,
               std::string_view s [[clang::lifetime_capture_by(out)]],
-              std::string_view u) { // expected-error {{this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter}}
+              std::string_view u) { // expected-error {{this re-points the caller's view, reference or iterator at a borrow of something the signature}}
   out.push_back(u);
 }
 
@@ -166,8 +166,9 @@ int temporary() {
 void by_value(std::vector<std::string_view> out, // expected-error {{a [[clang::lifetime_capture_by]] target that is a parameter taken by value is not}}
               std::string_view s [[clang::lifetime_capture_by(out)]]) {}
 
-// Refused: without the attribute, the parameter rule stays.
-void no_mark(std::vector<std::string_view> &out, // expected-error {{parameter 'out' lets the function re-point the caller's reference, pointer, view or}}
+// Accepted: without the attribute the body is checked, and this one stores
+// nothing into out.
+void no_mark(std::vector<std::string_view> &out,
              std::string_view s) {}
 
 // Refused: the argument overlaps the container.
@@ -203,10 +204,8 @@ int this_dies() {
 }
 
 // Safe C++ fix notes.
-// expected-note@51 {{mark the parameter it comes from [[clang::lifetime_capture_by(target)]]}}
-// expected-note@51 {{or store a copy}}
-// expected-note@112 {{return the new view or iterator instead}}
-// expected-note@112 {{or mark the parameters it stores [[clang::lifetime_capture_by(out)]]}}
+// expected-note@51 {{mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]}}
+// expected-note@51 {{or return the new view instead, or store a copy}}
 
 // Safe C++ fix notes.
 // expected-note@108 {{take it by non-const reference}}

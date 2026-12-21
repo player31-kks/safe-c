@@ -305,7 +305,7 @@ struct Holder {
 // A user-written awaiter, even under a library promise that awaits anything.
 struct Mine {
   bool await_ready() const { return true; }
-  template <class H> void await_suspend(H) const {} // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{a parameter whose type holds a borrow inside a class is not allowed; the checker cannot}}
+  template <class H> void await_suspend(H) const {} // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{holds a borrow inside a class that doesn't declare lifetime parameters}} expected-note {{use your own class with [[clang::lifetime_params(a)]]}}
   int await_resume() const { return 1; }
 };
 lib::open_task user_awaiter() {
@@ -313,7 +313,7 @@ lib::open_task user_awaiter() {
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
+  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
   return h.address() ? 1 : 0; // expected-error {{'address' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 
@@ -369,6 +369,7 @@ safe::task<int> index_loop(const std::vector<std::string> &v) {
 // expected-note@154 {{await a safe::task<T> from <safe/task.hpp>}}
 // expected-note@164 {{pass what it needs as parameters}}
 // expected-note@150 {{take the reference, view or iterator as a parameter of its own}}
+// expected-note@158 {{use your own class with [[clang::lifetime_params(a)]]}}
 
 //--- only-tasks.cpp
 // A hard error stops the later checks, so this one is on its own.

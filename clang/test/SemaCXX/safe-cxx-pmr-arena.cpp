@@ -196,9 +196,9 @@ Holder storeInStruct() {
   return h;
 }
 
-std::vector<std::pmr::vector<int>> storeInStdVector() { // expected-error {{returning a class that holds a reference, pointer, view or iterator is}}
+std::vector<std::pmr::vector<int>> storeInStdVector() { // expected-error {{returning a class that holds a reference, pointer, view or iterator and}} expected-note {{use your own class with [[clang::lifetime_params(a)]]}}
   std::pmr::monotonic_buffer_resource arena;
-  std::vector<std::pmr::vector<int>> out; // expected-error {{'out' holds a borrow inside a class; the checker cannot follow a borro}} expected-error {{a temporary of a class that holds a borrow is not allowed in Safe C++;}}
+  std::vector<std::pmr::vector<int>> out; // expected-error {{'out' holds a borrow inside a class that doesn't declare lifetime parameters}} expected-error {{a temporary of a class that holds a borrow is not allowed in Safe C++;}}
   std::pmr::vector<int> v(&arena);
   out.push_back(std::move(v));
   return out;

@@ -370,7 +370,7 @@ public:
     const ParmVarDecl *Target = nullptr;
     if (const auto *PE = dyn_cast<ParamEscapeFact>(OEF);
         PE && Fn && AST.getLangOpts().SafeCXX &&
-        isCaptureByTarget(Fn, PE->getParam()))
+        isSafeCXXOutParam(Fn, PE->getParam()))
       Target = PE->getParam();
     auto MovedAtEscape = MovedLoans.getMovedLoans(OEF);
     for (LoanID LID : EscapedLoans) {
@@ -946,7 +946,7 @@ public:
     const ParmVarDecl *P = PB ? PB->getParmVarDecl() : nullptr;
     if (!Fn || !P || !AST.getLangOpts().SafeCXX ||
         !L->getAccessPath().getElements().empty() ||
-        !P->getType()->isReferenceType() || !isCaptureByTarget(Fn, P))
+        !P->getType()->isReferenceType() || !isSafeCXXOutParam(Fn, P))
       return false;
     OriginList *Own = FactMgr.getOriginMgr().getOrCreateList(P);
     return Own && Own->getOuterOriginID() == OID;

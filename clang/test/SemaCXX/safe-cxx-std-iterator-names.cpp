@@ -31,3 +31,4 @@ int sneaky() {
 // expected-note@6 {{use a standard container, algorithm or other listed alternative}}
 // expected-note@6 {{keep the reference, view or iterator in a variable of its own}}
 // expected-note@6 {{use a standard container, algorithm or other listed alternative}}
+// expected-note@6 {{use your own class with [[clang::lifetime_params(a)]]}}

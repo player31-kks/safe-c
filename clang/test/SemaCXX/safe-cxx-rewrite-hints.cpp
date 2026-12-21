@@ -42,7 +42,7 @@ void two_containers_ok(std::vector<S> &v, std::vector<S> &w) { v[0] = w[1]; }
 
 // The pair<iterator, bool> try_emplace and insert return holds a borrow.
 void try_emplace_bind(std::map<int, S> &m, int k, S val) {
-  auto [it, ok] = m.try_emplace(k, val); // expected-error {{'' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} \
+  auto [it, ok] = m.try_emplace(k, val); // expected-error {{'' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives}} \
                                          // expected-error {{a temporary of a class that holds a borrow is not allowed in Safe C++; keep only the bool: write 'bool inserted = m.try_emplace(k, val).second;' instead, and look the element up afterwards with find}}
   (void)it;
   (void)ok;
@@ -63,3 +63,4 @@ void try_emplace_ok(std::map<int, S> &m, int k, S val) {
 // expected-note@23 {{copy the element into a temporary first: write 'S(v.at(2))' instead}}
 // expected-note@30 {{move the element into a local variable first: write 'S last = std::move(v.back());'}}
 // expected-note@45 {{keep only the bool: write 'bool inserted = m.try_emplace(k, val).second;' instead, and}}
+// expected-note@45 {{use your own class with [[clang::lifetime_params(a)]]}}

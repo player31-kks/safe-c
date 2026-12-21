@@ -156,10 +156,10 @@ unsigned long member(std::vector<std::string_view> *out) {
   return out->front().size(); // expected-note {{later used here}}
 }
 
-// Refused: push_back of a view into a vector taken by reference (a
-// parameter type refused on its own), used by the caller after the local
-// dies.
-void add(std::vector<std::string_view> &v, // expected-error {{parameter 'v' lets the function re-point the caller's reference, pointer, view or}}
+// Refused in the body: push_back of a view of s into a vector taken by
+// reference, with s not named by lifetime_capture_by. The caller below is
+// then not the place the error is reported.
+void add(std::vector<std::string_view> &v,
          const std::string &s) {
   v.push_back(s);
 }
@@ -167,9 +167,9 @@ unsigned long by_ref() {
   std::vector<std::string_view> v;
   {
     std::string l = "x";
-    add(v, l); // expected-error {{local variable 'l' does not live long enough}}
-  } // expected-note {{destroyed here}}
-  return v[0].size(); // expected-note {{later used here}}
+    add(v, l);
+  }
+  return v[0].size();
 }
 
 // Refused: a callee may not store a borrow of its own local, through a
@@ -190,8 +190,9 @@ unsigned long span_var() {
 }
 
 // Safe C++ fix notes.
-// expected-note@96 {{return the new view or iterator instead}}
-// expected-note@96 {{or mark the parameters it stores [[clang::lifetime_capture_by(v)]]}}
+// expected-error@97 {{this re-points the caller's view, reference or iterator at a borrow of something the signature}}
+// expected-note@97 {{mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]}}
+// expected-note@97 {{or return the new view instead, or store a copy}}
 
 // Safe C++ fix notes.
 // expected-note@122 {{pass the container's variable}}

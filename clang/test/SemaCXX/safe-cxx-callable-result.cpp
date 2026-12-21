@@ -167,12 +167,12 @@ struct Holder {
 };
 
 int member_after_move() {
-  // expected-error@+3 {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}}
+  // expected-error@+3 {{'h' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives}}
   // expected-error@+2 2 {{a temporary of a class that holds a borrow is not allowed in Safe C++}}
   // expected-error@+1 {{'move_only_function' is not on the Safe C++ library list; the checker does not know what}}
   Holder h{[s = std::string("x")]() -> std::string_view { return s; }};
   std::string_view sv = h.f(); // expected-error {{'sv' points into 'h', which a later call may move or free before 'sv' is used}}
-  { Holder dead = std::move(h); } // expected-error {{'dead' holds a borrow inside a class; the checker cannot follow a borrow kept inside a}} expected-note {{this call may move or free what 'h' holds}}
+  { Holder dead = std::move(h); } // expected-error {{'dead' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow}} expected-note {{this call may move or free what 'h' holds}}
   return sv.size(); // expected-note {{is used here}}
 }
 
@@ -249,3 +249,5 @@ int bind_back_value() {
 // expected-note@102 {{keep the reference, view or iterator in a variable of its own}}
 // expected-note@102 {{use a standard container, algorithm or other listed alternative}}
 // expected-note@104 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@102 {{use your own class with [[clang::lifetime_params(a)]]}}
+// expected-note@104 {{use your own class with [[clang::lifetime_params(a)]]}}

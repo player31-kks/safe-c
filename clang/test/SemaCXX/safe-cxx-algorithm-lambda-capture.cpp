@@ -68,7 +68,7 @@ void const_capture(std::vector<int> &v, std::vector<int> &w) { // expected-error
 }
 // Refused: a lambda kept in a variable, or given to a function of ours.
 void stored(std::vector<int> &v, std::vector<int> &out) {
-  auto f = [&](int x) { out.push_back(x); }; // expected-error {{a lambda that borrows and may outlive the call is not allowed in Safe C++}} expected-error {{'f' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}}
+  auto f = [&](int x) { out.push_back(x); }; // expected-error {{a lambda that borrows and may outlive the call is not allowed in Safe C++}} expected-error {{'f' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives}}
   std::for_each(v, f);
 }
 template <class F> void mine(F f);
@@ -88,3 +88,4 @@ void user(std::vector<int> &out) {
 // expected-note@38 {{pass the object once}}
 // expected-note@38 {{or copy what the call needs into a local first}}
 // expected-note@42 {{keep the reference, view or iterator in a variable of its own}}
+// expected-note@42 {{use your own class with [[clang::lifetime_params(a)]]}}

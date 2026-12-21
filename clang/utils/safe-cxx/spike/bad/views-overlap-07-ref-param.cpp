@@ -1,4 +1,4 @@
-// expect: parameter 'views' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
+// expect: this view overlaps one already in the container; a function given the container could write through one while it reads the other [SCX0011]
 // A reserve() through one span frees the buffer a second, overlapping span reads.
 #include <vector>
 #include <span>
