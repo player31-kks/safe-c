@@ -505,7 +505,7 @@ get that way are the run-time bounds checks, which come from building with `safe
 as `safec++` does (C++). Safe C's annotations are macros from `safec.h` that compile away under GCC, stock Clang and
 MSVC, and Safe C++ code is standard C++, so the same source builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
 
-### Why a Clang fork, and not a clang-tidy check or a plugin?
+### Why a Clang fork, and not a plugin?
 A few parts have to live in the compiler:
 
 - Safe C adds type qualifiers (`_Owned`, `_View`). Only the compiler's type checker can add those; clang-tidy, the
