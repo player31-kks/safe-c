@@ -31,14 +31,11 @@ int f() {
 struct [[gsl::Pointer]] Ref {
   Ref(const int &x [[clang::lifetimebound]]);
 };
-// Refused in the body: it stores a borrow of x, which the signature does
-// not name.
-void put(std::vector<Ref> &v,
+void put(std::vector<Ref> &v, // expected-error {{parameter 'v' lets the function re-point the caller's reference, pointer, view or}}
          const int &x) {
   v.push_back(x);
 }
 
 // Safe C++ fix notes.
-// expected-error@21 {{this re-points the caller's view, reference or iterator at a borrow of something the signature}}
-// expected-note@21 {{mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]}}
-// expected-note@21 {{or return the new view instead, or store a copy}}
+// expected-note@18 {{return the new view or iterator instead}}
+// expected-note@18 {{or mark the parameters it stores [[clang::lifetime_capture_by(v)]]}}

@@ -1,4 +1,4 @@
-// expect: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name; callers would not keep it alive [SCX0013]
+// expect: local variable 's' does not live long enough
 #include <optional>
 #include <string>
 #include <string_view>

@@ -1255,11 +1255,28 @@ bool isSafeCXXOutParam(const FunctionDecl *FD, const ParmVarDecl *P) {
   // stores with lifetime_capture_by.
   if (isSafeCXXUnsafeDecl(FD))
     return false;
-  // A view re-sliced from itself stays in bounds (span and string_view check
-  // it); an iterator or pointer stepped from itself can leave its range.
-  SafeCXXBorrowShape Shape = getSafeCXXBorrowShape(R);
-  return Shape == SafeCXXBorrowShape::View ||
-         Shape == SafeCXXBorrowShape::ViewContainer;
+  // Only std::span and std::basic_string_view, alone or as the elements of a
+  // std container: whatever they are re-sliced to from themselves is bounds
+  // checked (subspan traps, substr throws). An iterator, a pointer or a view
+  // class of our own can be stepped out of its range.
+  auto CheckedView = [](QualType V) {
+    const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        V.getCanonicalType()->getAsCXXRecordDecl());
+    if (!CT || !isInStd(CT))
+      return false;
+    StringRef N = CT->getName();
+    return N == "span" || N == "basic_string_view";
+  };
+  QualType U = R.getUnqualifiedType();
+  if (CheckedView(U))
+    return true;
+  if (getSafeCXXBorrowShape(U) != SafeCXXBorrowShape::ViewContainer)
+    return false;
+  const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      U.getCanonicalType()->getAsCXXRecordDecl());
+  return CT && isInStd(CT) && CT->getTemplateArgs().size() > 0 &&
+         CT->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+         CheckedView(CT->getTemplateArgs()[0].getAsType());
 }
 
 FunctionCallInfo::FunctionCallInfo(const Expr *Call) {

@@ -1,4 +1,4 @@
-// expect: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name; callers would not keep it alive [SCX0013]
+// expect: local variable 'm' does not live long enough
 // checked code: function returns optional<lock_guard<L>>... via parameter by reference to a local of caller scope
 #ifndef __SAFE_CXX__
 #define __unsafe
