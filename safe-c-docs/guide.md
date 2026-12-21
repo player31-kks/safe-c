@@ -526,7 +526,9 @@ in return checks at compile time with no garbage collector. [More](#compared-to-
 
 ### How is this different from P3390 (Sean Baxter's Safe C++)?
 In short, P3390 adds to the language to achieve safety, while `-fsafe-cxx` restricts the language to achieve
-verifiable safety. See [Compared to P3390](#compared-to-p3390-sean-baxters-safe-c).
+verifiable safety. It also doesn't need P3390's rule that every mutable borrow is exclusive: mutable references can
+coexist inside a function, as in ordinary C++, and overlap is only checked at calls. See
+[Compared to P3390](#compared-to-p3390-sean-baxters-safe-c).
 
 ### How is this different from Carbon?
 [Carbon](https://github.com/carbon-language/carbon-lang) is a new language from Google meant to replace C++, with
