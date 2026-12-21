@@ -724,8 +724,7 @@ The model was written from the rules, not from the compiler source. It proves th
 implements them exactly. It assumes two things the compiler decides: which parameters can write (a borrow without
 `const` all the way down, at any depth inside the parameter's type), and which calls may free or move memory (the
 standard library table and `SafeCXXEffect` notes). It also assumes the standard library does what its specification
-says. The most recent soundness holes were in those two decisions, not in the rules, and each decision now refuses
-what it can't classify.
+says.
 
 <a id="c-temporal-safety"></a>
 
