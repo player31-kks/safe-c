@@ -443,7 +443,9 @@ Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](../saf
 
 ## FAQ
 
-### Doesn't `std::unique_ptr` make C++ memory safe?
+### Compared to other approaches
+
+#### Doesn't `std::unique_ptr` make C++ memory safe?
 It makes one owner free its memory exactly once. It doesn't help with anything that borrows: a reference, iterator or
 `std::string_view` can still outlive what it points into, `p.get()` hands out a raw pointer anyone can keep, a
 moved-from `unique_ptr` is null, and `v[i]` is not bounds checked. Those are the bugs Safe C++ rejects.
@@ -468,12 +470,12 @@ std::string_view dangling() {
 }
 ```
 
-### Does this add anything over sanitizers like ASan and TSan?
+#### Does this add anything over sanitizers like ASan and TSan?
 Sanitizers find a bug only on the paths your tests run, and they slow the program too much to ship with. Safe C checks
 every path at compile time, before the program runs. They work well together: keep running ASan and TSan on code
 that is not yet under `-fsafe-c` or `-fsafe-cxx`, and inside `__unsafe` blocks.
 
-### Does this add anything over clang-tidy or the Clang static analyzer?
+#### Does this add anything over clang-tidy or the Clang static analyzer?
 Yes. clang-tidy and the Clang static analyzer find patterns that are often bugs. The static analyzer follows each path
 separately and inlines calls, so its running time can grow as O(2^n). It stops at a fixed limit, and whatever it didn't reach is
 silently skipped. Safe C checks each function on its own against the signatures of what it calls, and merges paths
@@ -482,7 +484,25 @@ lifetime and bounds annotations the analyzers don't. Anything it can't prove saf
 silently skipped, so a file that compiles under `-fsafe-c` or `-fsafe-cxx` doesn't have these bugs outside its
 `__unsafe` blocks.
 
-### What about model checkers like CBMC and ESBMC?
+#### How is this different from P3390 (Sean Baxter's Safe C++)?
+In short, P3390 adds to the language to achieve safety, while `-fsafe-cxx` restricts the language to achieve
+verifiable safety. It also doesn't need P3390's rule that every mutable borrow is exclusive: mutable references can
+coexist inside a function, as in ordinary C++, and overlap is only checked at calls. See
+[Compared to P3390](#compared-to-p3390-sean-baxters-safe-c).
+
+#### How is this different from Fil-C?
+[Fil-C](https://fil-c.org) runs existing C and C++ unchanged and makes it safe at run time, with a garbage collector
+and checked pointers, which makes it slower and uses more memory. Safe C has you annotate (C) or stay inside a subset (C++), and
+in return checks at compile time with no garbage collector. [More](#compared-to-fil-c).
+
+#### How is this different from Carbon?
+[Carbon](https://github.com/carbon-language/carbon-lang) is a new language from Google meant to replace C++, with
+two-way interop so a codebase can move over one file at a time. Its [memory safety design](https://github.com/carbon-language/carbon-lang/discussions/8302)
+is close to Safe C++'s: mutable pointers may coexist, and operations that may free or move memory say what they
+invalidate. Carbon says it isn't ready for use yet. Safe C and Safe C++ keep your code in C and C++, and the checks
+work today.
+
+#### What about model checkers like CBMC and ESBMC?
 Bounded model checkers unroll loops up to a fixed bound and hand the whole program to a SAT or SMT solver. Up to that
 bound they are exact, and they can check more than memory safety (your own assertions, overflow). Past the bound they
 say nothing, and the running time grows quickly with program size and bound, so they're used on small, critical code. Safe C
@@ -490,74 +510,32 @@ checks one function at a time with no bound, so it scales to large codebases, bu
 They work well together: Safe C for the whole codebase, a model checker for the parts where you need more than memory
 safety.
 
-### Can I write my own vector or other container?
-Yes. Write it in a header included with `-isystem` and mark it `[[gsl::Owner]]` (or `[[gsl::Pointer]]` for a view). The
-header is trusted like `std::vector`, so inside it you can use raw pointers and `new`, including the `unique_ptr<T[]>`
-or raw buffer a vector needs. Checked code can't index those, which is why a container lives in a trusted header. All the
-code that uses your container is checked: holding a reference into it across a `push` is still an error. Your own
-`operator[]` has to check bounds. This also works with no C++ standard library at all (`-nostdinc++`). See
-[Your own containers](safe-cxx-rules.md#your-own-containers).
+### How it works
 
-### Do I have to switch compilers?
-No. Run it as a check and keep building with your current compiler: `safecc -fsyntax-only file.c` or
-`safec++ -fsyntax-only file.cpp` in CI only checks the file, with every compile-time rule enforced. What you don't
-get that way are the run-time bounds checks, which come from building with `safecc` (C) or with libc++'s hardening,
-as `safec++` does (C++). Safe C's annotations are macros from `safec.h` that compile away under GCC, stock Clang and
-MSVC, and Safe C++ code is standard C++, so the same source builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
+#### What's the difference between the borrow checker and lifetimes?
+- **Lifetimes** check that what a reference points to lives long enough. Stock Clang warns about some of these cases;
+  Safe C++ makes every one an error.
+- **The borrow checker** checks that what a reference points into isn't freed or moved while the reference is in use,
+  for example by a `push_back` that reallocates. Safe C++ adds this check.
 
-### Why a Clang fork, and not a plugin?
-A few parts have to live in the compiler:
+```cpp
+std::string_view name() { std::string s = load(); return s; }
+// error: stack memory associated with local variable 's' is returned
 
-- Safe C adds type qualifiers (`_Owned`, `_View`). Only the compiler's type checker can add those; clang-tidy, the
-  static analyzer and plugins run on code that was already type checked.
-- The checks build on analyses that already live in the compiler (lifetime safety, thread safety, `-fbounds-safety`),
-  extended in this fork.
-- Safe C's ownership checker runs on [ClangIR](https://llvm.github.io/clangir/), an intermediate form inside the
-  compiler that clang-tidy and plugins don't work on.
-- Bounds are checked at run time, so the checks have to be inserted when the code is generated.
+std::vector<int> v = {1, 2, 3};
+int &r = v[0];
+v.push_back(4);
+r = 5;
+// error: 'r' points into 'v', which a later call may move or free before 'r' is used
+```
 
-A plugin could do part of Safe C++, since it uses only C++ syntax, but it has to be built for the exact Clang version
-it runs in.
+Both work inside a function with no annotations. For annotations across function calls, see [What needs annotations](#what-needs-annotations-and-what-doesnt).
 
-### How is this different from Fil-C?
-[Fil-C](https://fil-c.org) runs existing C and C++ unchanged and makes it safe at run time, with a garbage collector
-and checked pointers, which makes it slower and uses more memory. Safe C has you annotate (C) or stay inside a subset (C++), and
-in return checks at compile time with no garbage collector. [More](#compared-to-fil-c).
+#### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
+A borrow ends wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
+[How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
 
-### How is this different from P3390 (Sean Baxter's Safe C++)?
-In short, P3390 adds to the language to achieve safety, while `-fsafe-cxx` restricts the language to achieve
-verifiable safety. It also doesn't need P3390's rule that every mutable borrow is exclusive: mutable references can
-coexist inside a function, as in ordinary C++, and overlap is only checked at calls. See
-[Compared to P3390](#compared-to-p3390-sean-baxters-safe-c).
-
-### How is this different from Carbon?
-[Carbon](https://github.com/carbon-language/carbon-lang) is a new language from Google meant to replace C++, with
-two-way interop so a codebase can move over one file at a time. Its [memory safety design](https://github.com/carbon-language/carbon-lang/discussions/8302)
-is close to Safe C++'s: mutable pointers may coexist, and operations that may free or move memory say what they
-invalidate. Carbon says it isn't ready for use yet. Safe C and Safe C++ keep your code in C and C++, and the checks
-work today.
-
-### How much of a port is new annotations?
-Most of what a port adds is plain C or C++ that the compiler verifies as safe: no annotations, no trusted code. "Upstream lines" is the size of the library files the port changed, before the port; "Lines changed" counts every new or edited line, and the shares are of those; "Net" is how much the files grew. From a grep over each port's diff from upstream (tests left out).
-
-**C++:** mostly rewritten into standard C++ the checker accepts (spans, indexes, `unique_ptr`, `string_view`).
-
-| Port | Upstream lines | Lines changed | Net | Plain C++, verified safe | Lifetime attributes | `_Nullable` | `__unsafe` (trusted) |
-|---|---|---|---|---|---|---|---|
-| re2 | 24,471 | 6,486 | +667 | **98%** | 0.6% | <0.1% | 1.6% |
-| leveldb | 6,913 | 3,123 | +1,117 | **95%** | 1.2% | 0% | 3.6% |
-| yaml-cpp | 6,749 | 1,630 | +178 | **98%** | 0.7% | 0.2% | 1.5% |
-
-**C:** more annotations, because C has no type that carries a length, so buffers get bounds annotations.
-
-| Port | Upstream lines | Lines changed | Net | Plain C, verified safe | Bounds (`__counted_by`) | Ownership (`_Owned`, `_Take`) | Borrow and null | `__unsafe` (trusted) |
-|---|---|---|---|---|---|---|---|---|
-| littlefs | 6,550 | 1,283 | +738 | **95%** | 1.2% | 1.7% | 0.7% | 1.7% |
-| lz4 | 18,304 | 3,166 | −256 | **84%** | 11.7% | 1.0% | 0.2% | 3.2% |
-| sqlite | 171,327 | 10,477 | +5,965 | **82%** | 12.7% | 0.5% | 1.2% | 3.6% |
-| zstd | 19,834 | 1,475 | +498 | **63%** | 34.0% | 0.3% | 0.3% | 2.2% |
-
-### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
+#### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
 In [Why Safety Profiles Failed](https://www.circle-lang.org/draft-profiles.html), Sean Baxter argues there's no realistic static
 analysis that can check a call to `std::sort`: both iterators must come from the same container, be in order, and not
 dangle, and none of that is in the types. So in his proposal `sort` has to be marked with a new `unsafe` keyword. For
@@ -577,30 +555,30 @@ The downside is that a template that forwards its own `first, last` to `std::sor
 Pass the range instead. Examples with compiler output: [different containers](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/01-sort-mixed-containers),
 [reversed](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/02-sort-reversed), [dangling](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/03-sort-dangling), [templates](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/04-template-checked-from-body).
 
-### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
-A borrow ends wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
-[How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
+#### Why a Clang fork, and not a plugin?
+A few parts have to live in the compiler:
 
-### What's the difference between the borrow checker and lifetimes?
-- **Lifetimes** check that what a reference points to lives long enough. Stock Clang warns about some of these cases;
-  Safe C++ makes every one an error.
-- **The borrow checker** checks that what a reference points into isn't freed or moved while the reference is in use,
-  for example by a `push_back` that reallocates. Safe C++ adds this check.
+- Safe C adds type qualifiers (`_Owned`, `_View`). Only the compiler's type checker can add those; clang-tidy, the
+  static analyzer and plugins run on code that was already type checked.
+- The checks build on analyses that already live in the compiler (lifetime safety, thread safety, `-fbounds-safety`),
+  extended in this fork.
+- Safe C's ownership checker runs on [ClangIR](https://llvm.github.io/clangir/), an intermediate form inside the
+  compiler that clang-tidy and plugins don't work on.
+- Bounds are checked at run time, so the checks have to be inserted when the code is generated.
 
-```cpp
-std::string_view name() { std::string s = load(); return s; }
-// error: stack memory associated with local variable 's' is returned
+A plugin could do part of Safe C++, since it uses only C++ syntax, but it has to be built for the exact Clang version
+it runs in.
 
-std::vector<int> v = {1, 2, 3};
-int &r = v[0];
-v.push_back(4);
-r = 5;
-// error: 'r' points into 'v', which a later call may move or free before 'r' is used
-```
+### Using it
 
-Both work inside a function with no annotations. For annotations across function calls, see the next question.
+#### Do I have to switch compilers?
+No. Run it as a check and keep building with your current compiler: `safecc -fsyntax-only file.c` or
+`safec++ -fsyntax-only file.cpp` in CI only checks the file, with every compile-time rule enforced. What you don't
+get that way are the run-time bounds checks, which come from building with `safecc` (C) or with libc++'s hardening,
+as `safec++` does (C++). Safe C's annotations are macros from `safec.h` that compile away under GCC, stock Clang and
+MSVC, and Safe C++ code is standard C++, so the same source builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
 
-### What needs annotations and what doesn't?
+#### What needs annotations and what doesn't?
 Most code doesn't need any. You only annotate a class that stores a borrow, or a function whose body the compiler can't see
 when you want a looser contract than the safe default.
 
@@ -649,6 +627,33 @@ return c.first();
 A struct with several borrows that can die at different times uses `[[clang::lifetime_params]]` to name each one
 (see [Lifetimes](adoption-cxx.md#lifetimes)). Without either annotation, the field is refused.
 
+#### How much of a port is new annotations?
+Most of what a port adds is plain C or C++ that the compiler verifies as safe: no annotations, no trusted code. "Upstream lines" is the size of the library files the port changed, before the port; "Lines changed" counts every new or edited line, and the shares are of those; "Net" is how much the files grew. From a grep over each port's diff from upstream (tests left out).
+
+**C++:** mostly rewritten into standard C++ the checker accepts (spans, indexes, `unique_ptr`, `string_view`).
+
+| Port | Upstream lines | Lines changed | Net | Plain C++, verified safe | Lifetime attributes | `_Nullable` | `__unsafe` (trusted) |
+|---|---|---|---|---|---|---|---|
+| re2 | 24,471 | 6,486 | +667 | **98%** | 0.6% | <0.1% | 1.6% |
+| leveldb | 6,913 | 3,123 | +1,117 | **95%** | 1.2% | 0% | 3.6% |
+| yaml-cpp | 6,749 | 1,630 | +178 | **98%** | 0.7% | 0.2% | 1.5% |
+
+**C:** more annotations, because C has no type that carries a length, so buffers get bounds annotations.
+
+| Port | Upstream lines | Lines changed | Net | Plain C, verified safe | Bounds (`__counted_by`) | Ownership (`_Owned`, `_Take`) | Borrow and null | `__unsafe` (trusted) |
+|---|---|---|---|---|---|---|---|---|
+| littlefs | 6,550 | 1,283 | +738 | **95%** | 1.2% | 1.7% | 0.7% | 1.7% |
+| lz4 | 18,304 | 3,166 | −256 | **84%** | 11.7% | 1.0% | 0.2% | 3.2% |
+| sqlite | 171,327 | 10,477 | +5,965 | **82%** | 12.7% | 0.5% | 1.2% | 3.6% |
+| zstd | 19,834 | 1,475 | +498 | **63%** | 34.0% | 0.3% | 0.3% | 2.2% |
+
+#### Can I write my own vector or other container?
+Yes. Write it in a header included with `-isystem` and mark it `[[gsl::Owner]]` (or `[[gsl::Pointer]]` for a view). The
+header is trusted like `std::vector`, so inside it you can use raw pointers and `new`, including the `unique_ptr<T[]>`
+or raw buffer a vector needs. Checked code can't index those, which is why a container lives in a trusted header. All the
+code that uses your container is checked: holding a reference into it across a `push` is still an error. Your own
+`operator[]` has to check bounds. This also works with no C++ standard library at all (`-nostdinc++`). See
+[Your own containers](safe-cxx-rules.md#your-own-containers).
 
 ## Report a memory safety bug
 
