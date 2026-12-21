@@ -4295,6 +4295,21 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     }
     return;
   }
+  // No instructions (a fence or a value barrier, see isSafeCEmptyAsm): it hands
+  // back the integers it was given, and only looks at a pointer.
+  if (auto A = mlir::dyn_cast<cir::InlineAsmOp>(Op);
+      A && A.getAsmString().empty() &&
+      llvm::none_of(A->getResultTypes(), isPtr)) {
+    for (auto [I, X] : llvm::enumerate(A->getOperands())) {
+      if (A.isMemoryOperand(I))
+        return fail("inline assembly that reads or writes memory has no "
+                    "ownership rule");
+      if (!Failed() && isPtr(X.getType()) &&
+          !(val(X) && val(X)->K == Val::Raw))
+        base(X, "used");
+    }
+    return;
+  }
   StringRef N = Op->getName().stripDialect();
   if (N == "select" && Op->getNumOperands() == 3 && isPtr(Op->getResult(0).getType())) {
     // 'c ? p : q' where at most one can end.

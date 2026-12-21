@@ -297,6 +297,7 @@ public:
   void VisitBinaryOperator(const BinaryOperator *BO);
   void VisitCallExpr(const CallExpr *CE);
   void VisitCastExpr(const CastExpr *CE);
+  void VisitGCCAsmStmt(const GCCAsmStmt *AS);
   void VisitOMPExecutableDirective(const OMPExecutableDirective *ED);
 
   void operator()(const Stmt *S) { Visit(S); }
@@ -403,6 +404,15 @@ void ClassifyRefs::VisitUnaryOperator(const UnaryOperator *UO) {
   // conversion.
   if (UO->isIncrementDecrementOp())
     classify(UO->getSubExpr(), Use);
+}
+
+void ClassifyRefs::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
+  // A "+r" operand is read, though there is no lvalue-to-rvalue conversion.
+  if (!DC->getParentASTContext().getLangOpts().SafeC)
+    return;
+  for (unsigned I = 0; I < AS->getNumOutputs(); ++I)
+    if (AS->isOutputPlusConstraint(I))
+      classify(AS->getOutputExpr(I), Use);
 }
 
 void ClassifyRefs::VisitOMPExecutableDirective(
