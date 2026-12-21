@@ -759,7 +759,16 @@ from the rules, not from the compiler source.
 
 ## Spatial safety
 
-Spatial safety means every access stays inside its object. Both languages can prove it at compile time.
+Spatial safety means every access stays inside its object. Bounds checking has three modes:
+
+| Mode | How | An index it can't prove | Run-time cost |
+|---|---|---|---|
+| **Check only** | run `safecc` or `safec++` with `-fsyntax-only` in CI, and ship with your normal compiler | is left unchecked | none |
+| **Default build** | compile with `safecc` or `safec++` | gets a run-time check that stops the program | C: Apple's [`-fbounds-safety`](https://clang.llvm.org/docs/BoundsSafety.html), 1% to 49% [in our ports](guide.md#performance). C++: hardened libc++, [0.30% on average at Google](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html) ([how that cost came down](https://chandlerc.blog/posts/2024/11/story-time-bounds-checking/)) |
+| **Proven** | mark a function `__bounds_proven` | is a compile error that shows the check to write | no inserted checks |
+
+In C, `-fsafe-c-bounds=proven` makes every function proven. Use it with check only and every index is proven at compile
+time, while you still ship with your normal compiler. In C++, mark each function.
 
 <a id="cxx-spatial-safety"></a>
 
@@ -769,25 +778,22 @@ Pointer arithmetic and indexing a C array or raw pointer are
 refused at compile time. Indexing goes through the std containers and views, a range is one container's `begin()`
 and `end()`, and a range-for loop can't leave its container.
 
-Mark a function `__bounds_proven` and every `operator[]`, `front`, `back` and `subspan` on `std::vector`,
-`std::array`, `std::span`, `std::string` and `std::string_view` in it is proven in bounds at compile time. If one
-can't be proven, the compiler emits an error naming the check to add. The libc++ bounds checks in a proven function
-fold away at -O2.
-
-Other indexing is checked at run time by hardened libc++, which `-fsafe-cxx` always turns on, and a failed check
-stops the program at once. Google turned hardened libc++ on across its production servers and measured an average
-0.30% slowdown ([Google Security Blog](https://security.googleblog.com/2024/11/retrofitting-spatial-safety-to-hundreds.html);
-[Chandler Carruth on how that cost came down](https://chandlerc.blog/posts/2024/11/story-time-bounds-checking/)).
+`__bounds_proven` covers `operator[]`, `front`, `back` and `subspan` on `std::vector`, `std::array`, `std::span`,
+`std::string` and `std::string_view`. The libc++ checks in a proven function fold away at -O2.
 
 <a id="c-spatial-safety"></a>
 
 ### Safe C
 
-Mark a function `__bounds_proven` and every index and pointer access in it is proven in bounds at compile time, with no
-checks left. If one can't be proven, the compiler emits an error naming the check to add. `-fsafe-c-bounds=proven`
-does this for every function.
+`__bounds_proven` covers every index and pointer access in the function:
 
-Other accesses are checked at run time by Apple's `-fbounds-safety`, and a failed check stops the program at once.
+```c
+__bounds_proven
+int get(const int *__counted_by(n) a, int n, int i) {
+  if (i < 0 || i >= n) return 0; // without this line: error: Safe C cannot prove '0 <= i && i < n' for 'a[i]'
+  return a[i];
+}
+```
 
 ## Other languages that work this way
 
