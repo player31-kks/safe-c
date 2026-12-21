@@ -114,7 +114,7 @@ void accepted(std::vector<Node> &v, Node init, std::vector<int> &ints) {
 // rule refuses them too.
 void refusedViews() {
   std::vector<std::span<Node>> r;
-  std::sort(r, [](std::span<Node> x, std::span<Node> y) { // expected-error {{points into 'x'}} expected-error {{points into 'y'}} expected-error {{std::sort may call the callable with the same element as both arguments, and the callable}} expected-error {{this fills a container of writable views other than one view at a time}} expected-note {{add each view with push_back}}
+  std::sort(r, [](std::span<Node> x, std::span<Node> y) { // expected-error {{points into 'x'}} expected-error {{points into 'y'}} expected-error {{std::sort may call the callable with the same element as both arguments, and the callable}}
     const Node &k = y[0].kids[0];
     x[0].kids.clear(); // expected-note 2 {{this call may move or free}}
     return k.value < 0; // expected-note 2 {{is used here}}

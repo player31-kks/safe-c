@@ -1,4 +1,4 @@
-// expect: parameter 'sv' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
+// expect: a non-const reference to a reference, pointer, view or iterator is not allowed; a write through it could re-point the variable at something that dies first, unseen by the checker [SCX0082]
 #include <iterator>
 #include <string>
 #include <string_view>

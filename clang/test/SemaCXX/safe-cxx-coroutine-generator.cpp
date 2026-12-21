@@ -226,7 +226,7 @@ int object_replaced_while_member_coroutine_lives() {
 }
 
 int handle_in_user_code() {
-  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
+  std::coroutine_handle<> h; // expected-error {{'std::coroutine_handle' is not on the Safe C++ library list; the checker does not know}} expected-error {{'h' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives}} expected-error {{'coroutine_handle' is not on the Safe C++ library list; the checker does not know what it}} expected-error {{a temporary of a class that holds a borrow}}
   return h.address() ? 1 : 0; // expected-error {{'address' is not on the Safe C++ library list; the checker does not know what it keeps,}}
 }
 
@@ -276,5 +276,6 @@ Task user_promise() { co_return; } // expected-error {{a coroutine whose promise
 // Safe C++ fix notes.
 // expected-note@83 {{pass what it needs as parameters}}
 // expected-note@116 {{return the reference, view or iterator itself}}
-// expected-note@116 {{or an owning value}}
 // expected-note@146 {{return safe::generator<T> from <safe/generator.hpp>}}
+// expected-note@110 {{use your own class with [[clang::lifetime_params(a)]]}}
+// expected-note@116 {{use your own class with [[clang::lifetime_params(a)]]}}

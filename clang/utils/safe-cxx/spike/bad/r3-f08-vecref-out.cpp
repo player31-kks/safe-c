@@ -1,4 +1,4 @@
-// expect: parameter 'out' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
+// expect: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name; callers would not keep it alive [SCX0013]
 #include <span>
 #include <vector>
 void f(std::span<const int> &out, const std::vector<int> &v) { out = v; }

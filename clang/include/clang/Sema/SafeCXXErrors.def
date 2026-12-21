@@ -90,10 +90,11 @@ SCX(12, ViewContainerBulkFill,
     "one view could land in several elements",
     "add each view with push_back, insert, emplace_back or v[i] = view")
 SCX(13, CaptureByUnnamedBorrow,
-    "this stores in a [[clang::lifetime_capture_by]] target a borrow of "
-    "something no parameter names; callers would not keep it alive",
-    "mark the parameter it comes from [[clang::lifetime_capture_by(target)]]\n"
-    "or store a copy")
+    "this re-points the caller's view, reference or iterator at a borrow of "
+    "something the signature does not name; callers would not keep it alive",
+    "mark the parameter it comes from [[clang::lifetime_capture_by(<the "
+    "parameter it is stored into>)]]\n"
+    "or return the new view instead, or store a copy")
 
 // Classes.
 // doc: The borrow can be kept when the field is a raw pointer and the class
@@ -167,10 +168,13 @@ SCX(25, StaticWithDestructor,
     "those\n"
     "or make it a local of main")
 SCX(26, BorrowInsideClassVariable,
-    "'%0' holds a borrow inside a class; the checker cannot follow a borrow "
-    "kept inside a class",
+    "'%0' holds a borrow inside a class that doesn't declare lifetime "
+    "parameters; the checker cannot tell how long that borrow lives",
     "?1 %1\n"
-    "!1 keep the reference, view or iterator in a variable of its own")
+    "!1 keep the reference, view or iterator in a variable of its own\n"
+    "use your own class with [[clang::lifetime_params(a)]], the field marked "
+    "[[clang::lifetime(a)]] and its constructor marked "
+    "[[clang::lifetimes(a = arg)]]")
 SCX(27, ContainerOfUnsafeDestructors,
     "%0 holds several __unsafe objects whose destructors run code; one's "
     "destructor may free what another still borrows",
@@ -886,9 +890,13 @@ SCX(176, ClangLifetimeCaptureTargetParameterTaken,
     "its own copy",
     "take it by non-const reference")
 SCX(177, ParameterWhoseTypeHoldsBorrowInside,
-    "a parameter whose type holds a borrow inside a class is not "
-    "allowed; the checker cannot follow a borrow inside a class",
-    "take the reference, view or iterator as a parameter of its own")
+    "parameter type '%0' holds a borrow inside a class that doesn't "
+    "declare lifetime parameters; the checker cannot tell how long that borrow lives",
+    "use your own class with [[clang::lifetime_params(a)]], the field marked "
+    "[[clang::lifetime(a)]] and its constructor marked "
+    "[[clang::lifetimes(a = arg)]]\n"
+    "or take the reference, view or iterator as a parameter of its own, or "
+    "own the data (std::string instead of std::string_view)")
 SCX(178, ReturningNonConstReferenceReferencePointer,
     "returning a non-const reference to a reference, pointer, view or "
     "iterator is not allowed; a caller could re-point the view through "
@@ -901,10 +909,12 @@ SCX(179, DefaultArgumentMakesTemporaryForBorrow,
     "or default to a string literal")
 SCX(180, ReturningClassHoldsReferencePointerView,
     "returning a class that holds a reference, pointer, view or iterator "
-    "is not allowed; the checker cannot follow a borrow inside a "
-    "returned class",
-    "return the reference, view or iterator itself\n"
-    "or an owning value")
+    "and doesn't declare lifetime parameters is not allowed; the checker "
+    "cannot tell how long that borrow lives",
+    "use your own class with [[clang::lifetime_params(a)]], the field marked "
+    "[[clang::lifetime(a)]] and its constructor marked "
+    "[[clang::lifetimes(a = arg)]], and the function [[clang::lifetimes(a = arg)]]\n"
+    "or return the reference, view or iterator itself, or an owning value")
 SCX(181, ViewClassInitializerMakesTemporary,
     "a view class initializer that makes a temporary is not allowed; the "
     "view would outlive it",

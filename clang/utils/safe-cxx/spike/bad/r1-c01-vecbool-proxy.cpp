@@ -1,4 +1,4 @@
-// expect: 'r' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
+// expect: 'r' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives [SCX0026]
 #include <vector>
 int main() {
   std::vector<bool> vb(8);

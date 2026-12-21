@@ -131,7 +131,7 @@ void fill_ctor(std::span<Node> s) {
 }
 void fill_ctor_temporary(std::span<Node> s) {
   (void)std::is_sorted(std::vector<std::span<Node>>(2, s), // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}} expected-error {{this fills a container of writable views other than one view at a time}} expected-note {{add each view with push_back}}
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
 }
 void assign_n(Views v, std::span<Node> s) {
   v.assign(2, s); // expected-error {{this fills a container of writable views other than one view at a time; one view could}}
@@ -152,7 +152,7 @@ void braced_temporary(std::array<Node, 1> &roots) {
   (void)std::is_sorted(
       std::array<std::span<Node>, 2>{std::span<Node>(roots),
                                      std::span<Node>(roots[0].children)}, // expected-error {{this view overlaps one already in the container; a function given the container could}}
-      [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}} expected-error {{this fills a container of writable views other than one view at a time}} expected-note {{add each view with push_back}}
+      [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
 }
 
 // A value returned by a function whose body the checker cannot see is
@@ -160,7 +160,7 @@ void braced_temporary(std::array<Node, 1> &roots) {
 Views make();
 void unseen() {
   (void)std::is_sorted(make(), // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
-                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}} expected-error {{this fills a container of writable views other than one view at a time}} expected-note {{add each view with push_back}}
+                       [](std::span<Node> a, std::span<Node> b) { return true; }); // expected-error {{std::is_sorted may call the callable with the same element as both arguments, and the}}
   Views named = make(); // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
   visit(make());        // expected-error {{a container of several views that can write elements owning memory is not allowed; two of}}
 }

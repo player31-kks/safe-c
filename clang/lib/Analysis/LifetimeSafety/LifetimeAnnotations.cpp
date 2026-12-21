@@ -1239,6 +1239,46 @@ bool isCaptureByTarget(const FunctionDecl *FD, const ParmVarDecl *Target) {
   });
 }
 
+bool isSafeCXXOutParam(const FunctionDecl *FD, const ParmVarDecl *P) {
+  if (isCaptureByTarget(FD, P))
+    return true;
+  QualType T = P->getType();
+  if (!T->isLValueReferenceType())
+    return false;
+  QualType R = T.getNonReferenceType();
+  // An __unsafe class takes every borrow a call could lend, and a std::pmr
+  // container keeps its resource: neither re-points through the reference.
+  if (R.isConstQualified() || isSafeCXXTrustedClass(R->getAsCXXRecordDecl()) ||
+      isSafeCXXPmrOnlyBorrow(R))
+    return false;
+  // Only a checked body is held to the rule; an __unsafe one must say what it
+  // stores with lifetime_capture_by.
+  if (isSafeCXXUnsafeDecl(FD))
+    return false;
+  // Only std::span and std::basic_string_view, alone or as the elements of a
+  // std container: whatever they are re-sliced to from themselves is bounds
+  // checked (subspan traps, substr throws). An iterator, a pointer or a view
+  // class of our own can be stepped out of its range.
+  auto CheckedView = [](QualType V) {
+    const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        V.getCanonicalType()->getAsCXXRecordDecl());
+    if (!CT || !isInStd(CT))
+      return false;
+    StringRef N = CT->getName();
+    return N == "span" || N == "basic_string_view";
+  };
+  QualType U = R.getUnqualifiedType();
+  if (CheckedView(U))
+    return true;
+  if (getSafeCXXBorrowShape(U) != SafeCXXBorrowShape::ViewContainer)
+    return false;
+  const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      U.getCanonicalType()->getAsCXXRecordDecl());
+  return CT && isInStd(CT) && CT->getTemplateArgs().size() > 0 &&
+         CT->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+         CheckedView(CT->getTemplateArgs()[0].getAsType());
+}
+
 FunctionCallInfo::FunctionCallInfo(const Expr *Call) {
   if (!Call)
     return;
@@ -1945,16 +1985,35 @@ bool isStdCallableWrapperType(const CXXRecordDecl *RD) {
 
 // The shared definitions: a callable's call targets, and a type that can
 // write or reaches memory (see LifetimeAnnotations.h).
+// Whether a write through T can reach some place: with Borrow, only a place
+// whose type holds a borrow counts, so the write could store a new borrow
+// there (re-point a view, fill a container of views). Unknown is a yes.
 static bool canWrite(QualType T, QualType Elem,
-                         llvm::SmallPtrSetImpl<const Type *> &Seen) {
+                     llvm::SmallPtrSetImpl<const Type *> &Seen,
+                     bool Borrow = false) {
   if (T.isNull())
     return true;
   if (const auto *PE = T->getAs<PackExpansionType>())
     T = PE->getPattern();
-  if (T->isReferenceType()) {
-    if (!T.getNonReferenceType().isConstQualified())
+  // A writable place of type P: a write there stores a borrow only if P
+  // holds one; otherwise look further in, through P's own views.
+  auto Place = [&](QualType P) {
+    if (!Borrow)
       return true;
-    T = T.getNonReferenceType();
+    if (P->isDependentType())
+      return true;
+    return containsSafeCXXBorrow(P) ||
+           canWrite(P.getUnqualifiedType(), QualType(), Seen, Borrow);
+  };
+  if (T->isReferenceType()) {
+    QualType R = T.getNonReferenceType();
+    if (R->isDependentType() && !Elem.isNull() && !R.isConstQualified())
+      return Place(Elem.getNonReferenceType());
+    if (!R.isConstQualified() && !R->isDependentType())
+      return Place(R);
+    if (!R.isConstQualified())
+      return true;
+    T = R;
   }
   T = T.getUnqualifiedType();
   if (T->isDependentType()) {
@@ -1962,7 +2021,7 @@ static bool canWrite(QualType T, QualType Elem,
     // known it could be anything.
     if (Elem.isNull())
       return true;
-    return canWrite(Elem.getNonReferenceType(), QualType(), Seen);
+    return canWrite(Elem.getNonReferenceType(), QualType(), Seen, Borrow);
   }
   T = T.getCanonicalType();
   if (T->isNullPtrType() || T->isArithmeticType() || T->isEnumeralType() ||
@@ -1973,11 +2032,24 @@ static bool canWrite(QualType T, QualType Elem,
     QualType P = T->isPointerType() ? T->getPointeeType()
                                     : QualType(T->getArrayElementTypeNoTypeQual(), 0);
     if (!P.isConstQualified())
-      return true;
-    return canWrite(P.getUnqualifiedType(), QualType(), Seen);
+      return Place(P);
+    return canWrite(P.getUnqualifiedType(), QualType(), Seen, Borrow);
   }
-  if (isPointerLikeType(T) && !isSafeCXXReadOnlyView(T))
-    return true;
+  if (isPointerLikeType(T) && !isSafeCXXReadOnlyView(T)) {
+    if (!Borrow)
+      return true;
+    // A std view writes its first type argument (span<E>); what any other
+    // view writes is not known.
+    const auto *CT = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        T->getAsCXXRecordDecl());
+    if (!CT || !isInStd(CT) || CT->getTemplateArgs().size() == 0 ||
+        CT->getTemplateArgs()[0].getKind() != TemplateArgument::Type)
+      return true;
+    QualType E = CT->getTemplateArgs()[0].getAsType();
+    if (!E.isConstQualified())
+      return Place(E);
+    return canWrite(E.getUnqualifiedType(), QualType(), Seen, Borrow);
+  }
   const auto *RD = T->getAsCXXRecordDecl();
   if (!RD)
     return true;
@@ -1989,7 +2061,7 @@ static bool canWrite(QualType T, QualType Elem,
       CT && isInStd(CT)) {
     for (const TemplateArgument &A : CT->getTemplateArgs().asArray())
       if (A.getKind() == TemplateArgument::Type &&
-          canWrite(A.getAsType(), QualType(), Seen))
+          canWrite(A.getAsType(), QualType(), Seen, Borrow))
         return true;
     return false;
   }
@@ -1997,10 +2069,11 @@ static bool canWrite(QualType T, QualType Elem,
   if (!RD)
     return true;
   for (const CXXBaseSpecifier &B : RD->bases())
-    if (canWrite(B.getType(), QualType(), Seen))
+    if (canWrite(B.getType(), QualType(), Seen, Borrow))
       return true;
   for (const FieldDecl *F : RD->fields())
-    if (F->isMutable() || canWrite(F->getType(), QualType(), Seen))
+    if ((F->isMutable() && Place(F->getType())) ||
+        canWrite(F->getType(), QualType(), Seen, Borrow))
       return true;
   return false;
 }
@@ -2115,6 +2188,10 @@ bool safeCXXTypeCanWrite(QualType T, QualType Elem) {
   llvm::SmallPtrSet<const Type *, 8> Seen;
   return canWrite(T, Elem, Seen);
 }
+bool safeCXXTypeCanStoreBorrow(QualType T, QualType Elem) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return canWrite(T, Elem, Seen, /*Borrow=*/true);
+}
 bool safeCXXTypeReachesMemory(QualType T, QualType Elem) {
   llvm::SmallPtrSet<const Type *, 8> Seen;
   return reachesMemory(T, Elem, Seen);
@@ -2124,10 +2201,12 @@ bool safeCXXTypeReachesMemory(QualType T, QualType Elem) {
 // reference, or a view, pointer or class holding a writable borrow at any
 // depth (std::span<T> by value, std::optional<std::span<T>>).
 static bool signatureWritesArgs(const FunctionProtoType *FPT,
-                                QualType Elem = QualType()) {
+                                QualType Elem = QualType(),
+                                bool Borrow = false) {
   return FPT->isVariadic() ||
          llvm::any_of(FPT->getParamTypes(), [&](QualType P) {
-           return safeCXXTypeCanWrite(P, Elem);
+           return Borrow ? safeCXXTypeCanStoreBorrow(P, Elem)
+                         : safeCXXTypeCanWrite(P, Elem);
          });
 }
 
@@ -2184,6 +2263,43 @@ bool callableMayWriteArgs(QualType T, QualType Elem) {
     return (T.Variadic && T.Params.empty()) ||
            llvm::any_of(T.Params, [&](QualType P) {
              return safeCXXTypeCanWrite(P, Elem);
+           });
+  });
+}
+
+bool callableMayStoreBorrows(QualType T, QualType Elem) {
+  T = T.getNonReferenceType();
+  if (const auto *PT = T->getAs<PointerType>())
+    T = PT->getPointeeType();
+  if (const auto *FPT = T->getAs<FunctionProtoType>())
+    return signatureWritesArgs(FPT, Elem, /*Borrow=*/true);
+  // std::invoke(pm, obj) calls a non-const member on obj; a data member
+  // pointer only reads.
+  if (const auto *MPT = T->getAs<MemberPointerType>()) {
+    const auto *FPT = MPT->getPointeeType()->getAs<FunctionProtoType>();
+    return FPT && (!FPT->getMethodQuals().hasConst() ||
+                   signatureWritesArgs(FPT, Elem, /*Borrow=*/true));
+  }
+  const auto *RD = T->getAsCXXRecordDecl();
+  if (!RD)
+    return false;
+  // std::function<R(Args...)> calls through its signature, whatever it holds.
+  if (isStdCallableWrapperType(RD))
+    if (const auto *TS = dyn_cast<ClassTemplateSpecializationDecl>(RD);
+        TS && TS->getTemplateArgs().size() == 1 &&
+        TS->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+      if (const auto *FPT = TS->getTemplateArgs()[0]
+                                .getAsType()
+                                ->getAs<FunctionProtoType>())
+        return signatureWritesArgs(FPT, Elem, /*Borrow=*/true);
+  // Every way to call it ([over.call.object]): each operator() and each
+  // conversion to a function pointer or reference, own or inherited.
+  llvm::SmallVector<SafeCXXCallTarget, 4> Targets;
+  safeCXXCallTargets(RD, Targets);
+  return llvm::any_of(Targets, [&](const SafeCXXCallTarget &T) {
+    return (T.Variadic && T.Params.empty()) ||
+           llvm::any_of(T.Params, [&](QualType P) {
+             return safeCXXTypeCanStoreBorrow(P, Elem);
            });
   });
 }

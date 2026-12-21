@@ -1,4 +1,4 @@
-// expect: this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter names; callers would not keep it alive [SCX0013]
+// expect: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name; callers would not keep it alive [SCX0013]
 #include <string>
 #include <string_view>
 #include <vector>

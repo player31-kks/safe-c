@@ -5099,7 +5099,7 @@ public:
     // (callers must pass one), and what goes in reaches its escape check.
     if (const auto *P = dyn_cast_if_present<ParmVarDecl>(VD))
       if (const auto *PFD = dyn_cast<FunctionDecl>(P->getDeclContext());
-          PFD && lifetimes::isCaptureByTarget(PFD, P))
+          PFD && lifetimes::isSafeCXXOutParam(PFD, P))
         return true;
     return VD && !VD->getType()->isReferenceType();
   }
@@ -9692,9 +9692,11 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     for (const ParmVarDecl *P : FD->parameters())
       if (isMutableBorrowRef(P->getType()) &&
           !isUnchangedForwardingRef(S, FD, P) &&
-          !lifetimes::isCaptureByTarget(FD, P))
+          !lifetimes::isSafeCXXOutParam(FD, P))
         refuse(S, P->getLocation(), Rule::ParamRepointsCallerView,
-               {P->getName().empty() ? std::string("out") : nameOf(P)});
+               {P->getName().empty()
+                    ? "#" + std::to_string(P->getFunctionScopeIndex() + 1)
+                    : nameOf(P)});
     // Capturing into a copy the caller never sees says nothing.
     for (const ParmVarDecl *P : FD->parameters())
       if (lifetimes::isCaptureByTarget(FD, P)) {
@@ -9713,7 +9715,9 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
       if (!Callable && ((containsBorrow(PT) && !isTrackedBorrow(PT)) ||
                         (PT->isReferenceType() && containsBorrow(PObj) &&
                          !isTrackedBorrow(PObj))))
-        refuse(S, P->getLocation(), Rule::ParameterWhoseTypeHoldsBorrowInside);
+        refuse(S, P->getLocation(), Rule::ParameterWhoseTypeHoldsBorrowInside,
+               {PT.getNonReferenceType().getUnqualifiedType().getAsString(
+                   S.getPrintingPolicy())});
     }
     if (isMutableBorrowRef(FD->getReturnType()))
       refuse(S, FD->getLocation(), Rule::ReturningNonConstReferenceReferencePointer);

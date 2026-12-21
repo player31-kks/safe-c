@@ -96,6 +96,14 @@ bool capturesInto(const FunctionDecl *FD, const ParmVarDecl *Q,
 /// else, and the body is held to that.
 bool isCaptureByTarget(const FunctionDecl *FD, const ParmVarDecl *Target);
 
+/// Safe C++: a parameter through which the function may re-point the
+/// caller's borrow: a [[clang::lifetime_capture_by]] target, or any non-const
+/// lvalue reference to a type that holds a borrow. Rust's `&mut &'a T`: the
+/// body may store into it only borrows of the parameters that name it in
+/// lifetime_capture_by, of itself, or of statics, and callers take it to
+/// borrow only those arguments.
+bool isSafeCXXOutParam(const FunctionDecl *FD, const ParmVarDecl *P);
+
 using LifetimeBoundParamInfo =
     llvm::PointerUnion<const ParmVarDecl *, const CXXMethodDecl *>;
 
@@ -518,6 +526,12 @@ bool isStdCallableWrapperType(const CXXRecordDecl *RD);
 /// elements may then change them, whatever the algorithm itself does.
 bool callableMayWriteArgs(QualType T, QualType Elem = QualType());
 
+/// Safe C++: whether calls of the callable T may store a new borrow through
+/// their parameters: a writable place reachable from a parameter whose type
+/// holds a borrow (a view taken by non-const reference, a span of views).
+/// Writing plain data through a span by value does not count.
+bool callableMayStoreBorrows(QualType T, QualType Elem = QualType());
+
 /// Safe C++: the element type a library algorithm hands its callable, the
 /// value_type of its iterator or range arguments; null when there is none or
 /// when two ranges hold different types (a generic parameter is then judged
@@ -540,6 +554,7 @@ void safeCXXFunctionTypeTargets(QualType FT,
 /// Whether a non-const borrow is reachable anywhere inside \p T; a type it
 /// cannot see into counts. \p Elem is what a generic parameter is given.
 bool safeCXXTypeCanWrite(QualType T, QualType Elem);
+bool safeCXXTypeCanStoreBorrow(QualType T, QualType Elem);
 /// Whether \p T reaches memory the caller has: a reference, pointer, view, or
 /// a type holding one at any depth. A number or an owned copy does not.
 bool safeCXXTypeReachesMemory(QualType T, QualType Elem);

@@ -1,4 +1,4 @@
-// expect: parameter 'sv' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
+// expect: temporary object does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
 #include <iterator>
 #include <string>
 #include <string_view>

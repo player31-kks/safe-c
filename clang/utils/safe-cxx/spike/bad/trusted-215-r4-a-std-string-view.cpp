@@ -1,4 +1,4 @@
-// expect: parameter 'e' lets the function re-point the caller's reference, pointer, view or iterator; it could point it at something that dies first [SCX0022]
+// expect: local variable 's' does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
 // Probe: same shape with std::string_view elements, no trusted class.
 #include <algorithm>
 #include <string>

@@ -1,4 +1,4 @@
-// expect: 'v' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
+// expect: 'v' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives [SCX0026]
 // A [[gsl::Owner]] container of string_view holds borrows, as vector<string_view> does.
 #include <cstddef>
 #include <cstdlib>
