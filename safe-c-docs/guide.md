@@ -468,7 +468,7 @@ std::string_view dangling() {
 }
 ```
 
-### Does this add anything over sanitizers?
+### Does this add anything over sanitizers like ASan and TSan?
 Sanitizers find a bug only on the paths your tests run, and they slow the program too much to ship with. Safe C checks
 every path at compile time, before the program runs. They work well together: keep running ASan and TSan on code
 that is not yet under `-fsafe-c` or `-fsafe-cxx`, and inside `__unsafe` blocks.
