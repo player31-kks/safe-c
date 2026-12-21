@@ -37,7 +37,7 @@ refused. Every other pointer, reference, iterator or view is a borrow, and a bor
 2. **Borrows that meet at a call don't overlap.** Two borrows handed to the same function, constructor, container or lambda
    can't overlap when one of them can write. Every caller is checked, so the callee never has to check for overlap.
 3. **Borrows are invalidated when their memory may be freed or moved.** Dataflow analysis in each function invalidates
-   every borrow of memory that a call may free or move. `push_back` invalidates every reference into the vector.
+   every borrow of memory that a call may free or move. For example, `push_back` invalidates every reference into the vector.
 4. **Borrows carry the lifetimes of what they borrow from.** The result of
    `std::string_view first_word(const std::string &s)` can't outlive `s`. A struct holding views is a borrow too:
    `Entry e(a, b)` can't outlive `a` or `b`.
