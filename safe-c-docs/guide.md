@@ -444,7 +444,7 @@ Safe C++: the core borrow rules are proved in Lean ([safe-c-lean/SafeCxx](../saf
 ## FAQ
 
 ### Doesn't `std::unique_ptr` make C++ memory safe?
-It makes one owner free its memory exactly once. It does nothing for everything that borrows: a reference, iterator or
+It makes one owner free its memory exactly once. It doesn't help with anything that borrows: a reference, iterator or
 `std::string_view` can still outlive what it points into, `p.get()` hands out a raw pointer anyone can keep, a
 moved-from `unique_ptr` is null, and `v[i]` is not bounds checked. Those are the bugs Safe C++ rejects.
 
@@ -502,8 +502,8 @@ code that uses your container is checked: holding a reference into it across a `
 No. Run it as a check and keep building with your current compiler: `safecc -fsyntax-only file.c` or
 `safec++ -fsyntax-only file.cpp` in CI only checks the file, with every compile-time rule enforced. What you don't
 get that way are the run-time bounds checks, which come from building with `safecc` (C) or with libc++'s hardening,
-as `safec++` does (C++). Safe C's annotations compile to nothing under GCC, stock Clang and MSVC, so the same source
-builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
+as `safec++` does (C++). Safe C's annotations are macros from `safec.h` that compile away under GCC, stock Clang and
+MSVC, and Safe C++ code is standard C++, so the same source builds everywhere. See [Adopting Safe C](adoption.md) and [Adopting Safe C++](adoption-cxx.md).
 
 ### Why a Clang fork, and not a clang-tidy check or a plugin?
 A few parts have to live in the compiler:
@@ -532,9 +532,10 @@ coexist inside a function, as in ordinary C++, and overlap is only checked at ca
 
 ### How is this different from Carbon?
 [Carbon](https://github.com/carbon-language/carbon-lang) is a new language from Google meant to replace C++, with
-two-way interop so a codebase can move over one file at a time. Memory safety is planned for Carbon, checked at compile
-time the way Rust does it, but the design isn't finished and Carbon says it isn't ready for use yet. Safe C and Safe C++
-keep your code in C and C++, and the checks work today.
+two-way interop so a codebase can move over one file at a time. Its [memory safety design](https://github.com/carbon-language/carbon-lang/discussions/8302)
+is close to Safe C++'s: mutable pointers may coexist, and operations that may free or move memory say what they
+invalidate. Carbon says it isn't ready for use yet. Safe C and Safe C++ keep your code in C and C++, and the checks
+work today.
 
 ### How much of a port is new annotations?
 Most of what a port adds is plain C or C++ that the compiler verifies as safe: no annotations, no trusted code. "Upstream lines" is the size of the library files the port changed, before the port; "Lines changed" counts every new or edited line, and the shares are of those; "Net" is how much the files grew. From a grep over each port's diff from upstream (tests left out).
@@ -574,13 +575,8 @@ Pass the range instead. Examples with compiler output: [different containers](ht
 [reversed](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/02-sort-reversed), [dangling](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/03-sort-dangling), [templates](https://github.com/safe-c-project/p3390-vs-fsafe-cxx/tree/main/profiles-claims/04-template-checked-from-body).
 
 ### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
-Aliasing becomes a memory bug when one path frees, moves or destroys memory another path points into. Rust stops it with
-exclusivity: while a mutable reference exists, nothing else may use that memory. Safe C++ invalidates a borrow at any operation
-that may free, move or destroy what it points into, enforces exclusivity only at calls (an argument can't overlap a
-mutable one), and closes every other way into an object. Safe C does the same in terms of owners.
-
-[How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to the Rust program that does the same job,
-with both compilers' output, and why the rules add up to a sound whole.
+A borrow ends wherever its memory may be freed or moved, and arguments to one call can't overlap if either is mutable;
+[How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
 
 ### What's the difference between the borrow checker and lifetimes?
 They answer two different questions about a reference, pointer, iterator or view.
@@ -608,13 +604,10 @@ A reference to the whole object is fine across the call. `const std::string &c =
 `std::string_view c = s; s += "x";` is an error, because the view points into the string's buffer.
 
 Both run inside a function with no annotations, on Clang's [lifetime analysis](https://github.com/llvm/llvm-project/tree/main/clang/lib/Analysis/LifetimeSafety).
-Across a function call the compiler needs to know what a returned reference borrows from. The default is the same as
-Rust's lifetime elision, where a method's returned reference borrows from the object it's called on. When that's wrong
-you say so with `[[clang::lifetimebound]]` on the parameter it borrows from, or `[[clang::lifetime_params]]` for a
-struct that holds a view. In the ports that's about 1% of the changed lines.
+Across a function call, the compiler needs to know what a returned reference borrows from: see the next question.
 
 ### What needs annotations and what doesn't?
-Most code needs none. You only annotate a class that stores a borrow, or a function whose body the compiler can't see
+Most code doesn't need any. You only annotate a class that stores a borrow, or a function whose body the compiler can't see
 when you want a looser contract than the safe default.
 
 | What you write | Annotation |
@@ -662,12 +655,6 @@ return c.first();
 A struct with several borrows that can die at different times uses `[[clang::lifetime_params]]` to name each one
 (see [Lifetimes](adoption-cxx.md#lifetimes)). Without either annotation, the field is refused.
 
-### How does it work?
-See [How it works](#how-it-works).
-
-### Does my code still build with GCC, MSVC or a stock Clang?
-Yes. Safe C's annotations are macros from `safec.h` that compile to nothing elsewhere, and Safe C++ code is standard
-C++. [Adopting](#adopting).
 
 ## Report a memory safety bug
 
