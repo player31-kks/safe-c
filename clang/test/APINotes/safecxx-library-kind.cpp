@@ -199,7 +199,7 @@ lib::lock_op escape() {
 // Without the notes the mutex is an unknown class whose raw pointer fields
 // may borrow, and nothing of the library is callable.
 #include <lib.h>
-void use(lib::mutex &m) { // nonotes-error {{parameter 'm' lets the function re-point the caller's reference}} nonotes-note {{return the new view}} nonotes-note {{or mark the parameters it stores [[clang::lifetime_capture_by(m)]]}} nonotes-error {{a parameter whose type holds a borrow inside a class}}
+void use(lib::mutex &m) { // nonotes-error {{parameter 'm' lets the function re-point the caller's reference}} nonotes-note {{return the new view}} nonotes-note {{or mark the parameters it stores [[clang::lifetime_capture_by(m)]]}} nonotes-error {{parameter type 'lib::mutex' holds a borrow inside a class that doesn't declare lifetime parameters}} nonotes-note {{use your own class with [[clang::lifetime_params(a)]]}}
   m.unlock(); // nonotes-error {{'unlock' is not on the Safe C++ library list}} nonotes-note {{use a standard container}}
   (void)lib::code(lib::status::ok); // nonotes-error {{'code' is not on the Safe C++ library list}} nonotes-note {{use a standard container}}
 }

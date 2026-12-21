@@ -1089,14 +1089,13 @@ SCX(213, PmrContainerOfBorrows,
     "use the std:: container of the same name for views\n"
     "or keep indices into the viewed data")
 
-// doc: A std::pmr field not marked [[clang::lifetime]] doesn't borrow anything, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+// doc: A class can't hold a std::pmr container that borrows an arena, so a std::pmr field must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
 SCX(214, PmrFieldNotDefault,
-    "this std::pmr container may be on an arena; a std::pmr field not "
-    "marked [[clang::lifetime]], or a by-value std::pmr parameter, must be "
-    "on the default resource",
+    "this std::pmr container may be on an arena; a std::pmr field or by-value "
+    "parameter must be on the default resource, because the checker can't "
+    "tell that the arena outlives it",
     "copy it (the copy takes the default resource)\n"
-    "or mark the field [[clang::lifetime(src)]] and the class "
-    "[[clang::lifetime_params(src)]]\n"
-    "or mark the parameter [[clang::lifetimebound]]")
+    "or keep the container in a local variable declared after the arena\n"
+    "or, for a parameter, mark it [[clang::lifetimebound]]")
 
 #undef SCX

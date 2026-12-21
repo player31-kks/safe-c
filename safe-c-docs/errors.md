@@ -294,20 +294,20 @@ note: add each view with push_back, insert, emplace_back or v[i] = view
 
 - add each view with push_back, insert, emplace_back or v[i] = view
 
-## SCX0013: this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter names
+## SCX0013: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name
 
 ```
-error: this stores in a [[clang::lifetime_capture_by]] target a borrow of something no parameter names; callers would not keep it alive [SCX0013]
-note: mark the parameter it comes from [[clang::lifetime_capture_by(target)]]
-note: or store a copy
+error: this re-points the caller's view, reference or iterator at a borrow of something the signature does not name; callers would not keep it alive [SCX0013]
+note: mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]
+note: or return the new view instead, or store a copy
 ```
 
 **Why:** callers would not keep it alive.
 
 **Fixes:**
 
-- mark the parameter it comes from [[clang::lifetime_capture_by(target)]]
-- store a copy
+- mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]
+- return the new view instead, or store a copy
 
 ## SCX0014: field '…' borrows memory the … doesn't own
 
@@ -584,9 +584,8 @@ note: or mark the parameters it stores [[clang::lifetime_capture_by(…)]]
 Refused:
 
 ```cpp
-#include <string>
-#include <string_view>
-void name(const std::string &s, std::string_view &out) { out = s; }
+#include <vector>
+void first(std::vector<int> &v, std::vector<int>::iterator &out) { out = v.begin(); }
 ```
 
 Accepted:
@@ -657,20 +656,22 @@ note: or make it a local of main
 - hold trivially destructible values, strings or library containers of those
 - make it a local of main
 
-## SCX0026: '…' holds a borrow inside a class
+## SCX0026: '…' holds a borrow inside a class that doesn't declare lifetime parameters
 
 ```
-error: '…' holds a borrow inside a class; the checker cannot follow a borrow kept inside a class [SCX0026]
+error: '…' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives [SCX0026]
 note: (a fix written for the code at hand, when the compiler can build one)
 note: keep the reference, view or iterator in a variable of its own
+note: use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]]
 ```
 
-**Why:** the checker cannot follow a borrow kept inside a class.
+**Why:** the checker cannot tell how long that borrow lives.
 
 **Fixes:**
 
 - (a fix written for the code at hand, when the compiler can build one)
 - keep the reference, view or iterator in a variable of its own
+- use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]]
 
 Refused:
 
@@ -2884,18 +2885,20 @@ note: take it by non-const reference
 
 - take it by non-const reference
 
-## SCX0177: a parameter whose type holds a borrow inside a class is not allowed
+## SCX0177: parameter type '…' holds a borrow inside a class that doesn't declare lifetime parameters
 
 ```
-error: a parameter whose type holds a borrow inside a class is not allowed; the checker cannot follow a borrow inside a class [SCX0177]
-note: take the reference, view or iterator as a parameter of its own
+error: parameter type '…' holds a borrow inside a class that doesn't declare lifetime parameters; the checker cannot tell how long that borrow lives [SCX0177]
+note: use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]]
+note: or take the reference, view or iterator as a parameter of its own, or own the data (std::string instead of std::string_view)
 ```
 
-**Why:** the checker cannot follow a borrow inside a class.
+**Why:** the checker cannot tell how long that borrow lives.
 
 **Fixes:**
 
-- take the reference, view or iterator as a parameter of its own
+- use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]]
+- take the reference, view or iterator as a parameter of its own, or own the data (std::string instead of std::string_view)
 
 ## SCX0178: returning a non-const reference to a reference, pointer, view or iterator is not allowed
 
@@ -2925,20 +2928,20 @@ note: or default to a string literal
 - take an owning value
 - default to a string literal
 
-## SCX0180: returning a class that holds a reference, pointer, view or iterator is not allowed
+## SCX0180: returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed
 
 ```
-error: returning a class that holds a reference, pointer, view or iterator is not allowed; the checker cannot follow a borrow inside a returned class [SCX0180]
-note: return the reference, view or iterator itself
-note: or an owning value
+error: returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how long that borrow lives [SCX0180]
+note: use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]], and the function [[clang::lifetimes(a = arg)]]
+note: or return the reference, view or iterator itself, or an owning value
 ```
 
-**Why:** the checker cannot follow a borrow inside a returned class.
+**Why:** the checker cannot tell how long that borrow lives.
 
 **Fixes:**
 
-- return the reference, view or iterator itself
-- an owning value
+- use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]], and the function [[clang::lifetimes(a = arg)]]
+- return the reference, view or iterator itself, or an owning value
 
 ## SCX0181: a view class initializer that makes a temporary is not allowed
 
@@ -3476,19 +3479,19 @@ int count(std::string_view text) {
 ## SCX0214: this std::pmr container may be on an arena
 
 ```
-error: this std::pmr container may be on an arena; a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource [SCX0214]
+error: this std::pmr container may be on an arena; a std::pmr field or by-value parameter must be on the default resource, because the checker can't tell that the arena outlives it [SCX0214]
 note: copy it (the copy takes the default resource)
-note: or mark the field [[clang::lifetime(src)]] and the class [[clang::lifetime_params(src)]]
-note: or mark the parameter [[clang::lifetimebound]]
+note: or keep the container in a local variable declared after the arena
+note: or, for a parameter, mark it [[clang::lifetimebound]]
 ```
 
-**Why:** a std::pmr field not marked [[clang::lifetime]], or a by-value std::pmr parameter, must be on the default resource. A std::pmr field not marked [[clang::lifetime]] doesn't borrow anything, so it must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
+**Why:** a std::pmr field or by-value parameter must be on the default resource, because the checker can't tell that the arena outlives it. A class can't hold a std::pmr container that borrows an arena, so a std::pmr field must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
 
 **Fixes:**
 
 - copy it (the copy takes the default resource)
-- mark the field [[clang::lifetime(src)]] and the class [[clang::lifetime_params(src)]]
-- mark the parameter [[clang::lifetimebound]]
+- keep the container in a local variable declared after the arena
+- or, for a parameter, mark it [[clang::lifetimebound]]
 
 Refused:
 

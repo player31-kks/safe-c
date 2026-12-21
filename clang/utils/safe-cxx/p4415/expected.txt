@@ -1,6 +1,6 @@
 # id|right reason (yes, no: refused by an unrelated rule, nobug: the code is valid C++)|first error message, or accepted
 A01|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
-A02|yes|returning a class that holds a reference, pointer, view or iterator is not allowed; the checker cannot follow a borrow inside a returned class [SCX0180]
+A02|yes|returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how long that borrow lives [SCX0180]
 A03|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
 A04|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
 A05|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]

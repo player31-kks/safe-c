@@ -129,7 +129,7 @@ int callsWithArena() {
 // resource parameter may not build it.
 struct Buffer {
   std::pmr::vector<int> data;
-  explicit Buffer(std::pmr::memory_resource *r [[clang::lifetimebound]]) : data(r) {} // expected-error {{this std::pmr container may be on an arena; a std::pmr field not marke}}
+  explicit Buffer(std::pmr::memory_resource *r [[clang::lifetimebound]]) : data(r) {} // expected-error {{this std::pmr container may be on an arena; a std::pmr field or by-val}}
 };
 
 // Refused: each would touch a released arena or mix resources.
@@ -192,7 +192,7 @@ struct Holder {
 
 Holder storeInStruct() {
   std::pmr::monotonic_buffer_resource arena;
-  Holder h{std::pmr::vector<int>(&arena)}; // expected-error {{this std::pmr container may be on an arena; a std::pmr field not marke}}
+  Holder h{std::pmr::vector<int>(&arena)}; // expected-error {{this std::pmr container may be on an arena; a std::pmr field or by-val}}
   return h;
 }
 
