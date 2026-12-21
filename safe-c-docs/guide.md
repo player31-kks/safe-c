@@ -582,32 +582,23 @@ A borrow ends wherever its memory may be freed or moved, and arguments to one ca
 [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to Rust.
 
 ### What's the difference between the borrow checker and lifetimes?
-They answer two different questions about a reference, pointer, iterator or view.
-
-Lifetimes ask if the thing it points to lives long enough. Returning a reference to a local, or keeping a
-`std::string_view` of a temporary string, is an error because the target dies first.
+- **Lifetimes** check that what a reference points to lives long enough. Stock Clang warns about some of these cases;
+  Safe C++ makes every one an error.
+- **The borrow checker** checks that what a reference points into isn't freed or moved while the reference is in use,
+  for example by a `push_back` that reallocates. Safe C++ adds this check.
 
 ```cpp
 std::string_view name() { std::string s = load(); return s; }
 // error: stack memory associated with local variable 's' is returned
-```
 
-The borrow checker checks whether the target is changed while it's borrowed. The target is still alive, but a call on it
-like `push_back` may reallocate or free the memory the reference points into, so using the reference after that call is an error.
-
-```cpp
 std::vector<int> v = {1, 2, 3};
 int &r = v[0];
-v.push_back(4);   // may reallocate v's buffer
+v.push_back(4);
 r = 5;
 // error: 'r' points into 'v', which a later call may move or free before 'r' is used
 ```
 
-A reference to the whole object is fine across the call. `const std::string &c = s; s += "x";` leaves `c` valid, but
-`std::string_view c = s; s += "x";` is an error, because the view points into the string's buffer.
-
-Both run inside a function with no annotations, on Clang's [lifetime analysis](https://github.com/llvm/llvm-project/tree/main/clang/lib/Analysis/LifetimeSafety).
-Across a function call, the compiler needs to know what a returned reference borrows from: see the next question.
+Both work inside a function with no annotations. For annotations across function calls, see the next question.
 
 ### What needs annotations and what doesn't?
 Most code doesn't need any. You only annotate a class that stores a borrow, or a function whose body the compiler can't see
