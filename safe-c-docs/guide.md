@@ -499,11 +499,8 @@ invalidate. Carbon says it isn't ready for use yet. Safe C and Safe C++ keep you
 work today.
 
 #### What about model checkers like CBMC and ESBMC?
-Bounded model checkers unroll loops up to a fixed bound and hand the whole program to a SAT or SMT solver. Up to that
-bound they are exact, and they can check more than memory safety (your own assertions, overflow). Past the bound they
-say nothing, and the running time grows quickly with program size and bound, so they're used on small, critical code. Safe C
-checks one function at a time with no bound, so it scales to large codebases, but only for code written in its subset.
-They work well together: Safe C for the whole codebase, a model checker for the parts where you need more than memory
+They check any property you write, but only up to a bound and only on small code. Safe C/C++ checks one property,
+memory safety, on the whole codebase. Use a model checker on `__unsafe` blocks and where you need more than memory
 safety.
 
 ### How it works
