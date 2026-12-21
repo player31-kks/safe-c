@@ -875,9 +875,19 @@ void AggExprEmitter::EmitBoundsSafetyPointerConversion(CastExpr *E) {
 
   assert(DstTy);
   assert(SrcTy);
-  assert(DstTy->getPointerAttributes() != SrcTy->getPointerAttributes());
+  // The element may be a pointer whose bounds are spelled differently on the
+  // two sides, but it is one machine pointer on both.
+  [[maybe_unused]] auto HasThinElement = [](const PointerType *P) {
+    const auto *Elt = P->getPointeeType()->getAs<PointerType>();
+    return Elt && Elt->hasRawPointerLayout();
+  };
+  // Only the bounds of what it points to differ ('const char **' forged, then
+  // stored where the element is '__null_terminated'): the pointer is the same.
+  if (DstTy->getPointerAttributes() == SrcTy->getPointerAttributes())
+    return Visit(E->getSubExpr());
   assert(CGF.getContext().hasSameType(DstTy->getPointeeType(),
-                                      SrcTy->getPointeeType()));
+                                      SrcTy->getPointeeType()) ||
+         (HasThinElement(DstTy) && HasThinElement(SrcTy)));
   assert(DstTy->isIndexable() || DstTy->isBidiIndexable());
 
   EnsureDest(E->getType());

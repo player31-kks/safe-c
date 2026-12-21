@@ -436,9 +436,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "'strerror' may write its text into one buffer every thread shares, so "
      "two threads calling it race; use 'perror', or print 'errno' as a "
      "number"},
-    {"atomic-bool", false,
-     "an '_Atomic _Bool' is not supported; use an '_Atomic int' holding 0 "
-     "or 1"},
     {"unchecked-copy", false,
      "%0 holds state its library or an '__unsafe' function manages (an "
      "'_Unchecked' or library-private pointer), so a copy would share it and "
@@ -3027,16 +3024,6 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
            !Same(Own->getNumElemsParam(), Old->getNumElemsParam())))
         S.SafeCDiag(FD->getLocation(), "alloc-size-differs") << FD;
     }
-  // ClangIR cannot yet load or store an atomic bool (it asserts; blind
-  // thread round 12): reject the type instead of crashing on its use.
-  if (const auto *VD = dyn_cast<ValueDecl>(D);
-      VD && S.getLangOpts().SafeC &&
-      !S.getSourceManager().isInSystemHeader(VD->getLocation())) {
-    QualType T = S.Context.getBaseElementType(VD->getType());
-    if (const auto *AT = T->getAs<AtomicType>();
-        AT && AT->getValueType()->isBooleanType())
-      S.SafeCDiag(VD->getLocation(), "atomic-bool");
-  }
   // A lock annotation must be on the first declaration: the address taken
   // between the two keeps the earlier, unannotated type, so calls through it
   // (or a thread started on it) run without the lock (blind thread round 12).

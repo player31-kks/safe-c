@@ -370,7 +370,8 @@ bool AtomicInfo::emitMemSetZeroIfNecessary() const {
 static bool shouldCastToInt(mlir::Type valueTy, bool cmpxchg) {
   if (cir::isAnyFloatingPointType(valueTy))
     return isa<cir::FP80Type>(valueTy) || cmpxchg;
-  return !isa<cir::IntType>(valueTy) && !isa<cir::PointerType>(valueTy);
+  // A bool is stored as a byte, which the lowering widens it to.
+  return !isa<cir::IntType, cir::PointerType, cir::BoolType>(valueTy);
 }
 
 mlir::Value AtomicInfo::emitAtomicLoadOp(cir::MemOrder order, bool isVolatile,
@@ -414,7 +415,8 @@ RValue AtomicInfo::convertToValueOrAtomic(mlir::Value intVal,
                                           SourceLocation loc, bool asValue,
                                           bool cmpxchg) const {
   // Try not to in some easy cases.
-  assert((mlir::isa<cir::IntType, cir::PointerType, cir::FPTypeInterface>(
+  assert((mlir::isa<cir::IntType, cir::PointerType, cir::FPTypeInterface,
+                    cir::BoolType>(
              intVal.getType())) &&
          "Expected integer, pointer or floating point value when converting "
          "result.");
