@@ -3749,9 +3749,49 @@ public:
   // above) and nothing can call main again (refused in VisitCallExpr).
   std::unique_ptr<ParentMap> PM;
   const ParentMap &parents() {
-    if (!PM)
+    if (!PM) {
       PM = std::make_unique<ParentMap>(const_cast<Stmt *>(Fn->getBody()));
+      // A member initializer is outside the body.
+      if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(Fn))
+        for (const CXXCtorInitializer *I : Ctor->inits())
+          if (I->getInit())
+            PM->addStmt(I->getInit());
+    }
     return *PM;
+  }
+  // Whether the lvalue E is only read or assigned right here: nothing that
+  // could write it later is left behind.
+  bool usedInPlace(const Expr *E) {
+    if (usedOnlyAsConst(E))
+      return true;
+    if (!Fn || !Fn->getBody())
+      return false;
+    const ParentMap &P = parents();
+    const Stmt *Cur = E, *Up = P.getParent(Cur);
+    while (Up && (isa<ParenExpr>(Up) || isa<ExprWithCleanups>(Up))) {
+      Cur = Up;
+      Up = P.getParent(Cur);
+    }
+    if (!Up)
+      return false;
+    // The value of a statement is dropped.
+    if (!isa<Expr>(Up))
+      return !isa<DeclStmt, ReturnStmt, CoreturnStmt, CXXForRangeStmt,
+                  AsmStmt>(Up);
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Up))
+      return Cast->getType()->isVoidType();
+    // '*p = 1' and '++*p' are the number again: 'inc(++*p)' hands it out.
+    if (const auto *BO = dyn_cast<BinaryOperator>(Up)) {
+      if (BO->isAssignmentOp())
+        return BO->getLHS() == Cur && usedInPlace(BO);
+      return BO->isCommaOp() && (BO->getLHS() == Cur || usedInPlace(BO));
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(Up))
+      return UO->isPostfix() || (UO->isPrefix() && UO->isIncrementDecrementOp() &&
+                                 usedInPlace(UO));
+    if (const auto *CO = dyn_cast<AbstractConditionalOperator>(Up))
+      return usedInPlace(CO);
+    return false;
   }
   // Whether the lvalue E (*p on a const unique_ptr) is only used as a const
   // object, the way p->f() with f const is: a const method called on it or
@@ -4715,8 +4755,13 @@ public:
   // through one cannot invalidate borrows taken through another as far as
   // the checker can tell. Like Rust's Rc, a shared object is read-only unless
   // it has no inside to invalidate (a scalar).
+  // Access is the number reached through the pointer. It is read or assigned
+  // where it stands, like Rust's Cell: a writable reference to it could meet
+  // one taken through another copy in a call that writes both from two
+  // threads (safe::join), and no signature on the way there would show it.
   void checkSharedAccess(QualType SP, SourceLocation Loc,
-                         const Expr *Ptr = nullptr) {
+                         const Expr *Ptr = nullptr,
+                         const Expr *Access = nullptr) {
     if (Ptr && isSoleOwner(Ptr))
       return;
     const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
@@ -4728,8 +4773,15 @@ public:
     // A monitor locks every access; an atomic is one indivisible value.
     if (isLibrarySyncType(T) || isMonitorClass(T->getAsCXXRecordDecl()))
       return;
-    if (!T.isConstQualified() && !T->isScalarType())
+    if (T.isConstQualified())
+      return;
+    if (!Access || !Access->getType()->isScalarType())
       refuse(S, Loc, Rule::ChangingObjectSharedThroughStdSharedPtr);
+    else if (!Access->getType().isConstQualified() && !usedInPlace(Access))
+      ban(S, Rule::ChangingObjectSharedThroughStdSharedPtr, Loc,
+          "a writable reference to a number shared through std::shared_ptr",
+          "another copy of the pointer reaches the same number; read or assign "
+          "it directly (*p = x), or share a std::atomic");
   }
 
   // A const unique_ptr still hands out a non-const object; Safe C++ makes
@@ -5084,12 +5136,12 @@ public:
     // A scalar field has no inside for a write to invalidate.
     if (const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
         F &&
-        (F->getType()->isScalarType() ||
+        ((!Shared && F->getType()->isScalarType()) ||
          // Read only, as (*p).f may be.
          (!Shared && !F->getType()->isReferenceType() && usedOnlyAsConst(ME))))
       return true;
     if (Shared)
-      checkSharedAccess(Written, ME->getBeginLoc(), OC->getArg(0));
+      checkSharedAccess(Written, ME->getBeginLoc(), OC->getArg(0), ME);
     else
       checkConstOwnerAccess(Written, ME->getBeginLoc());
     return true;
@@ -6778,7 +6830,7 @@ public:
         refuse(S, Loc, Rule::IndexingSmartPointerArray);
       // operator-> is checked where its member is used (VisitMemberExpr).
       if (N == "shared_ptr" && OC->getOperator() == OO_Star)
-        checkSharedAccess(Obj, Loc, OC->getArg(0));
+        checkSharedAccess(Obj, Loc, OC->getArg(0), OC->Call);
       // operator-> is checked where its member is used (VisitMemberExpr).
       QualType Written = OC->getArg(0)->IgnoreParenImpCasts()->getType();
       if (N == "unique_ptr" && Written.isConstQualified() &&
