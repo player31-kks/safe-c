@@ -7,6 +7,7 @@ endorsement by the project. Are you using it, or want to be removed? [Tell us](h
 
 | Project | What it does with it |
 |---|---|
+| [safe-c-linux](https://github.com/ramosian-glider/safe-c-linux) (Linux kernel) | An independent port of Linux 7.4-rc5 that boots. It led to two patches sent to the kernel: an [out-of-bounds read](https://lore.kernel.org/all/20261220134402.1021531-1-glider@google.com/) that a bounds check caught at boot, and a [slow build step](https://lore.kernel.org/all/20261221154855.331776-1-glider@google.com/) |
 | [tinyexr](https://github.com/syoyo/tinyexr) (OpenEXR image library) | The maintainer ported the library's sources to Safe C, along with the libraries it bundles |
 | [markus](https://github.com/cristianadam/markus) (Markdown parser) | Ported to Safe C++ with no `__unsafe`; its 727 tests pass ([write-up](https://cristianadam.eu/20261217/porting-markus-to-safe-cpp/)) |
 | [zlib](https://github.com/cristianadam/zlib/tree/safe-c) (compression, a fork) | An independent Safe C port |
