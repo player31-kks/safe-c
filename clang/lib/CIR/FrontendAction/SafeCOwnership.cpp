@@ -4295,11 +4295,12 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     }
     return;
   }
-  // No instructions (a fence or a value barrier, see isSafeCEmptyAsm): it hands
-  // back the integers it was given, and only looks at a pointer.
+  // Sema allowed it (isSafeCEmptyAsm, whySafeCAsmRefused): it computes an integer
+  // from integers, or with no instructions only looks at a pointer.
   if (auto A = mlir::dyn_cast<cir::InlineAsmOp>(Op);
-      A && A.getAsmString().empty() &&
-      llvm::none_of(A->getResultTypes(), isPtr)) {
+      A && llvm::all_of(A->getResultTypes(), llvm::IsaPred<cir::IntType>) &&
+      (A.getAsmString().empty() ||
+       llvm::none_of(A->getOperandTypes(), isPtr))) {
     for (auto [I, X] : llvm::enumerate(A->getOperands())) {
       if (A.isMemoryOperand(I))
         return fail("inline assembly that reads or writes memory has no "

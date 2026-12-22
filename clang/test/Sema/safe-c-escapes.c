@@ -27,7 +27,7 @@ int unreach(int i) {
 }
 
 void asm_use(void) {
-  __asm__ volatile("nop"); // expected-error {{inline assembly can switch off Safe C's checks}}
+  __asm__ volatile("brk #0"); // expected-error {{inline assembly can switch off Safe C's checks}} expected-note {{refused because}}
 }
 
 struct node { int v; };

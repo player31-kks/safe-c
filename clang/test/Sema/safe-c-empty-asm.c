@@ -22,7 +22,7 @@ void keep_pointer(const int *p) { __asm__ volatile("" : : "r"(p) : "memory"); }
 
 struct pair { int n; };
 
-void instruction(void) { __asm__ volatile("nop"); } // expected-error {{inline assembly can switch off Safe C's checks}}
+void instruction(void) { __asm__ volatile("brk #0"); } // expected-error {{inline assembly can switch off Safe C's checks}} expected-note {{refused because}}
 int output_only(void) {
   int x = 0;
   __asm__("" : "=r"(x)); // expected-error {{inline assembly can switch off Safe C's checks}}

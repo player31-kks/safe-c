@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SemaSafeCAsm.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/TypeLoc.h"
@@ -357,7 +358,8 @@ static bool isSafeCEmptyAsm(unsigned NumOutputs, unsigned NumInputs,
       return false;
     const auto *DRE = dyn_cast<DeclRefExpr>(Exprs[I]->IgnoreParens());
     const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    if (!VD || !VD->hasLocalStorage())
+    // 'register long x asm("sp")' names a register.
+    if (!VD || !VD->hasLocalStorage() || VD->hasAttr<AsmLabelAttr>())
       return false;
     QualType T = VD->getType();
     if (!T->isIntegralOrEnumerationType() &&
@@ -380,8 +382,23 @@ StmtResult Sema::ActOnGCCAsmStmt(SourceLocation AsmLoc, bool IsSimple,
   // Safe C: inline asm can touch any memory; it belongs in __unsafe.
   if (getLangOpts().SafeC &&
       !isSafeCEmptyAsm(NumOutputs, NumInputs, constraints, Exprs, asmString,
-                       clobbers, NumLabels))
-    Diag(AsmLoc, diag::warn_safe_c_escape) << "inline assembly";
+                       clobbers, NumLabels)) {
+    unsigned N = NumOutputs + NumInputs;
+    bool Empty =
+        GCCAsmStmt::ExtractStringFromGCCAsmStmtComponent(asmString).empty();
+    std::string Why =
+        Empty ? ""
+              : whySafeCAsmRefused(
+                    Context, {NumOutputs, NumLabels,
+                              llvm::ArrayRef(Names, N + NumLabels),
+                              constraints.take_front(N), Exprs.take_front(N),
+                              clobbers, asmString});
+    if (Empty || !Why.empty()) {
+      Diag(AsmLoc, diag::warn_safe_c_escape) << "inline assembly";
+      if (!Why.empty())
+        Diag(AsmLoc, diag::note_safe_c_asm_refused) << Why;
+    }
+  }
   unsigned NumClobbers = clobbers.size();
 
   SmallVector<TargetInfo::ConstraintInfo, 4> OutputConstraintInfos;

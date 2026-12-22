@@ -55,6 +55,7 @@ GATES=(
   # sees the trap in an unproven one (clang/utils/safe-cxx/bounds-proven).
   "cxxbounds|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/bounds-proven/measure.sh"
   "cxxjudge|bash clang/utils/safe-cxx/holes/selftest.sh"
+  "asmtable|bun clang/utils/safe-c/check-asm-table.ts"
   # The 19 adversarial cases of the C++ Profiles report P4415R0: each gives the first error recorded in
   # expected.txt, or compiles where it says accepted (A17, valid C++; see the folder's README).
   "p4415|CXX=$B/bin/clang++ bash clang/utils/safe-cxx/p4415/run.sh"

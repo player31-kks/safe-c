@@ -13590,6 +13590,7 @@ def warn_safe_c_escape : Warning<
   "%0 can switch off Safe C's checks; remove it, or keep it only in code "
   "marked '__unsafe'">,
   InGroup<SafeCEscape>, DefaultError;
+def note_safe_c_asm_refused : Note<"this one is refused because %0">;
 def warn_safe_c_union_pointer : Warning<
   "accessing %0 of a union whose members have different types can read "
   "memory as a pointer it does not hold; use a struct with a tag field that "
