@@ -4711,6 +4711,46 @@ std::optional<Rejected> FunctionCheck::run() {
         C.OutsideBlocks.insert(
             C.R.Ctx.getSourceManager().getExpansionLoc(Loc));
     }
+    // Skip code that never runs, which ClangIR leaves out: 'sizeof(*p)',
+    // 'typeof(*p)', and a branch of 'if (0)' or '0 ? a : b' unless a label or
+    // 'case' in it can be jumped to.
+    bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+      return E->getTypeOfArgument()->isVariablyModifiedType()
+                 ? RecursiveASTVisitor::TraverseUnaryExprOrTypeTraitExpr(E)
+                 : true;
+    }
+    bool TraverseTypeOfExprTypeLoc(TypeOfExprTypeLoc TL, bool Qualifier = true) {
+      return TL.getUnderlyingExpr()->getType()->isVariablyModifiedType()
+                 ? RecursiveASTVisitor::TraverseTypeOfExprTypeLoc(TL, Qualifier)
+                 : true;
+    }
+    static bool hasLabel(const Stmt *S) {
+      return S && (isa<LabelStmt, SwitchCase>(S) ||
+                   llvm::any_of(S->children(), hasLabel));
+    }
+    std::optional<bool> constant(const Expr *Cond) {
+      Expr::EvalResult V;
+      if (Cond->isValueDependent() || hasLabel(Cond) ||
+          !Cond->EvaluateAsInt(V, C.R.Ctx))
+        return std::nullopt;
+      return V.Val.getInt().getBoolValue();
+    }
+    // The rest of the statement runs: 'if (int t = *p; 0)' follows p.
+    bool allBut(const Stmt *Dead, Stmt *S) {
+      return llvm::all_of(S->children(), [&](Stmt *Child) {
+        return Child == Dead || TraverseStmt(Child);
+      });
+    }
+    bool TraverseIfStmt(IfStmt *S) {
+      std::optional<bool> Taken = constant(S->getCond());
+      Stmt *Dead = !Taken ? nullptr : *Taken ? S->getElse() : S->getThen();
+      return allBut(hasLabel(Dead) ? nullptr : Dead, S);
+    }
+    bool TraverseConditionalOperator(ConditionalOperator *E) {
+      std::optional<bool> Taken = constant(E->getCond());
+      Expr *Dead = !Taken ? nullptr : *Taken ? E->getFalseExpr() : E->getTrueExpr();
+      return allBut(hasLabel(Dead) ? nullptr : Dead, E);
+    }
     bool VisitUnaryOperator(UnaryOperator *E) {
       if (E->getOpcode() == UO_Deref)
         follow(E->getSubExpr(), E->getOperatorLoc());
