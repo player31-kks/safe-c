@@ -689,9 +689,9 @@ bool CIRGenFunction::isCatchOrCleanupRequired() {
   // -EHa
   const LangOptions &lo = cgm.getLangOpts();
   if (!lo.Exceptions || lo.IgnoreExceptions) {
-    if (!lo.Borland && !lo.MicrosoftExt)
-      return false;
-    cgm.errorNYI("isInvokeDest: no exceptions or ignore exception");
+    // No function that reaches here uses SEH: emitting its '__try' already
+    // failed (emitStmt has no lowering for SEHTryStmt).
+    assert(!cir::MissingFeatures::functionUsesSEHTry());
     return false;
   }
 
