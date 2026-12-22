@@ -2923,7 +2923,11 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
       FuncAttrs.addAttribute("bpf_fastcall");
 
     HasOptnone = TargetDecl->hasAttr<OptimizeNoneAttr>();
-    if (auto *AllocSize = TargetDecl->getAttr<AllocSizeAttr>()) {
+    // allocsize describes the pointer the IR function returns. One returned
+    // through a hidden 'sret' argument (a __bidi_indexable result) isn't, and
+    // that argument would also shift the indices.
+    if (auto *AllocSize = TargetDecl->getAttr<AllocSizeAttr>();
+        AllocSize && !FI.getReturnInfo().isIndirect()) {
       std::optional<unsigned> NumElemsParam;
       if (AllocSize->getNumElemsParam().isValid())
         NumElemsParam = AllocSize->getNumElemsParam().getLLVMIndex();
