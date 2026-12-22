@@ -634,11 +634,12 @@ public:
            });
   }
   /// An initializer runs in no function body: the functions it names.
-  void initializer(const Expr *Init) {
+  void initializer(const Expr *Init, bool Unsafe) {
     struct Names : RecursiveASTVisitor<Names> {
       FileRules &R;
+      bool Unsafe;
       llvm::SmallPtrSet<const Expr *, 4> Called;
-      explicit Names(FileRules &R) : R(R) {}
+      Names(FileRules &R, bool Unsafe) : R(R), Unsafe(Unsafe) {}
       bool VisitCallExpr(CallExpr *C) {
         Called.insert(C->getCallee()->IgnoreParenImpCasts());
         return true;
@@ -647,7 +648,7 @@ public:
       // name, which any thread can change (review 2026-11-29: a 'const'
       // table pointing at '(long[1]){0}').
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
-        if (E->isFileScope() &&
+        if (!Unsafe && E->isFileScope() &&
             !R.Ctx.getBaseElementType(E->getType()).isConstQualified())
           R.error(E->getBeginLoc(), SafeCRule::SharedMutable,
                   "a compound literal outside a function is a global any thread "
@@ -665,7 +666,7 @@ public:
                   "frees; write a small function that calls it");
         return true;
       }
-    } W(*this);
+    } W(*this, Unsafe);
     if (Init)
       W.TraverseStmt(const_cast<Expr *>(Init));
   }
@@ -877,7 +878,7 @@ public:
   }
   void global(const VarDecl *V) {
     if (V->hasInit())
-      initializer(V->getInit());
+      initializer(V->getInit(), unsafeVariable(V));
     if (safec::sharedGlobal(V))
       error(V->getLocation(), SafeCRule::SharedMutable,
             "'" + V->getNameAsString() +
@@ -901,13 +902,51 @@ public:
                         : "; keep it") +
               " in a struct that main owns and pass that");
   }
+  struct NoRule {
+    SourceLocation Loc;
+    SafeCRule Rule;
+    StringRef Text;
+  };
+  /// The parts of this declaration's signature that no ownership rule covers.
+  SmallVector<NoRule, 2> noRuleIn(const FunctionDecl *FD) const {
+    SmallVector<NoRule, 2> Out;
+    QualType R = FD->getReturnType();
+    if (R->isPointerType() && R->getPointeeType()->isPointerType())
+      Out.push_back({FD->getLocation(), SafeCRule::NoOwnershipRule,
+                     "returns a pointer to a pointer, which has no rule; "
+                     "return the inner pointer"});
+    for (const ParmVarDecl *P : FD->parameters()) {
+      QualType T = P->getType();
+      if (T->isFunctionPointerType()) {
+        if (!marks(pointedProto(T)))
+          Out.push_back({P->getLocation(), SafeCRule::FunctionType,
+                         "this function pointer's type has no rule: its "
+                         "parameters may not be pointers to pointers, "
+                         "function pointers, '...' or structs that own "
+                         "memory"});
+      } else if (T->isPointerType() && T->getPointeeType()->isPointerType() &&
+                 !pointsToUnchecked(T) && !pointsToStatic(T) && !ownerOut(T) &&
+                 !FD->isMain())
+        Out.push_back({P->getLocation(), SafeCRule::NoOwnershipRule,
+                       "a pointer to a pointer parameter has no rule; "
+                       "pass the struct that holds the pointer"});
+    }
+    return Out;
+  }
+  /// An '__unsafe' function whose signature no rule covers, so no rule can
+  /// check a call to it either.
+  bool callNeedsUnsafe(const FunctionDecl *FD) const {
+    return FD && mine(FD) && unsafeFunction(FD) &&
+           llvm::all_of(FD->redecls(), [&](const FunctionDecl *D) {
+             return !noRuleIn(D).empty();
+           });
+  }
   void function(const FunctionDecl *FD) {
     auto Bad = [&](SourceLocation L, SafeCRule Rule, const Twine &M) { error(L, Rule, M); };
     QualType R = FD->getReturnType();
-    if (R->isPointerType() && R->getPointeeType()->isPointerType())
-      Bad(FD->getLocation(), SafeCRule::NoOwnershipRule,
-          "returns a pointer to a pointer, which has no rule; "
-          "return the inner pointer");
+    if (!unsafeFunction(FD))
+      for (const NoRule &N : noRuleIn(FD))
+        Bad(N.Loc, N.Rule, N.Text);
     if (R->isPointerType() && pointerKind(R) == "static" &&
         hasOwners(R->getPointeeType()))
       Bad(FD->getLocation(), SafeCRule::StaticOnly,
@@ -1040,20 +1079,10 @@ public:
             "an '_Empties' owner out parameter is not checked in a "
             "function body; mark the function '__unsafe', or free '*" +
                 P->getName() + "' and set it to NULL in the caller");
-      if (T->isFunctionPointerType()) {
-        if (!marks(pointedProto(T)))
-          Bad(P->getLocation(), SafeCRule::FunctionType,
-              "this function pointer's type has no rule: its "
-              "parameters may not be pointers to pointers, "
-              "function pointers, '...' or structs that own "
-              "memory");
-      } else if (T->isPointerType() && T->getPointeeType()->isPointerType() &&
-                 !pointsToUnchecked(T) && !pointsToStatic(T) && !ownerOut(T) &&
-                 !FD->isMain())
-        Bad(P->getLocation(), SafeCRule::NoOwnershipRule,
-            "a pointer to a pointer parameter has no rule; "
-            "pass the struct that holds the pointer");
-      else if (T->isPointerType() && pointerKind(T) == "static" &&
+      if (T->isFunctionPointerType() ||
+          (T->isPointerType() && T->getPointeeType()->isPointerType()))
+        continue; // noRuleIn
+      if (T->isPointerType() && pointerKind(T) == "static" &&
                hasOwners(T->getPointeeType()))
         Bad(P->getLocation(), SafeCRule::StaticOnly,
             "a '_Static' parameter points to nothing that owns "
@@ -1149,7 +1178,7 @@ public:
         QualType T = V->getType(), E = R.Ctx.getBaseElementType(T);
         if (V->hasInit() &&
             (V->hasGlobalStorage() || T->isRecordType() || T->isArrayType()))
-          R.initializer(V->getInit());
+          R.initializer(V->getInit(), unsafeVariable(V));
         if (V->hasGlobalStorage() && (R.isTable(T) || R.isShareable(T)))
           return true;
         if (V->isStaticLocal() && R.hasOwners(T))
@@ -1185,7 +1214,7 @@ public:
         return true;
       }
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
-        R.initializer(E->getInitializer());
+        R.initializer(E->getInitializer(), /*Unsafe=*/false);
         return true;
       }
       bool VisitCallExpr(CallExpr *C) {

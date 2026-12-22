@@ -3338,6 +3338,11 @@ void FunctionCheck::call(cir::CallOp Op) {
         Contracted = true;
         break;
       }
+  if (R.callNeedsUnsafe(Callee))
+    return fail(SafeCRule::NoOwnershipRule,
+                "no ownership rule covers '" + Name + "', whose parameters or "
+                "result are pointers to pointers or a function that takes one; "
+                "call it from a function marked '__unsafe'");
   if (Callee) {
     lockCall(Callee, Name, Op.getArgOperands());
     if (Failed())
@@ -4366,7 +4371,7 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     Vals[Res].Table = D && R.mine(D) && R.isTable(D->getType());
     Vals[Res].ThreadLocal = D && D->getTLSKind();
     // Nothing here knows an opaque struct's fields, so only its address is
-    // used, and a pointer to 'const' can't free or change it.
+    // used, and nothing is freed or changed through a pointer to 'const'.
     const bool OpaqueConst = D && D->getType().isConstQualified() &&
                              D->getType()->isIncompleteType() &&
                              !D->getType()->isArrayType();
@@ -4524,6 +4529,8 @@ void FunctionCheck::operation(mlir::Operation *Op) {
   }
   // Sema allowed it (whySafeAsmRefused): it computes integers from integers, or
   // with no instructions only looks at a pointer. Several results are a record.
+  // In an '__unsafe' block it may use memory too, but not pointers that the
+  // checks after the block rely on.
   if (auto A = mlir::dyn_cast<cir::InlineAsmOp>(Op);
       A && llvm::all_of(A->getResultTypes(),
                         [](mlir::Type T) {
@@ -4532,13 +4539,19 @@ void FunctionCheck::operation(mlir::Operation *Op) {
                                  (R && llvm::all_of(R.getMembers(),
                                                     llvm::IsaPred<cir::IntType>));
                         }) &&
-      (A.getAsmString().empty() ||
+      (inUnsafe() || A.getAsmString().empty() ||
        llvm::none_of(A->getOperandTypes(), isPtr))) {
     for (auto [I, X] : llvm::enumerate(A->getOperands())) {
-      if (A.isMemoryOperand(I))
+      if (A.isMemoryOperand(I) && !inUnsafe())
         return fail(SafeCRule::NoOwnershipRule,
                     "inline assembly that reads or writes memory has no "
                     "ownership rule");
+      if (isPtr(X.getType()) && !A.getAsmString().empty() &&
+          ownersIn(pointee(X.getType())))
+        return fail(SafeCRule::NoOwnershipRule,
+                    "inline assembly that is given memory which holds pointers "
+                    "has no ownership rule; put it in a function marked "
+                    "'__unsafe'");
       if (!Failed() && isPtr(X.getType()) &&
           !(val(X) && val(X)->K == Val::Raw))
         base(X, "used");
@@ -5284,7 +5297,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   // (This also stands in for Sema's unused-'__unsafe' warning on functions.)
   for (auto [Def, Clean] : Passed) {
     if (!Clean || FileRules::signatureNeedsUnsafe(Def) ||
-        R.ReliesOnUnsafe.contains(Def))
+        !R.noRuleIn(Def).empty() || R.ReliesOnUnsafe.contains(Def))
       continue;
     R.S.Diag(Def->getLocation(), diag::warn_safe_c_unneeded_unsafe_function)
         << Def;
