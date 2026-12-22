@@ -133,7 +133,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (132; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (131; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -240,9 +240,8 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `tag-field-missing` | the union is tagged by '%0', but the struct has no field of that name; name the field that holds the tag, as in '_Tagged_by(kind)' |
 | `tag-field-type` | the tag '%0' must be an integer or enum field, so its value can say which member is live |
 | `tag-init-unknown` | the tag %0 is known only at run time, so the member initialized beside it may be the wrong one; set them together in a branch for each value |
-| `tag-unpaired` | after this the tag %0 says one member is live while the union still holds another's bytes; assign a constant tag, and make the very next statement write the member it selects, in the same object |
 | `tagged-member-address` | a pointer to %0 would outlive a change of the tag '%1', after which these bytes may be another member's (one that holds pointers); use the member by name, or copy its value out ('x = s.%2;') |
-| `tagged-pointers` | a tag is not checked for a union that holds pointers; use a struct with one field per member and leave the others null |
+| `tagged-pointers` | a tag is not checked for a union that holds pointers or a '_Bool'; use a struct with one field per member and leave the others null |
 | `take-count-expr` | '_Take' of this field would lose its bounds: its count is an expression the result cannot carry; count it with one field of the same struct, as in '__counted_by(n)' |
 | `take-nonnull` | '_Take' leaves null behind, so '%0' must be declared '_Nullable' |
 | `take-not-pointer` | '_Take' needs a pointer, not %0 |

@@ -1952,20 +1952,6 @@ static void callOperators(const CXXRecordDecl *RD,
   }
 }
 
-// A user callable that may be handed one object twice yet writes through
-// two of its parameters (or a pack of them).
-static bool isAliasUnsafeCallable(const CXXRecordDecl *RD) {
-  llvm::SmallVector<const FunctionDecl *, 2> Ops;
-  callOperators(RD, Ops);
-  return llvm::any_of(Ops, [](const FunctionDecl *Op) {
-    bool Many = Op->getNumParams() >= 2 ||
-                llvm::any_of(Op->parameters(), [](const ParmVarDecl *P) {
-                  return P->isParameterPack();
-                });
-    return Many && llvm::any_of(Op->parameters(), isWritableRefParam);
-  });
-}
-
 // std::priority_queue<T, V, Cmp>, std::set<T, Cmp>: a comparator given as a
 // template argument is called by the library like one passed to sort.
 static bool hasAliasUnsafeCallableArg(QualType T) {
@@ -2441,37 +2427,6 @@ static bool resultHoldsType(QualType R, QualType It, unsigned Depth = 0) {
         resultHoldsType(A.getAsType(), It, Depth + 1))
       return true;
   return false;
-}
-
-// std functions that create or end object lifetimes by hand.
-static bool isRawLifetimeFunction(const FunctionDecl *FD) {
-  if (!isInStd(FD) || !FD->getIdentifier())
-    return false;
-  static const llvm::StringSet<> Names = {"destroy",
-                                          "destroy_at",
-                                          "destroy_n",
-                                          "construct_at",
-                                          "launder",
-                                          "addressof",
-                                          "to_address",
-                                          "start_lifetime_as",
-                                          "start_lifetime_as_array",
-                                          "allocate",
-                                          "allocate_at_least",
-                                          "deallocate",
-                                          "uninitialized_copy",
-                                          "uninitialized_copy_n",
-                                          "uninitialized_fill",
-                                          "uninitialized_fill_n",
-                                          "uninitialized_move",
-                                          "uninitialized_move_n",
-                                          "uninitialized_default_construct",
-                                          "uninitialized_default_construct_n",
-                                          "uninitialized_value_construct",
-                                          "uninitialized_value_construct_n",
-                                          "get_temporary_buffer",
-                                          "return_temporary_buffer"};
-  return Names.contains(FD->getName());
 }
 
 // ---- The allowlist -------------------------------------------------------
@@ -6165,8 +6120,6 @@ public:
       refuse(S, Loc, Rule::NotOnLibraryList, {"'" + Name + "'", ""});
       return;
     }
-    if (isRawLifetimeFunction(FD))
-      refuse(S, Loc, Rule::ThisLibraryFunction);
     if (isInStd(FD) && FD->getIdentifier() && FD->getName() == "bit_cast" &&
         (!isEveryBitPatternType(FD->getReturnType()) ||
          llvm::any_of(Args, [](const Expr *A) {
@@ -6236,16 +6189,6 @@ public:
            N == "cbegin" || N == "cend" || N == "rbegin" || N == "rend"))
         refuse(S, Loc, Rule::RawPointerDataBeginEnd);
     }
-    // std::views::counted(it, n) and std::ranges::subrange(first, last) are
-    // views built from iterators by another name.
-    if (isInStd(FD) &&
-        (calledName(FD) == "counted" ||
-         (isa<CXXConstructorDecl>(FD) &&
-          stdRecordName(cast<CXXConstructorDecl>(FD)->getParent()) ==
-              "subrange" &&
-          !Args.empty() &&
-          lifetimes::isLibraryIteratorType(Args[0]->getType()))))
-      refuse(S, Loc, Rule::ViewBuiltIteratorCountEnd);
     // A view built from iterators trusts them to be a range of one container;
     // one built from an initializer_list outlives the list's array.
     if (isa<CXXConstructorDecl>(FD)) {

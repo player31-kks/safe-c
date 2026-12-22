@@ -290,10 +290,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"tag-init-unknown", false,
      "the tag %0 is known only at run time, so the member initialized beside "
      "it may be the wrong one; set them together in a branch for each value"},
-    {"tag-unpaired", false,
-     "after this the tag %0 says one member is live while the union still "
-     "holds another's bytes; assign a constant tag, and make the very next "
-     "statement write the member it selects, in the same object"},
     {"printf-n", false,
      "'%%n' stores through a pointer nothing checks; use the value 'printf' "
      "returns"},
@@ -302,8 +298,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "marked 'format(printf, ...)' that passes its own format and '...' on "
      "once, between 'va_start' and 'va_end'"},
     {"tagged-pointers", false,
-     "a tag is not checked for a union that holds pointers; use a struct with "
-     "one field per member and leave the others null"},
+     "a tag is not checked for a union that holds pointers or a '_Bool'; use a "
+     "struct with one field per member and leave the others null"},
     {"alloca", false,
      "'alloca' is checked only with a constant size and in a function with no "
      "variable-length array; use a fixed-size array, or 'malloc' and 'free'"},
@@ -987,24 +983,18 @@ static bool flexRecord(const DeclContext *DC) {
   return flexRecord(dyn_cast<RecordDecl>(DC));
 }
 
-static bool holdsPointer(QualType T) {
-  T = T.getCanonicalType();
-  if (const auto *AT = T->getAsArrayTypeUnsafe())
-    return holdsPointer(AT->getElementType());
-  if (const auto *At = T->getAs<AtomicType>())
-    return holdsPointer(At->getValueType());
-  if (const RecordDecl *RD = T->getAsRecordDecl())
-    return llvm::any_of(RD->fields(), [](const FieldDecl *F) {
-      return holdsPointer(F->getType());
-    });
-  return T->isAnyPointerType() || T->isBlockPointerType();
+/// Whether every member of a union is any bytes, so that reading one while the
+/// tag names another gives a wrong number, never a forged pointer or '_Bool'.
+/// checkTaggedUnions refuses the tag on any other union.
+static bool isTaggable(const RecordDecl *U) {
+  ASTContext &Ctx = U->getASTContext();
+  return Sema::isSafeCPlainData(Ctx, Ctx.getCanonicalTagType(U),
+                                /*VoidIsPlain=*/true);
 }
 
-/// The tag field name of a tagged union, or "". A union that holds pointers is
-/// not one: its pointer members are read and written only in '__unsafe'.
+/// The tag field name of a tagged union, or "" for one that is not taggable.
 StringRef taggedByName(const RecordDecl *U) {
-  if (!U || !U->isUnion() ||
-      holdsPointer(U->getASTContext().getCanonicalTagType(U)))
+  if (!U || !U->isUnion() || !isTaggable(U))
     return "";
   const AnnotateAttr *A = getSafeCAnnotation(U, "safec_tagged_by");
   if (!A || A->args_size() == 0)
@@ -1062,7 +1052,7 @@ static void checkTaggedUnions(Sema &S, const RecordDecl *RD) {
   for (const FieldDecl *FD : RD->fields()) {
     if (const RecordDecl *U = FD->getType()->getAsRecordDecl();
         U && U->isUnion() && getSafeCAnnotation(U, "safec_tagged_by") &&
-        holdsPointer(FD->getType()))
+        !isTaggable(U))
       S.SafeCDiag(FD->getLocation(), "tagged-pointers");
     StringRef Tag = taggedByName(FD->getType());
     if (Tag.empty())

@@ -49,6 +49,22 @@ for (const e of entries) {
     problems.push(`${e.code} suggests __unsafe, a flag or a file outside Safe C++`);
 }
 
+// Every code needs a bad/ program that is refused with it, or the rule could stop firing unnoticed. An expect line
+// quotes part of the message, so look for a run of the message's fixed text (or the code itself) in those lines.
+const expects = readdirSync(join(spike, "bad")).filter((f) => f.endsWith(".cpp"))
+  .map((f) => readFileSync(join(spike, "bad", f), "utf8").match(/^\/\/ expect: (.*)$/m)?.[1] ?? "").join("\n");
+const RUN = 20;
+// A program cannot choose another standard library; clang/test/SemaCXX/safe-cxx-requires-libcxx.cpp does.
+const testedElsewhere = new Set(["SCX0195"]);
+for (const e of entries) {
+  if (testedElsewhere.has(e.code)) continue;
+  const pieces = e.error.split(/'?%(?:select\{[^}]*\})?\d'?/).filter((p) => p.trim().length > 5);
+  const quoted = (p: string) => p.length <= RUN ? expects.includes(p)
+    : Array.from({ length: p.length - RUN + 1 }, (_, i) => p.slice(i, i + RUN)).some((w) => expects.includes(w));
+  if (!expects.includes(`[${e.code}]`) && !pieces.some(quoted))
+    problems.push(`${e.code} ${e.name}: no program in spike/bad expects it`);
+}
+
 // Examples: "// example: SCXnnnn" in a spike program.
 const examples = new Map<string, { bad?: string; good?: string }>();
 for (const dir of ["bad", "good"] as const) {

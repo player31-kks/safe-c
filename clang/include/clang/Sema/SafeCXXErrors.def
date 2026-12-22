@@ -632,10 +632,7 @@ SCX(120, ExecutionPolicy,
     "callable on several threads at once",
     "drop the policy\n"
     "or use std::jthread with safe::synchronized<T> for the shared state")
-SCX(121, ThisLibraryFunction,
-    "this library function is not allowed; it creates or ends objects in "
-    "raw memory",
-    "use a container or a smart pointer")
+// 121 is retired: the library list refuses those functions first.
 SCX(122, StdAsBytesSpanNotConstElements,
     "std::as_bytes of a span that is not const, or of elements with "
     "padding, pointers, bools or enums is not allowed; writing the bytes "
@@ -658,10 +655,7 @@ SCX(126, RawPointerDataBeginEnd,
     "bounds the pointer",
     "index the container\n"
     "or use std::span")
-SCX(127, ViewBuiltIteratorCountEnd,
-    "a view built from an iterator and a count or end is not allowed; "
-    "nothing checks they are a range of one container",
-    "take a span of the container and use subspan, first or last")
+// 127 is retired: the library list refuses those functions first.
 SCX(128, BuildingViewIteratorsInitializerList,
     "building a view from iterators or an initializer_list is not "
     "allowed; nothing checks that the ends are a range of one container",

@@ -2137,19 +2137,6 @@ note: or use std::jthread with safe::synchronized<T> for the shared state
 - drop the policy
 - use std::jthread with safe::synchronized<T> for the shared state
 
-## SCX0121: this library function is not allowed
-
-```
-error: this library function is not allowed; it creates or ends objects in raw memory [SCX0121]
-note: use a container or a smart pointer
-```
-
-**Why:** it creates or ends objects in raw memory.
-
-**Fixes:**
-
-- use a container or a smart pointer
-
 ## SCX0122: std::as_bytes of a span that is not const, or of elements with padding, pointers, bools or enums is not allowed
 
 ```
@@ -2216,19 +2203,6 @@ note: or use std::span
 
 - index the container
 - use std::span
-
-## SCX0127: a view built from an iterator and a count or end is not allowed
-
-```
-error: a view built from an iterator and a count or end is not allowed; nothing checks they are a range of one container [SCX0127]
-note: take a span of the container and use subspan, first or last
-```
-
-**Why:** nothing checks they are a range of one container.
-
-**Fixes:**
-
-- take a span of the container and use subspan, first or last
 
 ## SCX0128: building a view from iterators or an initializer_list is not allowed
 

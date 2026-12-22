@@ -125,9 +125,10 @@ Its false positives are being fixed one class at a time.
 
 How it is tested:
 
-- **The spike gate** (`clang/utils/safe-cxx/spike/run.sh`): more than 900 programs that must be refused, accepted, or
-  stopped at run time. The ports must also keep compiling.
-- **An API generator** (`clang/utils/safe-cxx/gen`): about 4,800 programs per run, covering the library.
+- **The spike gate** (`clang/utils/safe-cxx/spike/run.sh`): programs that must be refused, accepted, or
+  stopped at run time. Every error code has at least one program refused with it, and the docs check fails when a new
+  code doesn't. The ports must also keep compiling.
+- **An API generator** (`clang/utils/safe-cxx/gen`): programs generated from the library's members.
 - **A Lean model** of the core borrow rules ([safe-c-lean/SafeCxx](../safe-c-lean/SafeCxx)).
 - **Blind attack rounds**: each round writes programs meant to get a memory error or race past the checker, judged
   against ASan and TSan (`clang/utils/safe-cxx/holes/judge.sh`, `race-judge.sh`). Every hole found has been closed. Most
