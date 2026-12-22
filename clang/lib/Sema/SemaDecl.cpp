@@ -17105,6 +17105,9 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
     // Inside '__unsafe' it may be anything (SafeCDiag is silent there).
     if (VD->isStaticLocal() && safec::sharedGlobal(VD))
       SafeCDiag(VD->getLocation(), "global-shared") << VD;
+    else if (VD->isStaticLocal() &&
+             safec::sharedGlobal(VD, /*IgnoreUnsafe=*/true))
+      noteSafeCUnsafeRegionUsed(VD->getLocation()); // what the '__unsafe' is for
     // A lock all threads share starts initialized: an all-zero pthread mutex
     // locks nothing on some systems (blind attack 2026-11-29, g12).
     // (Only a lock built on a pthread mutex: zero is not one on macOS, so

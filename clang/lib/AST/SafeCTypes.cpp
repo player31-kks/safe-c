@@ -421,7 +421,7 @@ bool isRegisterVariable(const VarDecl *VD) {
          VD->hasAttr<AsmLabelAttr>();
 }
 
-bool sharedGlobal(const VarDecl *VD) {
+bool sharedGlobal(const VarDecl *VD, bool IgnoreUnsafe) {
   // An 'extern' declaration counts too: a library variable declared by hand
   // ('extern int opterr;') was caught only at link time, and never by
   // 'safecc -fsyntax-only' (blind thread round 16).
@@ -436,11 +436,10 @@ bool sharedGlobal(const VarDecl *VD) {
   // '__unsafe' on the declaration, Rust's 'static mut': the program promises
   // one thread changes it while no other runs (settings set before threads
   // start).
-  for (const VarDecl *R : VD->redecls())
-    for (const auto *A : R->specific_attrs<SuppressAttr>())
-      for (StringRef Id : A->diagnosticIdentifiers())
-        if (Id == "safe-c")
-          return false;
+  if (!IgnoreUnsafe)
+    for (const VarDecl *R : VD->redecls())
+      if (llvm::any_of(R->attrs(), isUnsafeAttr))
+        return false;
   QualType T = VD->getASTContext().getBaseElementType(VD->getType());
   const RecordDecl *RD = T->getAsRecordDecl();
   return !T.isConstQualified() && !allAtomic(VD->getASTContext(), T) &&

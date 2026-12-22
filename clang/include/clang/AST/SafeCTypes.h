@@ -31,7 +31,8 @@ llvm::StringRef pointerKind(QualType T);
 /// A variable any thread can change, with nothing to order the changes: a
 /// data race waiting to happen, as Rust's 'static mut' is. Not one that is
 /// '_Atomic', guarded by a lock, a lock itself, one per thread, or const.
-bool sharedGlobal(const VarDecl *VD);
+/// (Unless the declaration is '__unsafe', or whatever it is if IgnoreUnsafe.)
+bool sharedGlobal(const VarDecl *VD, bool IgnoreUnsafe = false);
 
 /// Reading the pointer in the lvalue E traps if it is null: a non-null field,
 /// element or global may not have been set yet. Not in '__unsafe' code.
