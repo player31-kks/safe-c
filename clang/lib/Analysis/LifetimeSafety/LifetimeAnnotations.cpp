@@ -370,9 +370,36 @@ bool implicitObjectParamIsLifetimeBound(const FunctionDecl *FD) {
   return isNormalAssignmentOperator(FD);
 }
 
+bool hasLibraryLifetimeFields(const CXXRecordDecl *RD) {
+  const auto *CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(RD);
+  if (!CTSD || !CTSD->getASTContext().getLangOpts().SafeCXX ||
+      !isInStlNamespace(CTSD))
+    return false;
+  const auto *Params = CTSD->getSpecializedTemplate()
+                           ->getTemplatedDecl()
+                           ->getAttr<LifetimeParamsAttr>();
+  if (!Params || CTSD->getTemplateArgs().size() != Params->params_size())
+    return false;
+  bool Views = false;
+  for (const TemplateArgument &A : CTSD->getTemplateArgs().asArray()) {
+    if (A.getKind() != TemplateArgument::Type || A.getAsType()->isDependentType())
+      return false;
+    QualType T = A.getAsType();
+    if (T->isScalarType() && !containsSafeCXXBorrow(T))
+      continue;
+    if (T->isReferenceType() || !isSafeCXXElementView(T) ||
+        isSafeCXXAllocatorView(T) || !isSafeCXXReadOnlyView(T))
+      return false;
+    Views = true;
+  }
+  return Views;
+}
+
 bool isSafeCXXViewClass(const CXXRecordDecl *RD) {
-  return RD && RD->getASTContext().getLangOpts().SafeCXX &&
-         RD->hasAttr<PointerAttr>() && !isInStlNamespace(RD);
+  if (!RD || !RD->getASTContext().getLangOpts().SafeCXX)
+    return false;
+  return isInStlNamespace(RD) ? hasLibraryLifetimeFields(RD)
+                              : RD->hasAttr<PointerAttr>();
 }
 
 static bool isSafeCXXSuppressAttr(const Attr *A);
@@ -878,7 +905,7 @@ const Expr *getSafeCXXElementContainer(const Expr *E) {
 }
 
 const LifetimeParamsAttr *getLifetimeParams(const CXXRecordDecl *RD) {
-  if (!RD)
+  if (!RD || (isInStlNamespace(RD) && !hasLibraryLifetimeFields(RD)))
     return nullptr;
   if (const CXXRecordDecl *Def = RD->getDefinition())
     RD = Def;
@@ -900,6 +927,15 @@ unsigned getNumLifetimeParams(QualType T) {
 }
 
 std::optional<unsigned> getFieldLifetimeParam(const FieldDecl *FD) {
+  // A library class's fields are the ones its parameters are named after.
+  if (const auto *RD = FD ? dyn_cast<CXXRecordDecl>(FD->getParent()) : nullptr;
+      hasLibraryLifetimeFields(RD)) {
+    const LifetimeParamsAttr *P = getLifetimeParams(RD);
+    auto *It = llvm::find(P->params(), FD->getIdentifier());
+    if (It == P->params_end())
+      return std::nullopt;
+    return It - P->params_begin();
+  }
   const auto *LA = FD ? FD->getAttr<LifetimeFieldAttr>() : nullptr;
   const LifetimeParamsAttr *PA =
       LA ? getLifetimeParams(dyn_cast<CXXRecordDecl>(FD->getParent()))
@@ -917,6 +953,35 @@ getLifetimeContract(const FunctionDecl *FD) {
   // Outside Safe C++ the contract is accepted but not used.
   if (!FD || !FD->getASTContext().getLangOpts().SafeCXX)
     return std::nullopt;
+  // A library class with lifetime fields binds one value per field, in order.
+  if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD);
+      Ctor && hasLibraryLifetimeFields(Ctor->getParent())) {
+    // Each value must be one whose borrow is known: the field's own type, or
+    // a std class or literal it is made from. A user class's conversion could
+    // hand out anything it holds.
+    const auto &Types =
+        cast<ClassTemplateSpecializationDecl>(Ctor->getParent())
+            ->getTemplateArgs();
+    if (Ctor->getNumParams() != Types.size())
+      return std::nullopt;
+    llvm::SmallVector<LifetimeBinding, 4> Fields;
+    for (unsigned I = 0; I < Types.size(); ++I) {
+      // A plain value is copied, so it borrows nothing.
+      if (Types[I].getAsType()->isScalarType())
+        continue;
+      QualType From = Ctor->getParamDecl(I)->getType().getNonReferenceType();
+      const auto *RD = From->getAsCXXRecordDecl();
+      if (!isSameSafeCXXView(From, Types[I].getAsType()) && !From->isArrayType() &&
+          !(RD && isInStlNamespace(RD)))
+        return std::nullopt;
+      LifetimeBinding B;
+      B.Target = I;
+      B.Kind = LifetimeBinding::Param;
+      B.Index = I;
+      Fields.push_back(B);
+    }
+    return Fields;
+  }
   // Names refer to the parameters of the declaration the contract is written
   // on, which may differ from another declaration's.
   const LifetimeContractAttr *A = nullptr;
@@ -1630,6 +1695,7 @@ bool isGslPointerType(QualType QT) {
       RD->getName() == "initializer_list" && isInStlNamespace(RD))
     return true;
   return isRecordWithAttr<PointerAttr>(QT) ||
+         hasLibraryLifetimeFields(QT->getAsCXXRecordDecl()) ||
          isSafeCXXTrustedClass(QT->getAsCXXRecordDecl());
 }
 bool isGslOwnerType(QualType QT) { return isRecordWithAttr<OwnerAttr>(QT); }
@@ -3067,6 +3133,9 @@ isReadOnlyView(QualType T, unsigned Depth,
   // std::pmr's allocator: a container on an arena hands out nothing of the
   // arena; several containers may share one, as they share the heap.
   if (isSafeCXXAllocatorView(T))
+    return true;
+  // Its fields are plain values and read-only views, or it isn't one.
+  if (hasLibraryLifetimeFields(T.getCanonicalType()->getAsCXXRecordDecl()))
     return true;
   if (T->isReferenceType() || T->isPointerType())
     return readsOnlyThrough(T->getPointeeType(), Depth, Visiting);

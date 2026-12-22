@@ -861,6 +861,7 @@ Namespaces:
           - {Name: 'push', SafeCXXEffect: invalidates}
       - Name: pair
         SafeCXXOwns: true
+        LifetimeFields: [first, second]
       - Name: tuple
         SafeCXXOwns: true
       - Name: variant

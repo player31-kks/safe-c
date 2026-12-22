@@ -933,6 +933,10 @@ public:
   /// anything it was built from (its constructors copy or move in), false
   /// when it does. A std class without it is taken to hold a borrow.
   std::optional<bool> SafeCXXOwns;
+  /// Safe C++: LifetimeFields, the class template's fields that each carry a
+  /// lifetime of their own, separated by commas ("first,second"). A
+  /// constructor given one value per field binds them in this order.
+  std::optional<std::string> LifetimeFields;
 
   std::optional<EnumExtensibilityKind> EnumExtensibility;
 
@@ -990,6 +994,8 @@ public:
     TrustedInterface |= RHS.TrustedInterface;
     if (!SafeCXXOwns)
       SafeCXXOwns = RHS.SafeCXXOwns;
+    if (!LifetimeFields)
+      LifetimeFields = RHS.LifetimeFields;
 
     if (!HasFlagEnum)
       setFlagEnum(RHS.isFlagEnum());
@@ -1022,6 +1028,7 @@ inline bool operator==(const TagInfo &LHS, const TagInfo &RHS) {
          LHS.SafeCXXKindInfo == RHS.SafeCXXKindInfo &&
          LHS.TrustedInterface == RHS.TrustedInterface &&
          LHS.SafeCXXOwns == RHS.SafeCXXOwns &&
+         LHS.LifetimeFields == RHS.LifetimeFields &&
          LHS.isFlagEnum() == RHS.isFlagEnum() &&
          LHS.isSwiftCopyable() == RHS.isSwiftCopyable() &&
          LHS.isSwiftEscapable() == RHS.isSwiftEscapable() &&

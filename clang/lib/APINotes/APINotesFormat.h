@@ -28,7 +28,7 @@ const uint16_t VERSION_MAJOR = 0;
 /// API notes file minor version number.
 ///
 /// When the format changes IN ANY WAY, this number should be incremented.
-const uint16_t VERSION_MINOR = 47; // SafeCXXMember, SafeCXXOwns
+const uint16_t VERSION_MINOR = 48; // LifetimeFields
                                    // 46 for TrustedInterface on functions, tags
                                    // 45 for SafeCXXCallable
                                    // 44 for SafeCXXEffect on methods

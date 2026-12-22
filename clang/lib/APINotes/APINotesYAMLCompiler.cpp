@@ -694,6 +694,7 @@ struct Tag {
   std::optional<SafeCXXKind> SafeCXXKindInfo;
   bool TrustedInterface = false;
   std::optional<bool> SafeCXXOwns;
+  std::optional<std::vector<StringRef>> LifetimeFields;
   std::optional<std::string> SwiftDefaultOwnership;
   std::optional<std::string> SwiftConformance;
   std::optional<EnumExtensibilityKind> EnumExtensibility;
@@ -758,6 +759,7 @@ template <> struct MappingTraits<Tag> {
     IO.mapOptional("SafeCXXKind", T.SafeCXXKindInfo);
     IO.mapOptional("TrustedInterface", T.TrustedInterface, false);
     IO.mapOptional("SafeCXXOwns", T.SafeCXXOwns);
+    IO.mapOptional("LifetimeFields", T.LifetimeFields);
     IO.mapOptional("SwiftDefaultOwnership", T.SwiftDefaultOwnership);
     IO.mapOptional("SwiftConformsTo", T.SwiftConformance);
     IO.mapOptional("EnumExtensibility", T.EnumExtensibility);
@@ -1321,6 +1323,8 @@ public:
       TI.SafeCXXKindInfo = T.SafeCXXKindInfo;
     TI.TrustedInterface = T.TrustedInterface;
     TI.SafeCXXOwns = T.SafeCXXOwns;
+    if (T.LifetimeFields)
+      TI.LifetimeFields = llvm::join(*T.LifetimeFields, ",");
     if (T.SwiftDefaultOwnership)
       TI.SwiftDefaultOwnership = T.SwiftDefaultOwnership;
 

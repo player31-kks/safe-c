@@ -4447,6 +4447,15 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
           CallList->getOuterOriginID(),
           ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc, InsideTarget,
           nullptr, /*AnyDepth=*/true));
+      // A reference to one of the fields (std::get<1>(p) of a pair of views)
+      // names a view, which holds what the value borrows.
+      if (Call->isGLValue())
+        for (OriginList *L = CallList->peelOuterOrigin(); L;
+             L = L->peelOuterOrigin())
+          CurrentBlockFacts.push_back(FactMgr.createFact<OriginFlowFact>(
+              L->getOuterOriginID(),
+              ArgList->peelOuterOrigin()->getOuterOriginID(), KillSrc,
+              InsideTarget, nullptr, /*AnyDepth=*/true));
       KillSrc = false;
       // A container holds its elements: a reference or pointer result, or a
       // view that can point at a scalar inside an element, may borrow the

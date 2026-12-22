@@ -916,6 +916,18 @@ static void ProcessAPINotes(Sema &S, TagDecl *D, const api_notes::TagInfo &Info,
   // class is in a system header.
   if (auto Owns = Info.SafeCXXOwns; Owns && !D->hasAttr<SafeCXXOwnsAttr>())
     D->addAttr(SafeCXXOwnsAttr::CreateImplicit(S.Context, *Owns));
+  // As [[clang::lifetime_params]] with one parameter per named field;
+  // hasLibraryLifetimeFields says which specializations it applies to.
+  if (const auto &Fields = Info.LifetimeFields;
+      Fields && !D->hasAttr<LifetimeParamsAttr>()) {
+    SmallVector<StringRef, 2> Names;
+    StringRef(*Fields).split(Names, ',');
+    SmallVector<const IdentifierInfo *, 2> Params;
+    for (StringRef N : Names)
+      Params.push_back(&S.Context.Idents.get(N));
+    D->addAttr(LifetimeParamsAttr::CreateImplicit(S.Context, Params.data(),
+                                                  Params.size()));
+  }
   if (auto Thread = Info.SafeCXXThread; Thread && !D->hasAttr<SafeCXXThreadAttr>())
     D->addAttr(SafeCXXThreadAttr::CreateImplicit(
         S.Context, static_cast<SafeCXXThreadAttr::ThreadKind>(*Thread)));

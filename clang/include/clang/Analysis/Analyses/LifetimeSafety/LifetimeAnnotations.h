@@ -248,6 +248,13 @@ bool returnsRefToOwnClass(const CXXMethodDecl *MD);
 // null. A class template's specializations take the primary's.
 const LifetimeParamsAttr *getLifetimeParams(const CXXRecordDecl *RD);
 
+/// Whether RD is a std class whose notes give its fields lifetimes
+/// (LifetimeFields), made from arguments that need them: at least one is a
+/// read-only view and every other one is a plain value. Such a class is a view
+/// class with lifetime parameters; pair<int, int> and pair<int, string> are
+/// ordinary values.
+bool hasLibraryLifetimeFields(const CXXRecordDecl *RD);
+
 // Safe C++: the number of lifetime parameters of T's class when it is a view
 // class (0 otherwise). Its values carry one loan set per parameter.
 unsigned getNumLifetimeParams(QualType T);

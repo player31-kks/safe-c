@@ -4489,3 +4489,18 @@ note: or fill a local variable and assign it afterwards
 
 - pass the variable itself, in an if and else when there are two
 - fill a local variable and assign it afterwards
+
+## SCX0230: building … from this is not allowed
+
+```
+error: building … from this is not allowed; it holds a view, and the checker knows what each field borrows only when it is given one value per field [SCX0230]
+note: pass one value for each field: {a.first, a.second}
+```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
+**Why:** it holds a view, and the checker knows what each field borrows only when it is given one value per field.
+
+**Fixes:**
+
+- pass one value for each field: {a.first, a.second}

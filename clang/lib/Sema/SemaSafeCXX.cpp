@@ -6007,6 +6007,8 @@ public:
                     ? "wrap the literal: std::string(\"key\"), or "
                       "std::string_view(\"key\") for a map or set with "
                       "std::less<>"
+                : lifetimes::hasLibraryLifetimeFields(MD->getParent())
+                    ? "wrap the literal: std::string_view(\"...\")"
                     : "wrap the literal: std::string(\"...\")");
         }
     }
@@ -6218,6 +6220,26 @@ public:
       }
   }
 
+  // A library class with lifetime fields (std::pair of a view) has a contract
+  // only for one value per field. A copy or move of its own type carries every
+  // field over; any other way in (a pair of other types, piecewise) has none.
+  void checkLibraryLifetimeFields(const FunctionDecl *FD, SourceLocation Loc) {
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    if (!MD || !lifetimes::hasLibraryLifetimeFields(MD->getParent()))
+      return;
+    bool Bound = true;
+    if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(MD))
+      Bound = Ctor->isDefaultConstructor() || Ctor->isCopyOrMoveConstructor() ||
+              lifetimes::getLifetimeContract(Ctor).has_value();
+    else if (MD->getOverloadedOperator() == OO_Equal)
+      Bound = S.Context.hasSameUnqualifiedType(
+          MD->getParamDecl(0)->getType().getNonReferenceType(),
+          S.Context.getCanonicalTagType(MD->getParent()));
+    if (!Bound)
+      refuse(S, Loc, Rule::LibraryLifetimeFieldsUnbound,
+             {nameOf(MD->getParent())});
+  }
+
   // A parameter the callee may store borrows in must be given the caller's own
   // variable: the lifetime checker adds what goes in to the origin the argument
   // names, and 'c ? v : w', a cast or a comma names one of its own.
@@ -6246,6 +6268,7 @@ public:
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
     checkCaptureTargets(FD, Args, Shift);
+    checkLibraryLifetimeFields(FD, Loc);
     checkViewContainerTargets(FD, Args, Shift);
     checkViewChannelArgs(FD, Args, Shift);
     checkViewChannelArgsToOwnCode(FD, Args, Shift);

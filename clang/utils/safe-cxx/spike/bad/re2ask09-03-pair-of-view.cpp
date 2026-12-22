@@ -1,4 +1,4 @@
-// expect: a temporary of a class that holds a borrow
+// expect: temporary object does not live long enough
 // Ask 09 hostile: a pair holding a view temporary in an if body.
 #include <memory>
 #include <set>

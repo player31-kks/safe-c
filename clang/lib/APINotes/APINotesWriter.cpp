@@ -1404,6 +1404,7 @@ public:
            2 + (TI.SwiftReleaseOp ? TI.SwiftReleaseOp->size() : 0) +
            2 + (TI.SwiftDestroyOp ? TI.SwiftDestroyOp->size() : 0) +
            2 + (TI.SwiftDefaultOwnership ? TI.SwiftDefaultOwnership->size() : 0) +
+           2 + (TI.LifetimeFields ? TI.LifetimeFields->size() : 0) +
            2 + 3 + 1 + 1 + getCommonTypeInfoSize(TI);
     // clang-format on
   }
@@ -1469,6 +1470,12 @@ public:
         TI.SafeCXXKindInfo ? static_cast<uint8_t>(*TI.SafeCXXKindInfo) + 1 : 0);
     writer.write<uint8_t>(TI.TrustedInterface);
     writer.write<uint8_t>(TI.SafeCXXOwns ? 1 + *TI.SafeCXXOwns : 0);
+    if (const auto &Fields = TI.LifetimeFields) {
+      writer.write<uint16_t>(Fields->size() + 1);
+      OS.write(Fields->c_str(), Fields->size());
+    } else {
+      writer.write<uint16_t>(0);
+    }
 
     emitCommonTypeInfo(OS, TI);
   }

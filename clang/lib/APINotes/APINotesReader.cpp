@@ -726,6 +726,13 @@ public:
     Info.TrustedInterface = *Data++;
     if (uint8_t Owns = *Data++)
       Info.SafeCXXOwns = Owns == 2;
+    unsigned FieldsLength =
+        endian::readNext<uint16_t, llvm::endianness::little>(Data);
+    if (FieldsLength > 0) {
+      Info.LifetimeFields = std::string(reinterpret_cast<const char *>(Data),
+                                        FieldsLength - 1);
+      Data += FieldsLength - 1;
+    }
 
     ReadCommonTypeInfo(Data, Info);
     return Info;

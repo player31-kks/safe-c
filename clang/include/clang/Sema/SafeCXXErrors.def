@@ -1179,5 +1179,9 @@ SCX(229, Lifetimes, CaptureTargetNotVariable,
     "holds them after the call",
     "pass the variable itself, in an if and else when there are two\n"
     "or fill a local variable and assign it afterwards")
+SCX(230, Lifetimes, LibraryLifetimeFieldsUnbound,
+    "building %0 from this is not allowed; it holds a view, and the checker "
+    "knows what each field borrows only when it is given one value per field",
+    "pass one value for each field: {a.first, a.second}")
 
 #undef SCX
