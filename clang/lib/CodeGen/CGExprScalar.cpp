@@ -3198,9 +3198,17 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
                        D->getLocation());
       if (NonNull && !Scalar && !E->getType()->isUnsafeIndexablePointerType()) {
         Value *V = Visit(E);
-        if (V && V->getType()->isPointerTy())
+        if (V && V->getType()->isPointerTy()) {
+          std::string Name;
+          llvm::raw_string_ostream OS(Name);
+          E->IgnoreParens()->printPretty(
+              OS, nullptr, CGF.getContext().getPrintingPolicy());
+          TrapReason TR;
+          CGF.CGM.BuildTrapReason(diag::trap_safe_c_null_place, TR) << Name;
           CGF.EmitTrapCheck(Builder.CreateIsNotNull(V),
-                            SanitizerHandler::TypeMismatch);
+                            SanitizerHandler::TypeMismatch,
+                            /*NoMerge=*/false, &TR);
+        }
         return V;
       }
     }

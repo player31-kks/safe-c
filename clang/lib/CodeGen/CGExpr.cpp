@@ -5430,7 +5430,7 @@ void CodeGenFunction::EmitTrapCheck(llvm::Value *Checked,
   if (TR && !TR->isEmpty() &&
       (DebugTrapReasonKind ==
            CodeGenOptions::SanitizeDebugTrapReasonKind::Detailed ||
-       CheckHandlerID == SanitizerHandler::BoundsSafety)) {
+       CheckHandlerID == SanitizerHandler::BoundsSafety || SafeCPanic)) {
     TrapMessage = TR->getMessage();
     TrapCategory = TR->getCategory();
   } else {

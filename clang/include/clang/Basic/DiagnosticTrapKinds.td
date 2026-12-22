@@ -27,6 +27,14 @@ def trap_ubsan_arith_overflow : Trap<
   "}1 overflow in %2">;
 
 }
+
+let CategoryName = "Null check failed" in {
+
+def trap_safe_c_null_place : Trap<
+  "'%0' is declared non-null but holds null; if it may be null, declare it "
+  "with '_Nullable' after its last '*'">;
+
+}
 }
 
 // TO_UPSTREAM(BoundsSafety) ON
