@@ -9366,8 +9366,10 @@ NamedDecl *Sema::ActOnVariableDeclarator(
 
   if (Expr *E = D.getAsmLabel()) {
     // Safe C: an asm label binds this declaration to any symbol, of any type,
-    // bypassing the type the rest of the program sees.
-    if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(E->getExprLoc()))
+    // bypassing the type the rest of the program sees. (One that names a
+    // register binds to no symbol: isRegisterVariable, below.)
+    if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(E->getExprLoc()) &&
+        !(SC == SC_Register && NewVD->isFileVarDecl()))
       SafeCDiag(E->getExprLoc(), "escape-always")
           << "an asm label"
           << "remove it, and use the variable by its own name";
@@ -9394,6 +9396,11 @@ NamedDecl *Sema::ActOnVariableDeclarator(
 
   // Handle attributes prior to checking for duplicates in MergeVarDecl
   ProcessDeclAttributes(S, NewVD, D);
+
+  if (getLangOpts().SafeC && safec::isRegisterVariable(NewVD) &&
+      !SourceMgr.isInSystemHeader(NewVD->getLocation()) &&
+      llvm::none_of(NewVD->attrs(), safec::isUnsafeAttr))
+    SafeCDiag(NewVD->getLocation(), "register-variable") << NewVD;
 
   if (getLangOpts().HLSL)
     HLSL().ActOnVariableDeclarator(NewVD);

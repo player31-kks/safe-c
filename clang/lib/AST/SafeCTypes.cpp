@@ -406,6 +406,11 @@ bool readIsNullChecked(const ASTContext &Ctx, const Expr *E) {
            : isa<ArraySubscriptExpr>(E->IgnoreParens());
 }
 
+bool isRegisterVariable(const VarDecl *VD) {
+  return VD->getStorageClass() == SC_Register && VD->isFileVarDecl() &&
+         VD->hasAttr<AsmLabelAttr>();
+}
+
 bool sharedGlobal(const VarDecl *VD) {
   // An 'extern' declaration counts too: a library variable declared by hand
   // ('extern int opterr;') was caught only at link time, and never by

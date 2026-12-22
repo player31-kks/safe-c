@@ -34,6 +34,7 @@
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/AST/OperationKinds.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/TypeLoc.h"
@@ -2999,6 +3000,12 @@ Sema::BuildDeclRefExpr(ValueDecl *D, QualType Ty, ExprValueKind VK,
   bool RefersToCapturedVariable = isa<VarDecl, BindingDecl>(D) &&
                                   NeedToCaptureVariable(D, NameInfo.getLoc());
   Ty = safeCTypeForUse(D, Ty, NameInfo.getLoc());
+  // The '__unsafe' on its declaration does not reach the code that uses it.
+  if (getLangOpts().SafeC && !isUnevaluatedContext() &&
+      !SourceMgr.isInSystemHeader(NameInfo.getLoc()))
+    if (const auto *VD = dyn_cast<VarDecl>(D);
+        VD && safec::isRegisterVariable(VD))
+      SafeCDiag(NameInfo.getLoc(), "register-variable") << VD;
 
   DeclRefExpr *E = DeclRefExpr::Create(
       Context, NNS, TemplateKWLoc, D, RefersToCapturedVariable, NameInfo, Ty,

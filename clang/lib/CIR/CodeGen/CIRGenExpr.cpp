@@ -1239,9 +1239,11 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
     // Global Named registers access via intrinsics only
     if (vd->getStorageClass() == SC_Register && vd->hasAttr<AsmLabelAttr>() &&
         !vd->isLocalVarDecl()) {
-      cgm.errorNYI(e->getSourceRange(),
-                   "emitDeclRefLValue: Global Named registers access");
-      return LValue();
+      // Under Safe C, CIR is only analyzed, and there a register is a global
+      // like any other. After the error too: callers need an address.
+      if (!getLangOpts().SafeC)
+        cgm.errorNYI(e->getSourceRange(),
+                     "emitDeclRefLValue: Global Named registers access");
     }
 
     if (e->isNonOdrUse() == NOUR_Constant &&

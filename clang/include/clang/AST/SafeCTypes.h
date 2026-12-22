@@ -36,6 +36,9 @@ bool sharedGlobal(const VarDecl *VD);
 /// element or global may not have been set yet. Not in '__unsafe' code.
 bool readIsNullChecked(const ASTContext &Ctx, const Expr *E);
 
+/// A global that names a CPU register ('register long sp asm("rsp");').
+bool isRegisterVariable(const VarDecl *VD);
+
 /// T (or its element type) is a struct or union holding an '_Atomic' or a
 /// lock, at any depth: copying, assigning or clearing it whole touches those
 /// without the atomic operations or the lock.

@@ -161,6 +161,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"escape-always", SafeCRule::TurnsOffChecks,
      "%0 can switch off Safe C's checks wherever the declaration is used, so "
      "'__unsafe' does not allow it; %1"},
+    {"register-variable", SafeCRule::TurnsOffChecks,
+     "%0 is a CPU register, which compiled code uses for its own purposes, so "
+     "a write to it can corrupt any function; mark its declaration and each "
+     "use of it '__unsafe'"},
     {"constructor-needs-unsafe", SafeCRule::RunsBeforeMain,
      "a '%0' function runs before or after 'main', in an order the linker "
      "picks, so it can run before the program's startup checks (that every "
