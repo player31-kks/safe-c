@@ -208,7 +208,7 @@ jobs:
       # The same gates as clang/utils/safe-c/check-all.sh locally; lean runs in its own job.
       - name: Gates
         if: runner.os == 'macOS'
-        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes fuzz cve ports types std everyday races cxx cxxlink cxxjudge migrate glibc musl picolibc
+        run: SAFEC=$PWD/build/bin/clang clang/utils/safe-c/check-all.sh lit headers libc misuse docs corpus holes fuzz cve ports types std everyday kernel races cxx cxxlink cxxjudge migrate glibc musl picolibc
 
       # glibc's headers say nothing about sizes, so rules that lean on Apple's are holes here (issues 5 to 7, shipped
       # in v0.3.5 when Linux was built and packaged but not tested). The corpus runs natively: what Linux accepts and

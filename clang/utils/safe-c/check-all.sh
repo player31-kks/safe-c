@@ -37,6 +37,8 @@ GATES=(
   "races|bash clang/utils/safe-c/races/check.sh"
   "std|bash safe-c-std/tests/run.sh"
   "everyday|bash clang/utils/safe-c/everyday/check.sh"
+  # Programs from a port of the Linux kernel: what was fixed stays fixed, and code beside it stays refused.
+  "kernel|bun clang/utils/safe-c/kernel/check.ts"
   "migrate|bash clang/utils/safe-c/migrate/check.sh"
   "lean|bash safe-c-lean/check.sh"
   # Safe C++: every bad/ program rejected, good/ compiles, trap/ builds and traps; then the member matrix (no hole,
