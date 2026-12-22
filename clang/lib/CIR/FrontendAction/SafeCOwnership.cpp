@@ -5085,6 +5085,9 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   }
   cir::CIRGenerator Gen(*GenDiags, &CI.getVirtualFileSystem(), Opts);
   Gen.Initialize(Ctx);
+  // An '__unsafe' function's body is only tried, to see whether it needs its
+  // '__unsafe'. One that ClangIR cannot lower does.
+  Gen.allowMissingBodies(UnsafeFunctions);
   for (DeclGroupRef G : Groups)
     Gen.HandleTopLevelDecl(G);
   for (VarDecl *VD : Tentative)

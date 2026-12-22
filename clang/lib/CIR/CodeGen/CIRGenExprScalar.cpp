@@ -3353,10 +3353,56 @@ mlir::Value ScalarExprEmitter::VisitOffsetOfExpr(OffsetOfExpr *e) {
     return builder.getConstAPInt(cgf.getLoc(e->getExprLoc()), type, value);
   }
 
-  cgf.getCIRGenModule().errorNYI(
-      e->getSourceRange(),
-      "ScalarExprEmitter::VisitOffsetOfExpr Can't eval expr as int");
-  return {};
+  // An array index is not a constant: add up the parts.
+  mlir::Location loc = cgf.getLoc(e->getExprLoc());
+  mlir::Type resultType = cgf.convertType(e->getType());
+  ASTContext &astContext = cgf.getContext();
+  auto constant = [&](CharUnits offset) {
+    return builder.getConstInt(loc, resultType, offset.getQuantity());
+  };
+  mlir::Value result = constant(CharUnits::Zero());
+  QualType currentType = e->getTypeSourceInfo()->getType();
+  for (unsigned i = 0, n = e->getNumComponents(); i != n; ++i) {
+    OffsetOfNode node = e->getComponent(i);
+    mlir::Value offset;
+    switch (node.getKind()) {
+    case OffsetOfNode::Array: {
+      Expr *indexExpr = e->getIndexExpr(node.getArrayExprIndex());
+      mlir::Value index = emitScalarConversion(
+          cgf.emitScalarExpr(indexExpr), indexExpr->getType(), e->getType(),
+          indexExpr->getExprLoc());
+      currentType = astContext.getAsArrayType(currentType)->getElementType();
+      offset = builder.createMul(
+          loc, index, constant(astContext.getTypeSizeInChars(currentType)));
+      break;
+    }
+    case OffsetOfNode::Field: {
+      FieldDecl *field = node.getField();
+      const ASTRecordLayout &layout =
+          astContext.getASTRecordLayout(currentType->castAsRecordDecl());
+      offset = constant(astContext.toCharUnitsFromBits(
+          layout.getFieldOffset(field->getFieldIndex())));
+      currentType = field->getType();
+      break;
+    }
+    case OffsetOfNode::Identifier:
+      llvm_unreachable("dependent __builtin_offsetof");
+    case OffsetOfNode::Base: {
+      if (node.getBase()->isVirtual()) {
+        cgf.cgm.errorNYI(e->getSourceRange(), "virtual base in offsetof");
+        continue;
+      }
+      const ASTRecordLayout &layout =
+          astContext.getASTRecordLayout(currentType->castAsRecordDecl());
+      currentType = node.getBase()->getType();
+      offset = constant(
+          layout.getBaseClassOffset(currentType->castAsCXXRecordDecl()));
+      break;
+    }
+    }
+    result = builder.createAdd(loc, result, offset);
+  }
+  return result;
 }
 
 mlir::Value ScalarExprEmitter::VisitUnaryReal(const UnaryOperator *e) {

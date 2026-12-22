@@ -837,11 +837,20 @@ void CIRGenModule::emitGlobalFunctionDefinition(clang::GlobalDecl gd,
 
   CIRGenFunction cgf(*this, builder);
   curCGF = &cgf;
+  bool notLowered = false;
   {
+    llvm::SaveAndRestore saved(
+        bodyNotLowered,
+        optionalBodies.contains(funcDecl->getCanonicalDecl()) ? &notLowered
+                                                              : nullptr);
     mlir::OpBuilder::InsertionGuard guard(builder);
     cgf.generateCode(gd, funcOp, funcType);
   }
   curCGF = nullptr;
+  if (notLowered) {
+    funcOp.eraseBody();
+    return;
+  }
 
   setNonAliasAttributes(gd, funcOp);
   setCIRFunctionAttributesForDefinition(funcDecl, funcOp);
@@ -4610,7 +4619,7 @@ DiagnosticBuilder CIRGenModule::errorNYI(SourceLocation loc,
   // developer's: say what to do about it.
   if (getLangOpts().SafeC) {
     unsigned diagID = diags.getCustomDiagID(
-        DiagnosticsEngine::Error,
+        levelOfNYI(),
         "Safe C cannot check this yet: its ownership check runs on ClangIR, "
         "which does not support it (%0); write it another way, or move it "
         "into a small function marked '__unsafe' [%1]");
@@ -4618,7 +4627,7 @@ DiagnosticBuilder CIRGenModule::errorNYI(SourceLocation loc,
            << feature << safeCCode(SafeCRule::KindNotChecked);
   }
   unsigned diagID = diags.getCustomDiagID(
-      DiagnosticsEngine::Error, "ClangIR code gen Not Yet Implemented: %0");
+      levelOfNYI(), "ClangIR code gen Not Yet Implemented: %0");
   return diags.Report(loc, diagID) << feature;
 }
 

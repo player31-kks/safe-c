@@ -233,6 +233,12 @@ void CIRGenerator::HandleVTable(CXXRecordDecl *rd) {
   cgm->emitVTable(rd);
 }
 
+void CIRGenerator::allowMissingBodies(
+    llvm::ArrayRef<const clang::FunctionDecl *> fns) {
+  for (const clang::FunctionDecl *fd : fns)
+    cgm->addOptionalBody(fd);
+}
+
 void CIRGenerator::emitEvenIfUnused(
     llvm::ArrayRef<const clang::FunctionDecl *> fns) {
   if (diags.hasErrorOccurred() || !cgm)

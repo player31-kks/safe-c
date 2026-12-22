@@ -106,6 +106,11 @@ public:
   /// a second 'struct A' in another scope), or "" if it has none.
   llvm::StringRef getRecordTypeName(const clang::RecordDecl *rd);
 
+  /// If ClangIR has no lowering for something in one of these, leave the
+  /// function without a body instead of reporting an error. Call this before
+  /// any declaration is handled.
+  void allowMissingBodies(llvm::ArrayRef<const clang::FunctionDecl *> fns);
+
   /// Generate these even if nothing refers to them.
   void emitEvenIfUnused(llvm::ArrayRef<const clang::FunctionDecl *> fns);
 };

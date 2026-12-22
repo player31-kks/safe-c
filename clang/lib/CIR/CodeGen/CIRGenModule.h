@@ -42,6 +42,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Alignment.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/TargetParser/Triple.h"
 
 namespace clang {
@@ -125,6 +126,12 @@ private:
   /// Per-function codegen information. Updated everytime emitCIR is called
   /// for FunctionDecls's.
   CIRGenFunction *curCGF = nullptr;
+
+  /// Functions whose body may be left out if ClangIR cannot lower it.
+  llvm::SmallPtrSet<const FunctionDecl *, 8> optionalBodies;
+  /// Set while such a body is lowered: errorNYI then records the failure here
+  /// and prints nothing.
+  bool *bodyNotLowered = nullptr;
 
   llvm::SmallVector<mlir::Attribute> globalScopeAsm;
 
@@ -1046,6 +1053,26 @@ public:
 
   void addReplacement(llvm::StringRef name, mlir::Operation *op);
 
+  /// While this lives, errorNYI is an error even in an optional body. For work
+  /// whose result is cached and used by other functions, such as types.
+  class RequireLowering {
+    llvm::SaveAndRestore<bool *> saved;
+
+  public:
+    RequireLowering(CIRGenModule &cgm) : saved(cgm.bodyNotLowered, nullptr) {}
+  };
+
+  void addOptionalBody(const FunctionDecl *fd) {
+    optionalBodies.insert(fd->getCanonicalDecl());
+  }
+
+  DiagnosticsEngine::Level levelOfNYI() const {
+    if (!bodyNotLowered)
+      return DiagnosticsEngine::Error;
+    *bodyNotLowered = true;
+    return DiagnosticsEngine::Ignored;
+  }
+
   /// Helpers to emit "not yet implemented" error diagnostics
   DiagnosticBuilder errorNYI(SourceLocation, llvm::StringRef);
 
@@ -1053,7 +1080,7 @@ public:
   DiagnosticBuilder errorNYI(SourceLocation loc, llvm::StringRef feature,
                              const T &name) {
     unsigned diagID =
-        diags.getCustomDiagID(DiagnosticsEngine::Error,
+        diags.getCustomDiagID(levelOfNYI(),
                               "ClangIR code gen Not Yet Implemented: %0: %1");
     return diags.Report(loc, diagID) << feature << name;
   }
@@ -1061,14 +1088,14 @@ public:
   DiagnosticBuilder errorNYI(mlir::Location loc, llvm::StringRef feature) {
     // TODO: Convert the location to a SourceLocation
     unsigned diagID = diags.getCustomDiagID(
-        DiagnosticsEngine::Error, "ClangIR code gen Not Yet Implemented: %0");
+        levelOfNYI(), "ClangIR code gen Not Yet Implemented: %0");
     return diags.Report(diagID) << feature;
   }
 
   DiagnosticBuilder errorNYI(llvm::StringRef feature) const {
     // TODO: Make a default location? currSrcLoc?
     unsigned diagID = diags.getCustomDiagID(
-        DiagnosticsEngine::Error, "ClangIR code gen Not Yet Implemented: %0");
+        levelOfNYI(), "ClangIR code gen Not Yet Implemented: %0");
     return diags.Report(diagID) << feature;
   }
 

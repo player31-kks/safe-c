@@ -243,6 +243,7 @@ bool CIRGenModule::isPaddedAtomicType(const AtomicType *type) {
 
 /// Lay out a tagged decl type like struct or union.
 mlir::Type CIRGenTypes::convertRecordDeclType(const clang::RecordDecl *rd) {
+  CIRGenModule::RequireLowering strict(cgm);
   // TagDecl's are not necessarily unique, instead use the (clang) type
   // connected to the decl.
   const Type *key = astContext.getCanonicalTagType(rd).getTypePtr();
@@ -321,6 +322,7 @@ static cir::VectorAbiKind getCIRVectorAbiKind(clang::VectorKind kind) {
 }
 
 mlir::Type CIRGenTypes::convertType(QualType type) {
+  CIRGenModule::RequireLowering strict(cgm);
   type = astContext.getCanonicalType(type);
   const Type *ty = type.getTypePtr();
 
@@ -828,6 +830,7 @@ const CIRGenFunctionInfo &CIRGenTypes::arrangeCIRFunctionInfo(
     CanQualType returnType, bool isInstanceMethod,
     llvm::ArrayRef<CanQualType> argTypes, FunctionType::ExtInfo info,
     RequiredArgs required) {
+  CIRGenModule::RequireLowering strict(cgm);
   assert(llvm::all_of(argTypes,
                       [](CanQualType t) { return t.isCanonicalAsParam(); }));
   auto containsAtomic = [&](CanQualType t) {
