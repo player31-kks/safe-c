@@ -235,6 +235,10 @@ class FunctionCheck {
   // The '__unsafe { }' statements of the body, where an '_Unchecked' pointer
   // may be followed (ownership is still checked there).
   SmallVector<SourceRange, 2> UnsafeBlocks;
+  /// Where a macro follows an '_Unchecked' pointer outside every '__unsafe'
+  /// block. An op's location is only where its macro is expanded, so a block in
+  /// the same macro would seem to hold it.
+  llvm::DenseSet<SourceLocation> OutsideBlocks;
 
   llvm::DenseMap<Value, Val> Vals;
   struct Var {
@@ -1389,6 +1393,8 @@ private:
       return false;
     SourceManager &SM = R.Ctx.getSourceManager();
     L = SM.getExpansionLoc(L);
+    if (OutsideBlocks.contains(L))
+      return false;
     bool In = llvm::any_of(UnsafeBlocks, [&](SourceRange B) {
       return SM.isPointWithin(L, SM.getExpansionLoc(B.getBegin()),
                               SM.getExpansionLoc(B.getEnd()));
@@ -4694,6 +4700,34 @@ std::optional<Rejected> FunctionCheck::run() {
     }
   } B(UnsafeBlocks);
   B.TraverseStmt(FD->getBody());
+  struct Follows : RecursiveASTVisitor<Follows> {
+    FunctionCheck &C;
+    explicit Follows(FunctionCheck &C) : C(C) {}
+    void follow(const Expr *Pointer, SourceLocation Loc) {
+      if (Loc.isMacroID() &&
+          pointerKind(Pointer->IgnoreParenImpCasts()->getType()) ==
+              "unchecked" &&
+          !C.R.S.isInSafeCUnsafeRegion(Loc))
+        C.OutsideBlocks.insert(
+            C.R.Ctx.getSourceManager().getExpansionLoc(Loc));
+    }
+    bool VisitUnaryOperator(UnaryOperator *E) {
+      if (E->getOpcode() == UO_Deref)
+        follow(E->getSubExpr(), E->getOperatorLoc());
+      return true;
+    }
+    bool VisitArraySubscriptExpr(ArraySubscriptExpr *E) {
+      follow(E->getBase(), E->getRBracketLoc());
+      return true;
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      if (E->isArrow())
+        follow(E->getBase(), E->getOperatorLoc());
+      return true;
+    }
+  };
+  if (!UnsafeBlocks.empty())
+    Follows(*this).TraverseStmt(FD->getBody());
   // Name every pointer of every view, used or not.
   SmallVector<cir::AllocaOp, 4> Views;
   Fn.walk([&](cir::AllocaOp A) {

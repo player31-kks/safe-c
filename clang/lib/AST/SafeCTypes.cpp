@@ -410,6 +410,11 @@ bool sharedGlobal(const VarDecl *VD) {
          !(RD && RD->hasAttr<CapabilityAttr>());
 }
 
+bool isUnsafeAttr(const Attr *A) {
+  const auto *S = dyn_cast_or_null<SuppressAttr>(A);
+  return S && llvm::is_contained(S->diagnosticIdentifiers(), "safe-c");
+}
+
 llvm::StringRef pointerKind(QualType T) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType();

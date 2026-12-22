@@ -20,6 +20,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtSYCL.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/DiagnosticSema.h"
@@ -845,6 +846,9 @@ void CodeGenFunction::EmitAttributedStmt(const AttributedStmt &S) {
   assert(!(alwaysinline && noinline) &&
          "alwaysinline and noinline are mutually exclusive");
 
+  SaveAndRestore save_safecunsafe(
+      InSafeCUnsafe,
+      InSafeCUnsafe || llvm::any_of(S.getAttrs(), safec::isUnsafeAttr));
   SaveAndRestore save_nomerge(InNoMergeAttributedStmt, nomerge);
   SaveAndRestore save_noinline(InNoInlineAttributedStmt, noinline);
   SaveAndRestore save_alwaysinline(InAlwaysInlineAttributedStmt, alwaysinline);

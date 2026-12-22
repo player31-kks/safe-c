@@ -51,18 +51,21 @@ SafeCState &Sema::safeC() {
 
 bool Sema::inSafeCUnsafeParse() const { return SafeC && SafeC->Depth > 0; }
 
+/// Whether \p Loc is inside \p R. The locations are compared as they are, macro
+/// expansions included: by their place in the file, everything one macro expands
+/// to is at one point, so an __unsafe block in it would cover all of it.
+static bool regionHolds(const SourceManager &SM, SourceRange R,
+                        SourceLocation Loc) {
+  return !SM.isBeforeInTranslationUnit(Loc, R.getBegin()) &&
+         !SM.isBeforeInTranslationUnit(R.getEnd(), Loc);
+}
+
 bool Sema::isInSafeCUnsafeRegion(SourceLocation Loc) const {
   if (Loc.isInvalid() || !SafeC || SafeC->Regions.empty())
     return false;
-  Loc = SourceMgr.getFileLoc(Loc);
-  for (const SafeCState::Region &R : SafeC->Regions) {
-    SourceLocation B = SourceMgr.getFileLoc(R.Range.getBegin());
-    SourceLocation E = SourceMgr.getFileLoc(R.Range.getEnd());
-    if (!SourceMgr.isBeforeInTranslationUnit(Loc, B) &&
-        !SourceMgr.isBeforeInTranslationUnit(E, Loc))
-      return true;
-  }
-  return false;
+  return llvm::any_of(SafeC->Regions, [&](const SafeCState::Region &R) {
+    return regionHolds(SourceMgr, R.Range, Loc);
+  });
 }
 
 void Sema::beginSafeCUnsafeRegion(SourceLocation Begin, bool IsFunction) {
@@ -89,18 +92,12 @@ void Sema::noteSafeCUnsafeRegionUsed(SourceLocation Loc) {
   }
   // Raised after parsing: the innermost closed region holding Loc is the
   // latest-starting one that contains it.
-  Loc = SourceMgr.getFileLoc(Loc);
   SafeCState::Region *Best = nullptr;
-  for (SafeCState::Region &R : St.Regions) {
-    SourceLocation B = SourceMgr.getFileLoc(R.Range.getBegin());
-    SourceLocation E = SourceMgr.getFileLoc(R.Range.getEnd());
-    if (SourceMgr.isBeforeInTranslationUnit(Loc, B) ||
-        SourceMgr.isBeforeInTranslationUnit(E, Loc))
-      continue;
-    if (!Best || SourceMgr.isBeforeInTranslationUnit(
-                     SourceMgr.getFileLoc(Best->Range.getBegin()), B))
+  for (SafeCState::Region &R : St.Regions)
+    if (regionHolds(SourceMgr, R.Range, Loc) &&
+        (!Best || SourceMgr.isBeforeInTranslationUnit(Best->Range.getBegin(),
+                                                      R.Range.getBegin())))
       Best = &R;
-  }
   if (Best)
     Best->Used = true;
   else
@@ -3280,6 +3277,8 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   case Decl::Block:
     break;
   case Decl::FileScopeAsm:
+    if (D->hasAttr<SuppressAttr>())
+      return;
     S.Diag(cast<FileScopeAsmDecl>(D)->getAsmLoc(),
            diag::err_safe_c_file_scope_asm);
     return;

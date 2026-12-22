@@ -2160,6 +2160,10 @@ private:
                                       TagUseKind TUK);
 
   // FixItLoc = possible correct location for the attributes
+  /// Whether \p Attrs has '__unsafe': [[clang::suppress("safe-c")]], or
+  /// "safe-cxx" in Safe C++.
+  bool isSafeCUnsafe(const ParsedAttributesView &Attrs) const;
+
   void ProhibitAttributes(ParsedAttributes &Attrs,
                           SourceLocation FixItLoc = SourceLocation()) {
     if (Attrs.Range.isInvalid())

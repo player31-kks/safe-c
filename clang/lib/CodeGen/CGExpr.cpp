@@ -1799,6 +1799,13 @@ static bool safeCNoBoundsChecks(const Decl *D) {
   });
 }
 
+bool CodeGenFunction::inSafeCUnsafe() const {
+  if (!getLangOpts().SafeC || getLangOpts().CPlusPlus)
+    return false;
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(CurCodeDecl);
+  return InSafeCUnsafe || (FD && llvm::any_of(FD->attrs(), safec::isUnsafeAttr));
+}
+
 bool CodeGenFunction::safeCSkipBoundsCheck() {
   // Only the body of a function whose bounds are proven: a block
   // in it is not analyzed (CurCodeDecl is the block), so it keeps its checks.

@@ -31,6 +31,7 @@
 #include "clang/AST/MatrixUtils.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/CodeGenOptions.h"
@@ -1595,7 +1596,9 @@ Value *ScalarExprEmitter::EmitBoundsSafetyPointerConversion(CastExpr *E) {
 
     if (SrcTy->isPointerTypeWithBounds()) {
         bool NeedBoundsCheck =
-        DstTy->isSinglePointerType() && !DstTy->isBoundsAttributedType();
+        DstTy->isSinglePointerType() && !DstTy->isBoundsAttributedType() &&
+        // '_Unchecked' does not promise an element, so an empty array will do.
+        !(CGF.inSafeCUnsafe() && safec::pointerKind(DstTy) == "unchecked");
         bool TrackSize = false;
         return CGF.EmitWideToRawPtr(
                                     E->getSubExpr(), /*BoundsCheck=*/NeedBoundsCheck,
@@ -3175,9 +3178,11 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
     assert(E->isGLValue() && "lvalue-to-rvalue applied to r-value!");
     // Safe C: memory starts zeroed, so a non-null field, element or global may
     // not have been set yet. A local is (the compiler checks), a parameter is
-    // the caller's promise.
+    // the caller's promise. __unsafe code may read one to test it for null: a
+    // check here would let the optimizer delete that test. Following the
+    // pointer is still checked.
     if (CGF.getLangOpts().SafeC && !CGF.getLangOpts().CPlusPlus &&
-        E->getType()->isPointerType()) {
+        E->getType()->isPointerType() && !CGF.inSafeCUnsafe()) {
       auto N = E->getType()->getNullability();
       const ValueDecl *D = nullptr;
       const Expr *Place = E->IgnoreParens();

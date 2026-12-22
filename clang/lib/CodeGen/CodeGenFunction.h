@@ -2311,6 +2311,12 @@ private:
                                     llvm::Value *Size);
 
 public:
+  /// Safe C: emitting a statement or a local's initializer marked __unsafe.
+  bool InSafeCUnsafe = false;
+  /// Whether the code being emitted is Safe C's __unsafe: such a statement, or
+  /// the body of an __unsafe function (not of a block inside it).
+  bool inSafeCUnsafe() const;
+
   /// Safe C static bounds: the expressions being emitted, innermost last. A
   /// bounds check belongs to the innermost one, which is how CodeGen finds the
   /// prover's verdict for it.

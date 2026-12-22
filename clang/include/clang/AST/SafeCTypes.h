@@ -138,6 +138,9 @@ std::optional<CallbackPair> callbackPair(const FunctionDecl *F);
 bool checkedCallbackUser(const ParmVarDecl *P);
 inline constexpr llvm::StringLiteral CheckedCallbackUser = "safec_callback_user";
 
+/// Whether \p A is '__unsafe' in C, [[clang::suppress("safe-c")]].
+bool isUnsafeAttr(const Attr *A);
+
 } // namespace safec
 } // namespace clang
 

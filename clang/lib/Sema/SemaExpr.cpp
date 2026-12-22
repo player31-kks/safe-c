@@ -23021,8 +23021,9 @@ bool Sema::DiagnoseAssignmentResult(AssignConvertType ConvTy,
 
   // Safe C: '&x' for a local wide pointer passed where a plain one is stored
   // ('av_frame_free(&f)'). The cast the error above suggests would let x
-  // hold the wrong bounds; the fix is to declare x '__single'.
-  if (getLangOpts().SafeC &&
+  // hold the wrong bounds; the fix is to declare x '__single'. Inside __unsafe
+  // that message is dropped but the call is still invalid, so use clang's own.
+  if (getLangOpts().SafeC && !inSafeCUnsafeParse() &&
       DiagKind == diag::err_nested_bounds_safety_pointer_attribute_mismatch &&
       BoundsSafetyIncompatNestedPtrLocalVarToFix &&
       !BoundsSafetyIncompatNestedPtrFixIt.isNull()) {

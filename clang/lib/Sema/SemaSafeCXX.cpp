@@ -9744,7 +9744,8 @@ void clang::SafeCXXCheckFileScopeAsm(Sema &S, SourceLocation Loc) {
   if (!isTrusted(S, Loc))
     refuse(S, Loc, Rule::InlineAssembly,
            {"it is outside a function, where it can define or replace any "
-            "function"});
+            "function; if you have checked it yourself, write '__unsafe' "
+            "before it"});
 }
 
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
