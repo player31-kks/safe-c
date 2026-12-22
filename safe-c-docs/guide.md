@@ -537,11 +537,15 @@ freed or moved. At a call, arguments can't overlap if either is mutable, because
 holds. [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to
 Rust.
 
+#### Will it reject code that's actually safe?
+Yes, sometimes. No tool can be exactly right about every possible program: it either rejects some safe code or misses
+some bugs ([Rice's theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem)). Rust has the same dilemma and makes the
+same design decision: reject anything it can't prove safe. The goal is zero missed bugs, and the cost is that some safe
+code needs a rewrite.
+
 #### Isn't a call like `std::sort(first, last)` impossible to check, with so many requirements the types don't carry?
-For arbitrary C++, yes: by [Rice's theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem), no analysis can decide
-for every program whether it is safe. So Safe C++ restricts the language and adds rules: it accepts only forms it can
-prove safe and refuses the rest. The design trades false positives (safe code that needs a rewrite) for no missed
-bugs.
+For any two iterators, yes. So Safe C++ accepts only the forms it can prove safe and
+[refuses the rest](#will-it-reject-code-thats-actually-safe).
 
 The requirements the types don't carry are written into the compiler as contracts for each standard library function.
 For `std::sort`, both iterators must be `v.begin(), v.end()` of one container (or pass the range,
