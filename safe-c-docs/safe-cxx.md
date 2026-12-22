@@ -58,7 +58,7 @@ are defined in an unchecked file goes through its vtable and is not checked at l
 
 ## The model
 
-Ownership uses the syntax C++ already has. [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) shows each borrow rule next to Rust and why they add up.
+Ownership uses the syntax C++ already has. The [memory safety rules](memory-safety.md) have examples of each rule.
 
 - **Owners**: values, `std::unique_ptr`, containers, `std::string`, `std::optional`, `std::variant`, `std::function`,
   `std::any`.

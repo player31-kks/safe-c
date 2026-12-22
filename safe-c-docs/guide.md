@@ -534,8 +534,7 @@ r = 5;
 #### How does Safe C/C++ enforce exclusivity and catch aliasing bugs?
 Within a function, mutable borrows can coexist as in ordinary C++, and a borrow is invalidated wherever its memory may be
 freed or moved. At a call, arguments can't overlap if either is mutable, because the callee can't see what its caller
-holds. [How Safe C/C++ achieves temporal and spatial memory safety](memory-safety.md) walks through each rule next to
-Rust.
+holds. The [memory safety rules](memory-safety.md) have examples.
 
 #### Will it reject code that's actually safe?
 Yes, sometimes. No tool can be exactly right about every possible program: it either rejects some safe code or misses
