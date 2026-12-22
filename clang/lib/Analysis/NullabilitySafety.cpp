@@ -485,6 +485,23 @@ static const Expr *unwrapBuiltinExpect(const Expr *E) {
   return E;
 }
 
+/// The last expression of a GNU ({ ... }), which is its value, or E itself.
+/// Its statements have run by the time the value is used, so the state already
+/// has what they stored. (Not what a 'cleanup' function does, which runs after
+/// the last expression.)
+static const Expr *unwrapStmtExpr(const Expr *E) {
+  const auto *SE = dyn_cast<StmtExpr>(E);
+  if (!SE || SE->getSubStmt()->body_empty())
+    return E;
+  for (const Stmt *S : SE->getSubStmt()->body())
+    if (const auto *DS = dyn_cast<DeclStmt>(S))
+      for (const Decl *D : DS->decls())
+        if (D->hasAttr<CleanupAttr>())
+          return E;
+  const auto *Last = dyn_cast<Expr>(SE->getSubStmt()->body_back());
+  return Last ? Last->IgnoreParenImpCasts() : E;
+}
+
 /// Look through an OpaqueValueExpr (the shared operand of a GNU a ?: b)
 /// to the expression it stands for.
 static const Expr *stripOpaqueValue(const Expr *E) {
@@ -1261,6 +1278,40 @@ analyzeCondition(const Expr *Cond, ASTContext &Ctx,
                  SmallVectorImpl<ConditionResult> &Results,
                  const NullState::BoolGuardMap *BoolGuards = nullptr);
 
+/// Whether evaluating E may give the pointer R another value: a store to its
+/// variable or through any pointer, its address taken, or, when R is read
+/// from memory, a call.
+static bool mayChange(const Stmt *E, const PtrRef &R) {
+  if (!E)
+    return false;
+  // The variable E names, when a store to it cannot reach R.
+  auto OtherVar = [&R](const Expr *L) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(L->IgnoreParenCasts());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || VD->getType()->isReferenceType() || VD == R.VD)
+      return false;
+    // R read from memory may be in that variable: *pp, with pp = &VD.
+    if (R.Path || R.Pointee)
+      return VD->getType()->isIntegerType() &&
+             !(R.Path && pathMentions(*R.Path, VD));
+    return true;
+  };
+  if (const auto *BO = dyn_cast<BinaryOperator>(E);
+      BO && BO->isAssignmentOp() && !OtherVar(BO->getLHS()))
+    return true;
+  if (const auto *UO = dyn_cast<UnaryOperator>(E);
+      UO && (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf) &&
+      !OtherVar(UO->getSubExpr()))
+    return true;
+  if (const auto *CE = dyn_cast<CallExpr>(E); CE && (R.Path || R.Pointee)) {
+    const FunctionDecl *F = CE->getDirectCallee();
+    if (!F || !(F->hasAttr<ConstAttr>() || F->hasAttr<PureAttr>()))
+      return true;
+  }
+  return llvm::any_of(E->children(),
+                      [&R](const Stmt *C) { return mayChange(C, R); });
+}
+
 /// Flatten a chain of Op (BO_LAnd or BO_LOr) and analyze each leaf. The &&
 /// form handles !(A && B && C) and guard initializers like ok = a && b; the
 /// || form narrows every operand on the false edge of if (A || B).
@@ -1273,7 +1324,13 @@ static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
     E = EWC->getSubExpr()->IgnoreParenImpCasts();
   if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
     if (BO->getOpcode() == Op) {
-      decomposeChain(BO->getLHS(), Op, Ctx, Results, BoolGuards);
+      // What an operand proved is gone if a later one changes the pointer:
+      // if (p && (p = 0, 1)) *p;
+      SmallVector<ConditionResult, 4> Left;
+      decomposeChain(BO->getLHS(), Op, Ctx, Left, BoolGuards);
+      for (ConditionResult &CR : Left)
+        if (!mayChange(BO->getRHS(), CR.Ref))
+          Results.push_back(std::move(CR));
       decomposeChain(BO->getRHS(), Op, Ctx, Results, BoolGuards);
       return;
     }
@@ -1281,35 +1338,28 @@ static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
   analyzeCondition(E, Ctx, Results, BoolGuards);
 }
 
-/// Handle !(A && B). The CFG merges the && operand blocks before the if,
-/// losing per-operand narrowing, so every operand is narrowed on the edge
-/// where !(A && B) is false, since all of them held there. Returns true when
-/// E was handled.
-static bool analyzeNegatedAnd(const Expr *E, bool Negated, ASTContext &Ctx,
-                              SmallVectorImpl<ConditionResult> &Results,
-                              const NullState::BoolGuardMap *BoolGuards) {
-  if (Negated) {
-    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
-      if (BO->getOpcode() == BO_LAnd) {
-        // Collect into a local vector: Results may already hold leaves from
-        // an outer decomposeChain (if (x && !(a && b))), and the filtering
-        // below must not touch them.
-        SmallVector<ConditionResult, 4> AndResults;
-        decomposeChain(BO, BO_LAnd, Ctx, AndResults, BoolGuards);
-        // Keep only sub-conditions where the pointer is non-null when the
-        // sub-condition is true (Negated=false). Flip to Negated=true so
-        // narrowing lands on the false edge of the outer !.
-        llvm::erase_if(AndResults,
-                       [](const ConditionResult &CR) { return CR.Negated; });
-        for (auto &CR : AndResults) {
-          CR.Negated = true;
-          Results.push_back(std::move(CR));
-        }
-        return true;
-      }
-    }
+/// Handle A && B and A || B behind a !, a __builtin_expect or another wrapper
+/// (the CFG routes the operands' own edges only when the chain is the whole
+/// condition). Every operand of && held where it is true, and none of || where
+/// it is false; the other edge says nothing. Returns true when E was a chain.
+static bool analyzeMergedChain(const Expr *E, bool Negated, ASTContext &Ctx,
+                               SmallVectorImpl<ConditionResult> &Results,
+                               const NullState::BoolGuardMap *BoolGuards) {
+  const auto *BO = dyn_cast<BinaryOperator>(E);
+  if (!BO || !BO->isLogicalOp())
+    return false;
+  const bool IsOr = BO->getOpcode() == BO_LOr;
+  // A local vector: Results may already hold leaves from an outer
+  // decomposeChain (if (x && !(a && b))), which the filter must not touch.
+  SmallVector<ConditionResult, 4> Leaves;
+  decomposeChain(BO, BO->getOpcode(), Ctx, Leaves, BoolGuards);
+  for (ConditionResult &CR : Leaves) {
+    if (CR.Negated != IsOr)
+      continue;
+    CR.Negated = CR.Negated != Negated;
+    Results.push_back(std::move(CR));
   }
-  return false;
+  return true;
 }
 
 /// In a chained assignment a = b = x tested for null, every target holds the
@@ -1507,7 +1557,7 @@ static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
       Negated = !Negated;
       Next = UO->getSubExpr();
     } else {
-      Next = unwrapBuiltinExpect(E);
+      Next = unwrapStmtExpr(unwrapBuiltinExpect(E));
     }
     Next = ignoreExplicitBoolCast(Next->IgnoreParenImpCasts());
     if (Next == E)
@@ -1519,7 +1569,7 @@ static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
   // if ((T*)p) { *p; } narrows p.
   E = lookThroughPtrToPtrCasts(E);
 
-  if (analyzeNegatedAnd(E, Negated, Ctx, Results, BoolGuards))
+  if (analyzeMergedChain(E, Negated, Ctx, Results, BoolGuards))
     return;
 
   if (const auto *BO = dyn_cast<BinaryOperator>(E))

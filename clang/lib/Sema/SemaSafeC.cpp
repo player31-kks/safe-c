@@ -2205,6 +2205,9 @@ public:
         C->getSubExpr()->getType()->getPointeeType()->isVoidType() &&
         !C->getType()->getPointeeType()->isIncompleteType() &&
         !C->getType()->getPointeeType()->isFunctionType() &&
+        // '(void *)0', which is what NULL is, points at nothing.
+        !C->getSubExpr()->isNullPointerConstant(
+            S.Context, Expr::NPC_ValueDependentIsNotNull) &&
         S.Context.getTypeAlignInChars(C->getType()->getPointeeType()) >
             S.Context.toCharUnitsFromBits(
                 S.Context.getTargetInfo().getNewAlign()))
