@@ -276,7 +276,9 @@ namespace {
 /// escaped the analysis and will be treated as an initialization.
 class ClassifyRefs : public ConstStmtVisitor<ClassifyRefs> {
 public:
-  enum Class { Init, Use, SelfInit, ConstRefUse, ConstPtrUse, Ignore };
+  // Escape: a use this analysis can't see through (a capture by reference, a
+  // reference or a pointer to the variable).
+  enum Class { Init, Escape, Use, SelfInit, ConstRefUse, ConstPtrUse, Ignore };
 
 private:
   const DeclContext *DC;
@@ -312,7 +314,9 @@ public:
     if (!VD || !isTrackedVar(VD))
       return Ignore;
 
-    return Init;
+    // Elsewhere an escape is assumed to set the variable. Safe C++ has to
+    // assume that it reads it.
+    return DC->getParentASTContext().getLangOpts().SafeCXX ? Escape : Init;
   }
 };
 
@@ -412,8 +416,8 @@ void ClassifyRefs::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
   if (!LO.SafeC && !LO.SafeCXX)
     return;
   for (unsigned I = 0; I < AS->getNumOutputs(); ++I)
-    if (AS->isOutputPlusConstraint(I))
-      classify(AS->getOutputExpr(I), Use);
+    classify(AS->getOutputExpr(I),
+             AS->isOutputPlusConstraint(I) ? Use : Init);
 }
 
 void ClassifyRefs::VisitOMPExecutableDirective(
@@ -515,6 +519,7 @@ class TransferFunctions : public ConstStmtVisitor<TransferFunctions> {
   const ClassifyRefs &classification;
   ObjCNoReturn objCNoRet;
   UninitVariablesHandler &handler;
+  const bool SafeCXX = ac.getASTContext().getLangOpts().SafeCXX;
 
 public:
   TransferFunctions(CFGBlockValues &vals, const CFG &cfg,
@@ -707,7 +712,7 @@ void TransferFunctions::reportUse(const Expr *ex, const VarDecl *vd) {
 
 void TransferFunctions::reportConstRefUse(const Expr *ex, const VarDecl *vd) {
   Value v = vals[vd];
-  if (isAlwaysUninit(v)) {
+  if (isAlwaysUninit(v) || (SafeCXX && isUninitialized(v))) {
     auto use = getUninitUse(ex, vd, v);
     use.setConstRefUse();
     handler.handleUseOfUninitVariable(vd, use);
@@ -716,7 +721,7 @@ void TransferFunctions::reportConstRefUse(const Expr *ex, const VarDecl *vd) {
 
 void TransferFunctions::reportConstPtrUse(const Expr *ex, const VarDecl *vd) {
   Value v = vals[vd];
-  if (isAlwaysUninit(v)) {
+  if (isAlwaysUninit(v) || (SafeCXX && isUninitialized(v))) {
     auto use = getUninitUse(ex, vd, v);
     use.setConstPtrUse();
     handler.handleUseOfUninitVariable(vd, use);
@@ -787,6 +792,10 @@ void TransferFunctions::VisitDeclRefExpr(const DeclRefExpr *dr) {
     break;
   case ClassifyRefs::Use:
     reportUse(dr, cast<VarDecl>(dr->getDecl()));
+    break;
+  case ClassifyRefs::Escape:
+    reportUse(dr, cast<VarDecl>(dr->getDecl()));
+    vals[cast<VarDecl>(dr->getDecl())] = Initialized;
     break;
   case ClassifyRefs::Init:
     vals[cast<VarDecl>(dr->getDecl())] = Initialized;

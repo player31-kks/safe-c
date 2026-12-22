@@ -4,11 +4,10 @@
 // RUN: %clang_cc1 -std=c++20 -fsyntax-only -verify=plain %s
 // plain-no-diagnostics
 
-void set(int &);
 int maybe(bool c) {
   int x;    // expected-note {{initialize the variable 'x' to silence this warning}}
   for (int i = 0; i < 2; ++i)
     if (c)
-      set(x);
+      x = i;
   return x; // expected-error {{variable 'x' may be uninitialized when used here}}
 }

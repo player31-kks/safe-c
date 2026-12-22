@@ -403,6 +403,16 @@ static bool isStringConstant(const Expr *E) {
 }
 
 static bool isStaticConstTableVar(const VarDecl *VD);
+static bool isIndeterminateByDefault(QualType T);
+// Whether a variable with this initializer starts as whatever was in memory:
+// nothing written, or a call to a constructor that sets nothing.
+static bool startsUnset(const Expr *Init) {
+  if (!Init)
+    return true;
+  const auto *CE = dyn_cast<CXXConstructExpr>(Init->IgnoreImplicit());
+  return CE && CE->getNumArgs() == 0 && !CE->requiresZeroInitialization() &&
+         !CE->isListInitialization() && !CE->getConstructor()->isUserProvided();
+}
 static bool containsBorrow(QualType T) {
   return lifetimes::containsSafeCXXBorrow(T);
 }
@@ -4541,6 +4551,15 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    // The initialization analysis follows scalars only. An array or a struct
+    // that starts unset needs a value: nothing would see a read of the parts
+    // not written yet.
+    if (VD->isLocalVarDecl() && VD->hasLocalStorage() &&
+        !VD->getType()->isScalarType() &&
+        isIndeterminateByDefault(VD->getType()) && startsUnset(VD->getInit()))
+      ban(S, Rule::ReadBeforeSet, VD->getLocation(),
+          ("a local '" + nameOf(VD) + "' that starts unset").c_str(),
+          ("give it a value: " + nameOf(VD) + "{}").c_str());
     if (VD->isLocalVarDecl() && !VD->isStaticLocal() && VD->getInit() &&
         !VD->getType()->isReferenceType() && argvSpanCtor(VD->getInit()))
       ArgvSpanVars.insert(VD);
