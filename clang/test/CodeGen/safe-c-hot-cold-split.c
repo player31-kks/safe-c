@@ -1,7 +1,7 @@
 // A hot function's trap path is split into a cold function, which must not
 // keep 'hot': the verifier rejected 'hot' and 'cold' together and the backend
 // aborted (issue #223).
-// RUN: %clang -fsafe-c -O1 -S -emit-llvm %s -o - | FileCheck %s
+// RUN: %clang -fsafe-c -O1 -Xclang -fsplit-cold-code -S -emit-llvm %s -o - | FileCheck %s
 
 __attribute__((hot)) void msg_blink(int val) {
   volatile int sink = 1 % val;

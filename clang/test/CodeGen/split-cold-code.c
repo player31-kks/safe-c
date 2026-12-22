@@ -7,9 +7,9 @@
 // RUN: %clang_cc1 -Oz -fsplit-cold-code -fdebug-pass-manager \
 // RUN:   -emit-llvm -o /dev/null %s 2>&1 | FileCheck --check-prefix=NEWPM-NO-SPLIT %s
 //
-// Split by default.
+// No splitting by default.
 // RUN: %clang_cc1 -O3 -fdebug-pass-manager \
-// RUN:   -emit-llvm -o /dev/null %s 2>&1 | FileCheck --check-prefix=NEWPM-SPLIT %s
+// RUN:   -emit-llvm -o /dev/null %s 2>&1 | FileCheck --check-prefix=NEWPM-NO-SPLIT %s
 //
 // No splitting when it's explicitly disabled.
 // RUN: %clang_cc1 -O3 -fno-split-cold-code -fdebug-pass-manager \

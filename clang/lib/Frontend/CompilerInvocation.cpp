@@ -2051,9 +2051,8 @@ void CompilerInvocationBase::GenerateCodeGenArgs(const CodeGenOptions &Opts,
   if (!Opts.EmitVersionIdentMetadata)
     GenerateArg(Consumer, OPT_Qn);
 
-  if (!Opts.SplitColdCode && (Opts.OptimizationLevel > 0) &&
-      (Opts.OptimizeSize != 2))
-    GenerateArg(Consumer, OPT_fno_split_cold_code);
+  if (Opts.SplitColdCode)
+    GenerateArg(Consumer, OPT_fsplit_cold_code);
 
   switch (Opts.FiniteLoops) {
   case CodeGenOptions::FiniteLoopsKind::Language:
@@ -2566,10 +2565,11 @@ bool CompilerInvocation::ParseCodeGenArgs(CodeGenOptions &Opts, ArgList &Args,
   // This may only be enabled when optimizing, and when small code size
   // increases are tolerable.
   //
-  // swift-clang: Enable hot/cold splitting by default.
+  // Off by default, unlike swift-clang: the pass also moves asm that reads or
+  // writes the stack pointer, which is wrong in another function.
   Opts.SplitColdCode =
       (Opts.OptimizationLevel > 0) && (Opts.OptimizeSize != 2) &&
-      Args.hasFlag(OPT_fsplit_cold_code, OPT_fno_split_cold_code, true);
+      Args.hasFlag(OPT_fsplit_cold_code, OPT_fno_split_cold_code, false);
 
   if (Args.hasArg(options::OPT_ffinite_loops))
     Opts.FiniteLoops = CodeGenOptions::FiniteLoopsKind::Always;
