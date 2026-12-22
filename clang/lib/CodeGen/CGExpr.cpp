@@ -229,8 +229,15 @@ void CodeGenFunction::EmitBoundsSafetyBoundsCheck(
       // 2. The `ptr.ptr + sizeof(T) <= ptr.upper` check simplifies to
       // `ptr.ptr < ptr.upper`.
       //
+      // An empty struct (GNU C) has no bytes to access, so a pointer to one may
+      // equal its upper bound. A struct of only a flexible array member is not
+      // empty here: it has an element.
       BoundsSafetyOptRemarkScope Scope(this, BNS_OR_PTR_GE_UPPER_BOUND);
-      llvm::Value *Check = Builder.CreateICmpULT(Ptr, Upper);
+      const auto *STy = dyn_cast<llvm::StructType>(ElemTy);
+      const bool NoBytes =
+          STy && !STy->isOpaque() && STy->getNumElements() == 0;
+      llvm::Value *Check = NoBytes ? Builder.CreateICmpULE(Ptr, Upper)
+                                   : Builder.CreateICmpULT(Ptr, Upper);
 
       TrapReason UpperTR;
       if (PD) {

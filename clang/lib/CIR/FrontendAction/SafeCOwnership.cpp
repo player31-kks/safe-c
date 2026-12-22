@@ -2360,6 +2360,51 @@ void FunctionCheck::alloca_(cir::AllocaOp Op) {
   Vals[V] = mk(Val::Local, V);
 }
 
+/// Whether a value of type \p T has no bytes: an empty struct (GNU C), or a
+/// struct or array of only those. A zero-length array of anything else is not one.
+static bool hasNoBytes(mlir::Type T) {
+  while (auto A = mlir::dyn_cast<cir::ArrayType>(T))
+    T = A.getElementType();
+  auto R = mlir::dyn_cast<cir::RecordType>(T);
+  return R && R.isComplete() && llvm::all_of(R.getMembers(), hasNoBytes);
+}
+
+/// The address of an empty member. It has no index in the ClangIR struct, so
+/// '&o->e' is a cast to bytes, a step to its offset and a cast to its type (one
+/// cast at offset 0). Each cast borrows from the struct as '&o->x' does.
+static bool emptyMemberCast(mlir::Operation *Op) {
+  auto C = mlir::dyn_cast<cir::CastOp>(Op);
+  if (!C || C.getKind() != cir::CastKind::bitcast)
+    return false;
+  auto To = mlir::dyn_cast<cir::PointerType>(C.getType());
+  auto From = mlir::dyn_cast<cir::PointerType>(C.getSrc().getType());
+  if (!From || !To)
+    return false;
+  auto Byte = [](mlir::Type T) {
+    auto I = mlir::dyn_cast<cir::IntType>(T);
+    return I && I.getWidth() == 8;
+  };
+  auto Step = [](mlir::Value V) { return V.getDefiningOp<cir::PtrStrideOp>(); };
+  // The last cast.
+  if (hasNoBytes(To.getPointee())) {
+    if (mlir::isa<cir::RecordType>(From.getPointee()))
+      return true;
+    auto St = Byte(From.getPointee()) ? Step(C.getSrc()) : cir::PtrStrideOp();
+    auto First = St ? St.getBase().getDefiningOp<cir::CastOp>() : cir::CastOp();
+    return First && emptyMemberCast(First);
+  }
+  // The first: its bytes pointer has no use but the step to the member.
+  if (!mlir::isa<cir::RecordType>(From.getPointee()) || !Byte(To.getPointee()) ||
+      !C->hasOneUse())
+    return false;
+  auto St = mlir::dyn_cast<cir::PtrStrideOp>(*C->user_begin());
+  if (!St || !St->hasOneUse() || !St.getStride().getDefiningOp<cir::ConstantOp>())
+    return false;
+  auto Last = mlir::dyn_cast<cir::CastOp>(*St->user_begin());
+  auto L = Last ? mlir::dyn_cast<cir::PointerType>(Last.getType()) : cir::PointerType();
+  return L && Last.getKind() == cir::CastKind::bitcast && hasNoBytes(L.getPointee());
+}
+
 void FunctionCheck::cast(cir::CastOp Op) {
   Value Src = Op.getSrc(), Res = Op.getResult();
   mlir::Type From = Src.getType(), To = Res.getType();
@@ -4238,7 +4283,7 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     }
   if (auto A = mlir::dyn_cast<cir::AllocaOp>(Op))
     return alloca_(A);
-  if (auto C = mlir::dyn_cast<cir::CastOp>(Op))
+  if (auto C = mlir::dyn_cast<cir::CastOp>(Op); C && !emptyMemberCast(Op))
     return cast(C);
   if (auto L = mlir::dyn_cast<cir::LoadOp>(Op))
     return load(L);
@@ -4294,7 +4339,8 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       fail(SafeCRule::NoOwnershipRule, "this global holds pointers");
     return;
   }
-  if (mlir::isa<cir::GetMemberOp, cir::PtrStrideOp, cir::GetElementOp>(Op)) {
+  if (mlir::isa<cir::GetMemberOp, cir::PtrStrideOp, cir::GetElementOp>(Op) ||
+      emptyMemberCast(Op)) {
     if (auto M = mlir::dyn_cast<cir::GetMemberOp>(Op)) {
       guardedMember(M);
       if (Failed())

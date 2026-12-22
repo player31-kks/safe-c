@@ -26,6 +26,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/CodeGenUtils/ExprUtils.h"
+#include "clang/CodeGenUtils/RecordLayoutUtils.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -795,7 +796,10 @@ void AggExprEmitter::VisitUnaryAddrOf(UnaryOperator *E) {
   // unions go through the inefficient path for now.
   if (auto *ME = dyn_cast<MemberExpr>(SubExpr)) {
     auto *Member = dyn_cast<FieldDecl>(ME->getMemberDecl());
-    if (Member && Member->getParent()->getTagKind() == TagTypeKind::Struct) {
+    // A field with no storage has no index in the LLVM struct; EmitLValue finds
+    // its address from its offset.
+    if (Member && Member->getParent()->getTagKind() == TagTypeKind::Struct &&
+        !CodeGenUtils::isEmptyFieldForLayout(CGF.getContext(), Member)) {
       auto Base = ME->getBase();
       llvm::Value *Ptr = nullptr;
       RecordDecl *Rec = cast<RecordDecl>(Member->getParent());
