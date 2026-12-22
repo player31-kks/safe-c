@@ -29,20 +29,29 @@ jobs:
           name: safecxx-windows-x64
           path: ${{ runner.temp }}/safe-cxx-windows/package/
           if-no-files-found: error
-      # On a release tag, attach the package to the release so people find it
-      # next to the Linux and macOS ones (an artifact expires and needs a login).
-      # safe-c.yml creates the release; wait for it.
+
+  # On a release tag, attach the package to the release so people find it
+  # next to the Linux and macOS ones (an artifact expires and needs a login).
+  # safe-c.yml creates the release when its first build finishes, which can be
+  # hours after this one: wait on a small runner, outside the build's time limit.
+  attach:
+    needs: check-package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: safecxx-windows-x64
+          path: package
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\safe-cxx-windows-x64.zip"
-          Compress-Archive -Path "$env:RUNNER_TEMP\safe-cxx-windows\package\*" -DestinationPath $zip
-          for ($i = 0; $i -lt 60; $i++) {
-            gh release view $env:GITHUB_REF_NAME -R $env:GITHUB_REPOSITORY *> $null
-            if ($LASTEXITCODE -eq 0) { break }
-            Start-Sleep -Seconds 60
-          }
-          gh release upload $env:GITHUB_REF_NAME $zip -R $env:GITHUB_REPOSITORY --clobber
+          (cd package && zip -qr ../safe-cxx-windows-x64.zip .)
+          for i in $(seq 330); do
+            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
+            sleep 60
+          done
+          gh release upload "$GITHUB_REF_NAME" safe-cxx-windows-x64.zip --clobber
