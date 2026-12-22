@@ -68,6 +68,8 @@ void SafeCXXCheckContractRedecls(Sema &S);
 /// as from the tables the note replaces.
 void SafeCXXCheckEffectNotes(Sema &S);
 /// Bans and the use-after-move check for one function body.
+/// Refuses an asm declaration outside a function in checked code.
+void SafeCXXCheckFileScopeAsm(Sema &S, SourceLocation Loc);
 void SafeCXXCheckFunction(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 void SafeCXXCheckUseAfterMove(Sema &S, AnalysisDeclContext &AC);
 /// Unions, raw pointer, reference, view and mutable fields.

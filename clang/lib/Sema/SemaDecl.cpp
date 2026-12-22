@@ -23620,6 +23620,8 @@ Decl *Sema::ActOnFileScopeAsmDecl(Expr *expr, SourceLocation StartLoc,
   FileScopeAsmDecl *New =
       FileScopeAsmDecl::Create(Context, CurContext, expr, StartLoc, EndLoc);
   CurContext->addDecl(New);
+  if (getLangOpts().SafeCXX)
+    SafeCXXCheckFileScopeAsm(*this, StartLoc);
   return New;
 }
 

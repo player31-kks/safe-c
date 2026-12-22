@@ -125,7 +125,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Casts** (33): `BitCast`, `LValueToRValue`, `NoOp`, `ArrayToPointerDecay`, `FunctionToPointerDecay`, `NullToPointer`, `IntegralToPointer`, `PointerToIntegral`, `PointerToBoolean`, `ToVoid`, `VectorSplat`, `IntegralCast`, `IntegralToBoolean`, `IntegralToFloating`, `FloatingToIntegral`, `FloatingToBoolean`, `BooleanToSignedIntegral`, `FloatingCast`, `FloatingRealToComplex`, `FloatingComplexToReal`, `FloatingComplexToBoolean`, `FloatingComplexCast`, `FloatingComplexToIntegralComplex`, `IntegralRealToComplex`, `IntegralComplexToReal`, `IntegralComplexToBoolean`, `IntegralComplexCast`, `IntegralComplexToFloatingComplex`, `AtomicToNonAtomic`, `NonAtomicToAtomic`, `BuiltinFnToFnPtr`, `BoundsSafetyPointerCast`, `Dependent`
 
-**Declarations** (18): `TranslationUnit`, `Function`, `Var`, `ParmVar`, `ImplicitParam`, `Field`, `IndirectField`, `Record`, `Enum`, `EnumConstant`, `Typedef`, `Label`, `Empty`, `StaticAssert`, `PragmaComment`, `PragmaDetectMismatch`, `FileScopeAsm`, `Block`
+**Declarations** (18): `TranslationUnit`, `Function`, `Var`, `ParmVar`, `ImplicitParam`, `Field`, `IndirectField`, `Record`, `Enum`, `EnumConstant`, `Typedef`, `Label`, `Empty`, `StaticAssert`, `PragmaComment`, `PragmaDetectMismatch`, `Block`, `FileScopeAsm`
 
 **Types** (14): `Builtin`, `Record`, `Enum`, `BitInt`, `Vector`, `ExtVector`, `FunctionNoProto`, `Complex`, `Pointer`, `Atomic`, `ConstantArray`, `IncompleteArray`, `VariableArray`, `FunctionProto`
 

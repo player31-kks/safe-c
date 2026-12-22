@@ -378,8 +378,9 @@ SCX(68, VaArg,
     "arguments it reads",
     "use a variadic template")
 SCX(69, InlineAssembly,
-    "inline assembly is not allowed; nothing checks what it reads or "
-    "writes",
+    "this inline assembly is not allowed; only assembly that computes an "
+    "integer from integers is",
+    "?0 this one is refused because %0\n"
     "use a library function or a compiler builtin instead")
 SCX(70, CoroutineWhosePromiseTypeNotTrusted,
     "a coroutine whose promise type is not from a trusted header is not "

@@ -13590,6 +13590,10 @@ def warn_safe_c_escape : Warning<
   "%0 can switch off Safe C's checks; remove it, or keep it only in code "
   "marked '__unsafe'">,
   InGroup<SafeCEscape>, DefaultError;
+def err_safe_c_file_scope_asm : Error<
+  "inline assembly outside a function is not allowed in Safe C; it can define "
+  "or replace any function, and nothing checks it; put it in a file built "
+  "without '-fsafe-c'">;
 def note_safe_c_asm_refused : Note<"this one is refused because %0">;
 def warn_safe_c_union_pointer : Warning<
   "accessing %0 of a union whose members have different types can read "

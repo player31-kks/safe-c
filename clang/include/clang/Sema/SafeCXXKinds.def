@@ -84,8 +84,8 @@ SAFE_CXX_KIND(LabelStmt, Refused, "use a loop with break or continue, or return"
               "a goto target")
 SAFE_CXX_KIND(AttributedStmt, Irrelevant, "",
               "attributes on a statement; the statement is visited on its own ([[clang::suppress]] in BanVisitor::TraverseAttributedStmt)")
-SAFE_CXX_KIND(GCCAsmStmt, RefusedOwn, "",
-              "BanVisitor::VisitAsmStmt")
+SAFE_CXX_KIND(GCCAsmStmt, Modeled, "",
+              "FactsGenerator::VisitGCCAsmStmt; BanVisitor::VisitAsmStmt refuses all but integer computations")
 SAFE_CXX_KIND(MSAsmStmt, RefusedOwn, "",
               "BanVisitor::VisitAsmStmt")
 SAFE_CXX_KIND(CXXCatchStmt, Modeled, "",

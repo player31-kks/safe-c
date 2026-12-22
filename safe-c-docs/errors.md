@@ -1431,18 +1431,27 @@ note: use a variadic template
 
 - use a variadic template
 
-## SCX0069: inline assembly is not allowed
+## SCX0069: this inline assembly is not allowed
 
 ```
-error: inline assembly is not allowed; nothing checks what it reads or writes [SCX0069]
+error: this inline assembly is not allowed; only assembly that computes an integer from integers is [SCX0069]
+note: this one is refused because …
 note: use a library function or a compiler builtin instead
 ```
 
-**Why:** nothing checks what it reads or writes.
+**Why:** only assembly that computes an integer from integers is.
 
 **Fixes:**
 
+- this one is refused because …
 - use a library function or a compiler builtin instead
+
+Refused:
+
+```cpp
+// Asm outside a function can define or replace any function, or run at startup.
+asm("nop");
+```
 
 ## SCX0070: a coroutine whose promise type is not from a trusted header is not allowed
 

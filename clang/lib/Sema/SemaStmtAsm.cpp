@@ -336,42 +336,6 @@ ExprResult Sema::ActOnGCCAsmStmtString(Expr *Expr, bool ForAsmLabel,
   return ConstantExpr::Create(getASTContext(), Expr, V);
 }
 
-/// Safe C: an asm statement with no instructions, which only stops the compiler
-/// from optimizing across it: a fence (asm volatile("" ::: "memory")) or a value
-/// barrier (asm("" : "+r"(x))). The operands are local variables in registers,
-/// so nothing is evaluated here that the other checks would miss. There is at
-/// most one output (ClangIR returns several in a struct, which the ownership
-/// check has no rule for), and it has to be "+r" on an integer: "=r" would store a register's old contents, or
-/// with a tied input assign a variable (a '__counted_by' length) unchecked.
-static bool isSafeCEmptyAsm(unsigned NumOutputs, unsigned NumInputs,
-                            MultiExprArg Constraints, MultiExprArg Exprs,
-                            Expr *AsmString, MultiExprArg Clobbers,
-                            unsigned NumLabels) {
-  auto Text = [](Expr *E) {
-    return GCCAsmStmt::ExtractStringFromGCCAsmStmtComponent(E);
-  };
-  if (NumLabels || NumOutputs > 1 || !Text(AsmString).empty())
-    return false;
-  for (unsigned I = 0; I < NumOutputs + NumInputs; ++I) {
-    bool IsOutput = I < NumOutputs;
-    if (Text(Constraints[I]) != (IsOutput ? "+r" : "r"))
-      return false;
-    const auto *DRE = dyn_cast<DeclRefExpr>(Exprs[I]->IgnoreParens());
-    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    // 'register long x asm("sp")' names a register.
-    if (!VD || !VD->hasLocalStorage() || VD->hasAttr<AsmLabelAttr>())
-      return false;
-    QualType T = VD->getType();
-    if (!T->isIntegralOrEnumerationType() &&
-        (IsOutput || !(T->isPointerType() || T->isArrayType())))
-      return false;
-  }
-  return llvm::all_of(Clobbers, [&](Expr *C) {
-    std::string Name = Text(C);
-    return Name == "memory" || Name == "cc";
-  });
-}
-
 StmtResult Sema::ActOnGCCAsmStmt(SourceLocation AsmLoc, bool IsSimple,
                                  bool IsVolatile, unsigned NumOutputs,
                                  unsigned NumInputs, IdentifierInfo **Names,
@@ -380,23 +344,15 @@ StmtResult Sema::ActOnGCCAsmStmt(SourceLocation AsmLoc, bool IsSimple,
                                  unsigned NumLabels,
                                  SourceLocation RParenLoc) {
   // Safe C: inline asm can touch any memory; it belongs in __unsafe.
-  if (getLangOpts().SafeC &&
-      !isSafeCEmptyAsm(NumOutputs, NumInputs, constraints, Exprs, asmString,
-                       clobbers, NumLabels)) {
+  if (getLangOpts().SafeC) {
     unsigned N = NumOutputs + NumInputs;
-    bool Empty =
-        GCCAsmStmt::ExtractStringFromGCCAsmStmtComponent(asmString).empty();
-    std::string Why =
-        Empty ? ""
-              : whySafeCAsmRefused(
-                    Context, {NumOutputs, NumLabels,
-                              llvm::ArrayRef(Names, N + NumLabels),
-                              constraints.take_front(N), Exprs.take_front(N),
-                              clobbers, asmString});
-    if (Empty || !Why.empty()) {
+    if (std::optional<std::string> Why = whySafeAsmRefused(
+            Context, {NumOutputs, NumLabels, llvm::ArrayRef(Names, N + NumLabels),
+                      constraints.take_front(N), Exprs.take_front(N), clobbers,
+                      asmString})) {
       Diag(AsmLoc, diag::warn_safe_c_escape) << "inline assembly";
-      if (!Why.empty())
-        Diag(AsmLoc, diag::note_safe_c_asm_refused) << Why;
+      if (!Why->empty())
+        Diag(AsmLoc, diag::note_safe_c_asm_refused) << *Why;
     }
   }
   unsigned NumClobbers = clobbers.size();

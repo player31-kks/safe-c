@@ -1,4 +1,4 @@
-//===--- SemaSafeCAsm.cpp - Inline assembly allowed in Safe C -------------===//
+//===--- SemaSafeCAsm.cpp - Inline assembly in Safe C and Safe C++ --------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Safe C allows inline assembly that only computes integers from integers.
+// Safe C and Safe C++ allow inline assembly that only computes integers from integers.
 // Everything not recognized here is refused: an instruction missing from the
 // table, a register written by name, a memory operand, a label, a directive.
 //
@@ -19,6 +19,8 @@
 
 #include "SemaSafeCAsm.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/TargetInfo.h"
@@ -27,6 +29,18 @@
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace clang;
+
+/// The variable E names, if asm may use it: a local one, not a reference (which
+/// may be bound to anything) or a lambda's or block's capture, and not one that
+/// names a register ('register long x asm("sp")').
+static const VarDecl *localVar(const Expr *E) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(E);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || !VD->hasLocalStorage() || VD->getType()->isReferenceType() ||
+      DRE->refersToEnclosingVariableOrCapture() || VD->hasAttr<AsmLabelAttr>())
+    return nullptr;
+  return VD;
+}
 
 namespace {
 
@@ -104,9 +118,7 @@ class Checker {
     if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
       if (!Output && isa<EnumConstantDecl>(DRE->getDecl()))
         return true;
-      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
-      // 'register long x asm("sp")' names a register.
-      return VD && VD->hasLocalStorage() && !VD->hasAttr<AsmLabelAttr>();
+      return localVar(DRE);
     }
     if (Output)
       return false;
@@ -328,7 +340,45 @@ public:
 
 } // namespace
 
-std::string clang::whySafeCAsmRefused(const ASTContext &Ctx,
-                                      const SafeCAsm &A) {
-  return Checker(Ctx, A).check();
+/// An asm statement with no instructions only stops the compiler from optimizing
+/// across it: a fence (asm volatile("" ::: "memory")) or a value barrier
+/// (asm("" : "+r"(x))). The operands are local variables in registers, so
+/// nothing is evaluated here that the other checks would miss. There is at most
+/// one output (ClangIR returns several in a struct, which the ownership check
+/// has no rule for), and it has to be "+r" on an integer: "=r" would store a
+/// register's old contents, or with a tied input assign a variable (a
+/// '__counted_by' length) unchecked.
+static bool emptyAsmAllowed(const ASTContext &Ctx, const SafeCAsm &A) {
+  auto Text = [](Expr *E) {
+    return GCCAsmStmt::ExtractStringFromGCCAsmStmtComponent(E);
+  };
+  if (A.NumLabels || A.NumOutputs > 1)
+    return false;
+  for (unsigned I = 0; I < A.Exprs.size(); ++I) {
+    bool IsOutput = I < A.NumOutputs;
+    if (Text(A.Constraints[I]) != (IsOutput ? "+r" : "r"))
+      return false;
+    const VarDecl *VD = localVar(A.Exprs[I]->IgnoreParenImpCasts());
+    if (!VD)
+      return false;
+    QualType T = VD->getType();
+    // Safe C++'s borrow checker has no rule for a pointer given to asm.
+    if (!T->isIntegralOrEnumerationType() &&
+        (IsOutput || Ctx.getLangOpts().SafeCXX ||
+         !(T->isPointerType() || T->isArrayType())))
+      return false;
+  }
+  return llvm::all_of(A.Clobbers, [&](Expr *C) {
+    std::string Name = Text(C);
+    return Name == "memory" || Name == "cc";
+  });
+}
+
+std::optional<std::string>
+clang::whySafeAsmRefused(const ASTContext &Ctx, const SafeCAsm &A) {
+  if (GCCAsmStmt::ExtractStringFromGCCAsmStmtComponent(A.AsmString).empty())
+    return emptyAsmAllowed(Ctx, A) ? std::nullopt
+                                   : std::optional<std::string>("");
+  std::string Why = Checker(Ctx, A).check();
+  return Why.empty() ? std::nullopt : std::optional<std::string>(Why);
 }

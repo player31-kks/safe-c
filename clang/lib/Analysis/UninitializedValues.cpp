@@ -408,7 +408,8 @@ void ClassifyRefs::VisitUnaryOperator(const UnaryOperator *UO) {
 
 void ClassifyRefs::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
   // A "+r" operand is read, though there is no lvalue-to-rvalue conversion.
-  if (!DC->getParentASTContext().getLangOpts().SafeC)
+  const LangOptions &LO = DC->getParentASTContext().getLangOpts();
+  if (!LO.SafeC && !LO.SafeCXX)
     return;
   for (unsigned I = 0; I < AS->getNumOutputs(); ++I)
     if (AS->isOutputPlusConstraint(I))

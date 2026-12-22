@@ -21,6 +21,7 @@
 
 #include "SafeCState.h"
 #include "SemaSafeCXX.h"
+#include "SemaSafeCAsm.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -4212,7 +4213,31 @@ public:
     return true;
   }
   bool VisitAsmStmt(AsmStmt *A) {
-    refuse(S, A->getBeginLoc(), Rule::InlineAssembly);
+    auto *G = dyn_cast<GCCAsmStmt>(A);
+    std::optional<std::string> Why = "";
+    if (G) {
+      SmallVector<IdentifierInfo *, 4> Names;
+      SmallVector<Expr *, 4> Constraints, Exprs, Clobbers;
+      for (unsigned I = 0; I < G->getNumOutputs(); ++I) {
+        Names.push_back(G->getOutputIdentifier(I));
+        Constraints.push_back(G->getOutputConstraintExpr(I));
+        Exprs.push_back(G->getOutputExpr(I));
+      }
+      for (unsigned I = 0; I < G->getNumInputs(); ++I) {
+        Names.push_back(G->getInputIdentifier(I));
+        Constraints.push_back(G->getInputConstraintExpr(I));
+        Exprs.push_back(G->getInputExpr(I));
+      }
+      for (unsigned I = 0; I < G->getNumClobbers(); ++I)
+        Clobbers.push_back(G->getClobberExpr(I));
+      Why = whySafeAsmRefused(S.Context,
+                              {G->getNumOutputs(), G->getNumLabels(), Names,
+                               Constraints, Exprs, Clobbers,
+                               G->getAsmStringExpr()});
+    }
+    if (Why)
+      // Not getBeginLoc(), which is empty for this statement.
+      refuse(S, A->getAsmLoc(), Rule::InlineAssembly, {*Why});
     return true;
   }
   // A coroutine body is checked as an ordinary function: its locals live in
@@ -9462,8 +9487,20 @@ private:
 };
 } // namespace
 
+void clang::SafeCXXCheckFileScopeAsm(Sema &S, SourceLocation Loc) {
+  if (!isTrusted(S, Loc))
+    refuse(S, Loc, Rule::InlineAssembly,
+           {"it is outside a function, where it can define or replace any "
+            "function"});
+}
+
 void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
+  // Its body is only asm, so nothing makes it return.
+  if (D->hasAttr<NakedAttr>() && !isTrusted(S, D->getLocation()) &&
+      !isSuppressed(D))
+    refuse(S, D->getLocation(), Rule::InlineAssembly,
+           {"a 'naked' function has no code to return to its caller"});
   // A method is refused with its class.
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !isa<CXXMethodDecl>(FD) && !FD->getDescribedFunctionTemplate())

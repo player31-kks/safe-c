@@ -12,6 +12,7 @@
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LLVM.h"
 #include "llvm/ADT/ArrayRef.h"
+#include <optional>
 #include <string>
 
 namespace clang {
@@ -25,9 +26,11 @@ struct SafeCAsm {
   Expr *AsmString;
 };
 
-/// Why an asm statement with instructions is refused in Safe C, or "" if it
-/// only computes an integer from its integer operands.
-std::string whySafeCAsmRefused(const ASTContext &Ctx, const SafeCAsm &A);
+/// Why an asm statement is refused in Safe C and Safe C++ ("" when there is no
+/// more to say than that it is), or nothing if it is allowed: it only computes
+/// an integer from its integer operands, or has no instructions.
+std::optional<std::string> whySafeAsmRefused(const ASTContext &Ctx,
+                                             const SafeCAsm &A);
 } // namespace clang
 
 #endif

@@ -3168,9 +3168,12 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   case Decl::StaticAssert:
   case Decl::PragmaComment:
   case Decl::PragmaDetectMismatch:
-  case Decl::FileScopeAsm: // rejected with its own message
   case Decl::Block:
     break;
+  case Decl::FileScopeAsm:
+    S.Diag(cast<FileScopeAsmDecl>(D)->getAsmLoc(),
+           diag::err_safe_c_file_scope_asm);
+    return;
   default:
     S.SafeCDiag(D->getLocation(), "not-in-safe-c") << D->getDeclKindName();
     return;
