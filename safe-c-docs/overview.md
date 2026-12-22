@@ -154,7 +154,6 @@ Where C has no safe way to do something, small headers in [safe-c-std](../safe-c
 | `vec.h` `_resize` | exactly n elements, the new ones zero | `calloc` plus a length by hand |
 | `vec.h` `VEC_VIEW` | a local pointer and count over a vector for a hot loop: checked once where it is made, then each index only against the count, so the loop vectorizes; a borrow of the vector | indexing through the struct every time |
 | [`map.h`](../safe-c-std/map.h) | text to plain data | hash tables by hand |
-| [`vstream.h`](../safe-c-std/vstream.h) | variants of different sizes packed in one byte array, each at its own size; payloads are copied in and out by a cursor, never pointed into | a tagged union padded to its largest member |
 | [`file.h`](../safe-c-std/file.h) | read a whole file; replace one all at once | `fread` loops, half-written files |
 | [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
 | [`json.h`](../safe-c-std/json.h) | JSON, kept by index | trees of pointers |
