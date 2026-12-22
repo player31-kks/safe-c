@@ -130,7 +130,17 @@ Safe C has no shared-owner type yet), and
 found a soundness hole and a crash in the compiler, both fixed.
 
 **Status.** Early. Every hole found so far is closed and kept as a gate program
-(`clang/utils/safe-c/holes`, `races`), and new rounds still find new ones: see the Limits
-table in the [overview](overview.md). The fuzzer and the Lean models each found holes too
+(`clang/utils/safe-c/holes`, `races`), and new rounds still find new ones: see
+[Limits](#limits). The fuzzer and the Lean models each found holes too
 (18 from the first fuzzing pass; 53 programs from the out-argument model on 2026-11-24),
 all closed.
+
+## Limits
+
+| | |
+|---|---|
+| **The compiler is tested, not proved** | the 46 rules are proved sound in Lean, in [models that each leave things out](../safe-c-lean) |
+| **Attack rounds** (2026-11-30) | AI agents write programs from the docs to get a memory error accepted. The ninth memory round was the first to find none. The eleventh thread round still found 17 races. All are fixed and kept as tests |
+| **Fuzzing** (2026-11-30) | of 20,000 random programs, Safe C accepted 3,169, none with a memory error at run time. It also refused 3,616 correct ones |
+| **Library contracts are trusted** | a [types file](types.md) says what a C library frees and how far it reads. Nothing can check that against the library's compiled code, as with Rust's `extern` blocks |
+| **Heap contents** | `malloc` and `realloc` return zeroed bytes, but a block another library allocated can bring a few stale bytes through a `realloc` |

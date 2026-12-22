@@ -86,4 +86,21 @@ Each is a compile error that says what to use (76 functions):
 | `atoll` | is undefined for a number too big | `strtoll` |
 <!-- end generated:libc -->
 
-Where C has no safe way to do something, [safe-c-std](../safe-c-std) has a small header for it.
+## Headers for what C has no safe way to do
+
+They are in [safe-c-std](../safe-c-std). Four have unsafe code inside: `arena.h`, `mutex.h`, `net.h`
+and `thread.h`.
+
+| Header | For | Instead of |
+|---|---|---|
+| [`text.h`](../safe-c-std/text.h) | split, trim, compare, numbers, lines | `strtok`, `strchr`, `atoi`, `getline` |
+| [`vec.h`](../safe-c-std/vec.h) | a growing array, of plain data or of owners (`VEC_OWNED`) | `realloc` by hand |
+| [`map.h`](../safe-c-std/map.h) | text to plain data | hash tables by hand |
+| [`file.h`](../safe-c-std/file.h) | read a whole file; replace one all at once | `fread` loops, half-written files |
+| [`args.h`](../safe-c-std/args.h) | options in `argv` | indexing `argv` |
+| [`json.h`](../safe-c-std/json.h) | JSON, kept by index | trees of pointers |
+| [`pool.h`](../safe-c-std/pool.h) | handles that know when they are stale | pointers between nodes of a graph |
+| [`arena.h`](../safe-c-std/arena.h) | blocks that stay put and are all freed together | one `malloc` per tree node |
+| [`thread.h`](../safe-c-std/thread.h) | spawn and join; `struct mutex` is in [`mutex.h`](../safe-c-std/mutex.h) | `pthread_create` with a `void *` |
+| [`net.h`](../safe-c-std/net.h) | sockets and addresses | casting `struct sockaddr *` |
+| [`result.h`](../safe-c-std/result.h) | Rust-style results | an `int` code and an out-pointer |

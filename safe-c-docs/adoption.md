@@ -71,6 +71,21 @@ builds and ships at every step.
   compiler fix-its, each one checked by the compiler; a report of each file's level and
   `__unsafe` count; and a CI ratchet, so a file that reaches level 2 never goes back.
 
+## What to write instead
+
+| Instead of | Write |
+|---|---|
+| a `*_free` function that might miss a field | `_Empties` on its parameter: the compiler checks it leaves every owning field empty |
+| a pointer per node, freed one by one | one array of nodes (`VEC`) and indexes into it |
+| `char *` with a length somewhere else | `struct str` to look at text, `struct text` to own it |
+| setting a pointer and then its length | `_Set(p, n, new_p, new_n)`, both at once |
+| a union and a comment saying which member | `_Tagged_by(kind)`, and `_When(...)` on each member |
+| a pointer that may be null, and hoping | `_Nullable`: the compiler makes you check |
+| a parameter you only read | `const`: nothing it points to changes in the call |
+| returning `int` and hoping it is checked | the same `int` with `__attribute__((warn_unused_result))`: dropping it is an error |
+
+[Seven programs](../safe-c-std/programs) are written this way.
+
 ## Callbacks that take a `void *user`
 
 Many C libraries hand your callback a `void *` that you passed in (inih's `ini_parse`, `qsort_r`,

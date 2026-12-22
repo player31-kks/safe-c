@@ -11,7 +11,6 @@ import { join } from "path";
 const root = join(import.meta.dir, "../../..");
 // Which file holds each generated part.
 const partFiles: Record<string, string> = {
-  summary: join(root, "safe-c-docs/overview.md"),
   annotations: join(root, "safe-c-docs/annotations.md"),
   "annotations-cxx": join(root, "safe-c-docs/annotations.md"),
   juliet: join(root, "safe-c-docs/results.md"),
@@ -72,31 +71,8 @@ function inputDriven(files: string[]): boolean {
   return fv === 12 || /rand|socket|fgets|fscanf/.test(n);
 }
 
-let lastTotals: any;
 // One decimal, rounded down, so a single miss never reads as 100.0%.
 const pctOf = (x: number, n: number) => `${(Math.floor((1000 * x) / n) / 10).toFixed(1)}%`;
-function summary(): string {
-  if (!lastTotals) juliet();
-  const { ct, rt } = lastTotals;
-  const caught = rt.c + rt.r, missed = rt.fixedMiss - rt.excused;
-  const n = (x: number) => x.toLocaleString("en-US");
-  const porting = PORTED ? " (those whose fixed version builds after porting)" : "";
-  const missText = missed ? `, ${n(missed)} missed` : "";
-  const runnable = rt.n - rt.inputMiss - rt.excused;
-  return [
-    `**${missed ? n(missed) : "None"} missed** among the cases that build after porting. On ${PORTED ? "a ported copy of " : ""}NIST's Juliet suite, ${n(ct.n + rt.n)} of ${n(ct.all + rt.all)} cases in 10 bug classes${porting}:`,
-    ``,
-    `| Bugs | Caught | When |`,
-    `|---|---|---|`,
-    `| Null, double free, use after free | **${n(ct.c)} of ${n(ct.n)}** | compile time, as in Rust |`,
-    `| Out of bounds, divide by zero, that the harness can make happen | **${n(caught)} of ${n(runnable)}** | at the bad access |`,
-    ``,
-    `Not counted: ${n(rt.inputMiss)} need an input the harness does not give (a random value, a file, a socket), and ${n(rt.excused)} are not bugs on this target (32-bit-only overflows, floating-point division, buffers that stay terminated). ${n(ct.all + rt.all - ct.n - rt.n)} cases do not build after porting: they use idioms Safe C has no rule for yet (an array of borrowed pointers, a pointer to a borrowed pointer that the callee frees, a library struct copied as bytes, wide-format printing), or set data only on one path. Every trap counted is one of Safe C's own checks (the harness tells them from the platform's).`,
-    ``,
-    `A case counts only when Safe C gives a compile error or traps at the bug. [Full table, the port and the exclusions](results.md).`,
-  ].join("\n");
-}
-
 function juliet(): string {
   const cache: Record<string, any[]> = {};
   const lines = [
@@ -130,7 +106,6 @@ function juliet(): string {
     }
   }
   const ct = tot["compile time"], rt = tot["run time"];
-  lastTotals = { ct, rt };
   const runRows = cache[RUN_FILE] ?? [];
   const cwes = new Set(rowsCfg.map((r) => r.cwe));
   // Flow variants 05-17 set the data only under a condition the compiler
@@ -306,7 +281,7 @@ function libc(): string {
   ].join("\n");
 }
 
-const parts: Record<string, () => string> = { annotations, "annotations-cxx": annotationsCxx, juliet, summary, rules, libc };
+const parts: Record<string, () => string> = { annotations, "annotations-cxx": annotationsCxx, juliet, rules, libc };
 const files: Record<string, { original: string; text: string }> = {};
 for (const [name, gen] of Object.entries(parts)) {
   const path = partFiles[name];

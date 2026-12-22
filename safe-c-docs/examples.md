@@ -220,3 +220,67 @@ counts_free(&m);
 ```
 
 They hold plain data. What `_get` and `_at` return ends at the next call that changes the container.
+
+## Whole programs
+
+```c
+#include "json.h"
+#include "file.h"
+
+int main(void) {
+  struct text in = {0};
+  struct json j = {0};
+  if (file_read("people.json", &in) != 0 || !json_parse(&j, text_str(&in), NULL)) {
+    json_free(&j);
+    text_free(&in);
+    return 1;
+  }
+  for (size_t p = json_first(&j, 0); p; p = json_at(&j, p).next) {
+    struct str name = json_text(&j, json_get(&j, p, STR("name")));
+    str_write(name, "\n", stdout);
+  }
+  json_free(&j);
+  text_free(&in);
+}
+```
+
+The annotations are all in the headers. Mistakes are errors:
+
+```c
+struct str name = json_text(j, 1);
+(void)json_parse(j, text, NULL);
+return name.p[0];
+// error: 'name.p' is used after the call to 'json_parse' on line 4
+
+struct json_value v = json_at(j, json_get(j, person, STR("age")));
+return v.number;
+// error: reading 'number' needs the tag 'kind' known to be JSON_NUMBER here, or the
+// union's bytes could be another member's; check it first (as in 'if (x.kind == JSON_NUMBER)'
+// or 'case JSON_NUMBER:')
+```
+
+A bug in a [text editor](../safe-c-std/programs/edit.c): on Enter it reads the document through a view taken before the insert,
+which can move the text. `clang -Wall -Wextra` doesn't warn.
+
+```c
+struct str doc = text_str(&e->doc);
+...
+case '\n':
+  replace(e, e->cursor, 0, STR("\n"));
+  size_t was = line_start(doc, e->cursor - 1);
+  if (doc.len > 0 && doc.p[was] == '\t')
+    replace(e, e->cursor, 0, STR("\t"));
+```
+
+```
+$ safecc edit.c
+edit.c:336:18: error: 'doc.p' is passed to 'line_start' after the call to 'replace' on line 335
+  336 |     size_t was = line_start(doc, e->cursor - 1);
+edit.c:287:20: note: 'doc.p' points into what 'e' owns from here
+  287 |   struct str doc = text_str(&e->doc);
+edit.c:335:5: note: 'replace' may change what 'e' owns, which can move or free what 'doc.p' points to
+  335 |     replace(e, e->cursor, 0, STR("\n"));
+edit.c:336:18: note: get 'doc.p' again from 'e' after the call
+```
+
+[try/](../try) has small programs with one bug each.

@@ -1,5 +1,5 @@
 // The C in the docs compiles as they say: every example in safe-c-docs/examples.md gives the error printed
-// under it (or none, under "Code that compiles"), the overview's program builds and runs and its editor bug gives the error it shows, and each
+// under it (or none, under "Code that compiles"), the program there builds and runs, the editor bug gives the error shown, and each
 // program in try/ gives the errors written under its lines.
 //   bun clang/utils/safe-c/docs-check.ts      (SAFEC= another compiler)
 import { readFileSync, writeFileSync, mkdtempSync } from "fs";
@@ -27,7 +27,9 @@ const report = (what: string, ok: boolean, detail: string) => {
 };
 
 // examples.md: the shared declarations, the code that compiles, then each example and its error.
-const ex = readFileSync(join(root, "safe-c-docs/examples.md"), "utf8");
+// "Whole programs" is checked separately, below.
+const [ex, whole] = readFileSync(join(root, "safe-c-docs/examples.md"), "utf8").split("\n## Whole programs\n");
+if (!whole) throw new Error("examples.md has no \"Whole programs\"");
 const blocks = [...ex.matchAll(/```(c?)\n([\s\S]*?)```/g)].map((m) => ({ c: m[1] === "c", text: m[2], at: m.index! }));
 const heads = [...ex.matchAll(/^##+ (.*)$/gm)].map((m) => ({ title: m[1], at: m.index! }));
 const under = (at: number) => heads.filter((h) => h.at < at).pop()?.title ?? "";
@@ -55,11 +57,9 @@ for (let i = 1; i < blocks.length; i++) {
   report(`examples.md: ${title}`, ok, `wanted "${want}", got ${JSON.stringify(errors.map(bare))}`);
 }
 
-const overview = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
-
-// Overview: its editor bug, planted in safe-c-std/programs/edit.c, gives the error and notes the overview shows.
+// Whole programs: the editor bug, planted in safe-c-std/programs/edit.c, gives the error and notes the page shows.
 {
-  const blocks = [...overview.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
+  const blocks = [...whole.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
   const enter = "case '\\n':";
   const bug = blocks.find((m) => m[1] === "c" && m[2].includes(enter))?.[2] ?? "";
   const shown = blocks.find((m) => m[2].startsWith("$ safecc edit.c"))?.[2] ?? "";
@@ -72,12 +72,12 @@ const overview = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
   const r = Bun.spawnSync([cc, "-fsafe-c", ...sys, "-I", join(root, "safe-c-std/programs"), "-fsyntax-only", "edit.c"], { cwd: dir });
   const diag = (t: string) => [...t.matchAll(/^\S*edit\.c:\d+:\d+: (?:error|note): .*$/gm)].map((m) => m[0].replace(/^\S*edit\.c/, "edit.c"));
   const got = diag(r.stderr.toString()), want = diag(shown);
-  report("overview: the editor bug", once && want.length > 0 && got.length === want.length && got.every((g, i) => same(g, want[i])),
+  report("examples.md: the editor bug", once && want.length > 0 && got.length === want.length && got.every((g, i) => same(g, want[i])),
     once ? JSON.stringify(got) : "edit.c has no single Enter line to plant the bug at");
 }
 
-// Overview: the program builds and runs, and each error it shows is what the compiler says.
-const rb = [...overview.matchAll(/```c\n([\s\S]*?)```/g)].map((m) => m[1]);
+// Whole programs: the program builds and runs, and each error it shows is what the compiler says.
+const rb = [...whole.matchAll(/```c\n([\s\S]*?)```/g)].map((m) => m[1]);
 const prog = rb.find((b) => b.includes("int main"))!;
 {
   const f = join(dir, "readme.c");
@@ -85,7 +85,7 @@ const prog = rb.find((b) => b.includes("int main"))!;
   writeFileSync(join(dir, "people.json"), '[{"name":"Ada"},{"name":"Linus"}]');
   const b = Bun.spawnSync([cc, "-fsafe-c", ...sys, "-I", join(root, "safe-c-std"), f, "-o", join(dir, "readme")]);
   const run = b.exitCode === 0 ? Bun.spawnSync([join(dir, "readme")], { cwd: dir }) : null;
-  report("overview: the program", !!run && run.stdout.toString() === "Ada\nLinus\n", b.stderr.toString().slice(0, 200) || run?.stdout.toString() || "");
+  report("examples.md: the program", !!run && run.stdout.toString() === "Ada\nLinus\n", b.stderr.toString().slice(0, 200) || run?.stdout.toString() || "");
 }
 const errs = rb.find((b) => b.includes("// error:"))!;
 for (const part of errs.split(/\n\s*\n/)) {
@@ -93,7 +93,7 @@ for (const part of errs.split(/\n\s*\n/)) {
   const want = norm(part.split("\n").filter((l) => l.startsWith("//")).map((l) => l.slice(2)).join(" ")).replace(/^error: /, "");
   const fn = code.includes("person") ? `double f(struct json *j, size_t person) {\n${code}\n}\n` : `int f(struct json *j, struct str text) {\n${code}\n}\n`;
   const got = compile("readme_err.c", `#include "json.h"\n${fn}`);
-  report(`overview: "${want.slice(0, 40)}..."`, got.some((e) => same(bare(e), bare(want))), JSON.stringify(got.map(bare)));
+  report(`examples.md: "${want.slice(0, 40)}..."`, got.some((e) => same(bare(e), bare(want))), JSON.stringify(got.map(bare)));
 }
 // try/: each "// error:" comment is the compiler's error for the line above it, in order, line numbers
 // included; overflow.c compiles and stops at the bad read.
