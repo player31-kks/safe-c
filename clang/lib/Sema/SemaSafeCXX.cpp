@@ -4044,7 +4044,8 @@ public:
         MC->getNumArgs() != 0)
       return nullptr;
     StringRef R = stdRecordName(MD->getParent());
-    if (R != "basic_string" && R != "vector" && R != "array" && R != "span")
+    if (R != "basic_string" && R != "basic_string_view" && R != "vector" &&
+        R != "array" && R != "span")
       return nullptr;
     const auto *DRE = dyn_cast<DeclRefExpr>(
         MC->getImplicitObjectArgument()->IgnoreParenImpCasts());
