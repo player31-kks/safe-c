@@ -1333,6 +1333,13 @@ private:
     if (It != Vars.end())
       return It->second.VD ? FileRules::pointedProto(It->second.VD->getType())
                            : nullptr;
+    if (auto G = addrRoot(Addr).getDefiningOp<cir::GetGlobalOp>();
+        G && !fieldOf(Addr)) {
+      const VarDecl *D = globalDecl(G);
+      return D && R.mine(D) ? FileRules::pointedProto(
+                                  R.Ctx.getBaseElementType(D->getType()))
+                            : nullptr;
+    }
     const FieldDecl *F = fieldOf(Addr);
     return F && R.mine(F) ? FileRules::pointedProto(
                                 R.Ctx.getBaseElementType(F->getType()))
@@ -3284,13 +3291,22 @@ void FunctionCheck::call(cir::CallOp Op) {
   // function passed as that parameter has the same one.
   const FunctionProtoType *Through = nullptr;
   std::string PointerName;
-  // A function without a prototype is called through a cast of its address:
-  // that is a call by name.
+  // A function without a prototype is called through a cast of its address,
+  // and a 'const' global function pointer's value is folded to the function's
+  // address: those are calls by name.
   StringRef NoProto;
-  if (Op.isIndirect())
+  if (Op.isIndirect()) {
+    if (auto C = Op.getIndirectCall().getDefiningOp<cir::ConstantOp>())
+      if (auto GV = mlir::dyn_cast<cir::GlobalViewAttr>(C.getValue());
+          GV && !GV.getIndices())
+        if (auto F = mlir::SymbolTable::lookupNearestSymbolFrom<cir::FuncOp>(
+                Op, GV.getSymbol());
+            F && F.getFunctionType() == pointee(C.getResult().getType()))
+          NoProto = F.getSymName();
     if (cir::FuncOp F = noProtoFunction(Op.getIndirectCall(),
                                         Op.getIndirectCall().getType()))
       NoProto = F.getSymName();
+  }
   if (Op.isIndirect() && NoProto.empty()) {
     Through = calledThrough(Op.getIndirectCall());
     if (!Through || !R.marks(Through))

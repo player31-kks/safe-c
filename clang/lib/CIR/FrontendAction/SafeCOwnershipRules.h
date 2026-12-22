@@ -502,9 +502,10 @@ public:
     QualType E = Ctx.getBaseElementType(T);
     if (!E.isConstQualified())
       return false;
+    if (E->isFunctionPointerType())
+      return marks(pointedProto(E)).has_value();
     if (E->isPointerType())
-      return !E->getPointeeType()->isPointerType() &&
-             !E->isFunctionPointerType() && !isOwned(E) &&
+      return !E->getPointeeType()->isPointerType() && !isOwned(E) &&
              !hasOwners(E->getPointeeType());
     const RecordDecl *RD = E->getAsRecordDecl();
     RD = RD ? RD->getDefinition() : nullptr;
