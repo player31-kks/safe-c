@@ -151,7 +151,6 @@ inline void inline_header_compound_literal_unsafe_indexable_cast_0(struct simple
 }
 
 inline void inline_header_compound_literal_unsafe_indexable_ptr(struct simple_cb s, int* __unsafe_indexable unsafe_indexable_ptr) {
-  // strict-error@+2{{initializing 'int *__single __counted_by(count)' (aka 'int *__single') with an expression of incompatible type 'int *__unsafe_indexable' casts away '__unsafe_indexable' qualifier; use '__unsafe_forge_single' or '__unsafe_forge_bidi_indexable' to perform this conversion}}
-  // incorrect-error@+1{{cannot extract the lower bound of 'int *__unsafe_indexable' because it has no bounds specification}}
+  // strict-error@+1{{initializing 'int *__single __counted_by(count)' (aka 'int *__single') with an expression of incompatible type 'int *__unsafe_indexable' casts away '__unsafe_indexable' qualifier; use '__unsafe_forge_single' or '__unsafe_forge_bidi_indexable' to perform this conversion}}
   s = (struct simple_cb){.count = 0, .ptr = unsafe_indexable_ptr};
 }

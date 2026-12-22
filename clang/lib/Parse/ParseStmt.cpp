@@ -29,6 +29,7 @@
 #include "clang/Sema/TypoCorrection.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <optional>
 
 using namespace clang;
@@ -2631,6 +2632,10 @@ Decl *Parser::ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope) {
   Sema::PragmaStackSentinelRAII
     PragmaStackSentinel(Actions, "InternalPragmaState", IsCXXMethod);
 
+  /*TO_UPSTREAM(BoundsSafety) ON*/
+  BoundsSafetyPointerAttributes BodyAbi = Actions.CurPointerAbi;
+  /*TO_UPSTREAM(BoundsSafety) OFF*/
+
   // Do not enter a scope for the brace, as the arguments are in the same scope
   // (the function body) as the body itself.  Instead, just read the statement
   // list and put it into a CompoundStmt for safe keeping.
@@ -2643,6 +2648,12 @@ Decl *Parser::ParseFunctionStatementBody(Decl *Decl, ParseScope &BodyScope) {
   }
 
   BodyScope.Exit();
+  /*TO_UPSTREAM(BoundsSafety) ON*/
+  // Parsing '}' read the next token, which may have left this header. Analyze
+  // the function under the pointer attributes it was written with.
+  llvm::SaveAndRestore<BoundsSafetyPointerAttributes> RestoreAbi(
+      Actions.CurPointerAbi, BodyAbi);
+  /*TO_UPSTREAM(BoundsSafety) OFF*/
   return Actions.ActOnFinishFunctionBody(Decl, FnBody.get());
 }
 
