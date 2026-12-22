@@ -1167,5 +1167,11 @@ SCX(227, UndefinedBehavior, MissingReturn,
     "[[noreturn]] function can return; what runs next is undefined",
     "return a value on every path\n"
     "or remove [[noreturn]]")
+// doc: The message names the condition to prove, and notes say which part of it isn't known.
+SCX(228, Bounds, IndexNotProven,
+    "a __bounds_proven function has an access that isn't proven in bounds; "
+    "it has no run-time check to fall back on",
+    "test the index against size() just before the access\n"
+    "or loop over the container with a range-for over a std::span")
 
 #undef SCX

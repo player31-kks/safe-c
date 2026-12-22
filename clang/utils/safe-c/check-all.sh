@@ -17,6 +17,8 @@ GATES=(
   "libc|bash clang/utils/safe-c/libc/check.sh"
   "misuse|bash safe-c-std/misuse/check.sh"
   "docs|bun clang/utils/safe-c/gen-readme.ts --check && bun clang/utils/safe-cxx/gen-errors.ts --check && bun clang/utils/safe-c/docs-check.ts && bun clang/utils/safe-c/prose-check.ts"
+  # Every Safe C error code (SafeCErrors.def) has a program in errors/ that the compiler refuses with it.
+  "cerrors|bun clang/utils/safe-c/gen-errors.ts --check"
   "corpus|bun clang/utils/safe-c/corpus/check.ts"
   # The same programs against glibc's headers, which say nothing about sizes (issues 5 to 7).
   # The corpus against libcs whose headers say nothing about sizes, by Ubuntu's packages (libc-headers.sh).

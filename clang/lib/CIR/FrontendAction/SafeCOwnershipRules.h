@@ -13,6 +13,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Sema/SafeCRules.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -427,13 +428,14 @@ public:
                      poolStruct(FT, Depth + 1));
            });
   }
-  void error(SourceLocation L, const Twine &Msg) {
+  void error(SourceLocation L, SafeCRule Rule, const Twine &Msg) {
     if (Counting) {
       ++*Counting;
       return;
     }
     DiagnosticsEngine &D = Ctx.getDiagnostics();
-    D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Error, "%0")) << Msg.str();
+    D.Report(L, D.getCustomDiagID(DiagnosticsEngine::Error, "%0 [%1]"))
+        << Msg.str() << safeCCode(Rule);
   }
   void note(SourceLocation L, const Twine &Msg) {
     if (Counting)
@@ -635,7 +637,7 @@ public:
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
         if (E->isFileScope() &&
             !R.Ctx.getBaseElementType(E->getType()).isConstQualified())
-          R.error(E->getBeginLoc(),
+          R.error(E->getBeginLoc(), SafeCRule::SharedMutable,
                   "a compound literal outside a function is a global any thread "
                   "can change; make its type 'const', or name it as a global "
                   "that is '_Thread_local', '_Atomic' or '_Guarded_by(lock)'");
@@ -646,7 +648,7 @@ public:
           return true;
         const auto *F = dyn_cast<FunctionDecl>(E->getDecl());
         if (F && (!R.mine(F) || F->getBuiltinID()))
-          R.error(E->getExprLoc(),
+          R.error(E->getExprLoc(), SafeCRule::UncheckedCall,
                   "a library's prototype says nothing of what it "
                   "frees; write a small function that calls it");
         return true;
@@ -717,11 +719,12 @@ public:
   bool poolField(const FieldDecl *F) {
     QualType T = F->getType(), E = Ctx.getBaseElementType(T);
     auto Refuse = [&](StringRef What) {
-      error(F->getLocation(),
-            "field '" + F->getNameAsString() + "' is " + What + ", but a struct "
-            "with '_In_pool' fields may hold only numbers, '_In_pool' and "
-            "'_Static' pointers, structs of numbers and structs like it, so "
-            "that nothing in its pool can be freed except by destroying the pool");
+      error(F->getLocation(), SafeCRule::PoolContents,
+            "field '" + F->getNameAsString() + "' is " + What +
+                ", but a struct "
+                "with '_In_pool' fields may hold only numbers, '_In_pool' and "
+                "'_Static' pointers, structs of numbers and structs like it, so "
+                "that nothing in its pool can be freed except by destroying the pool");
       return false;
     };
     if (inPool(F)) {
@@ -729,10 +732,11 @@ public:
         for (const TypeCoupledDeclRefInfo &D : CA->dependent_decls())
           if (const ValueDecl *C = D.getDecl();
               C && !C->getType().isConstQualified()) {
-            error(F->getLocation(),
+            error(F->getLocation(), SafeCRule::CountChanged,
                   "declare '" + C->getNameAsString() + "' 'const': it is the count of '" +
-                      F->getNameAsString() + "' in a pool struct, and two pointers "
-                  "to one block could otherwise change its bounds under each other");
+                      F->getNameAsString() +
+                      "' in a pool struct, and two pointers "
+                      "to one block could otherwise change its bounds under each other");
             return false;
           }
       return true;
@@ -776,12 +780,13 @@ public:
     // a struct with none would let guarded fields go unchecked.
     if ((F->hasAttr<GuardedByAttr>() || F->hasAttr<PtGuardedByAttr>()) &&
         F->getParent()->getDeclName().isEmpty())
-      error(F->getLocation(), "a guarded field in a struct with no name has no rule "
-                              "yet; name the struct");
+      error(F->getLocation(), SafeCRule::Guarded,
+            "a guarded field in a struct with no name has no rule "
+            "yet; name the struct");
     if (poolStruct(Ctx.getCanonicalTagType(F->getParent())) && !poolField(F))
       return;
     if (view(E) || indirectView(T))
-      return error(F->getLocation(),
+      return error(F->getLocation(), SafeCRule::ViewUse,
                    "a '_View' lives only in locals and parameters; "
                    "keep its fields here as owners or indexes");
     if (view(Ctx.getCanonicalTagType(F->getParent()))) {
@@ -790,15 +795,16 @@ public:
                        : T->isPointerType() && pointerKind(T).empty() &&
                              !T->getPointeeType()->isPointerType();
       if (hasOwners(T) && !Plain)
-        error(F->getLocation(),
+        error(F->getLocation(), SafeCRule::ViewUse,
               "a '_View' holds borrows and numbers; a pointer here "
               "has no mark and does not point to a pointer");
       return;
     }
     if (!E->isPointerType()) {
       if (inUnion(F) && hasOwners(E))
-        error(F->getLocation(), "a union holding owners has no checked access; "
-                                "use one field per member");
+        error(F->getLocation(), SafeCRule::UnionDeclaration,
+              "a union holding owners has no checked access; "
+              "use one field per member");
       return;
     }
     if (pointerKind(T) == "in_pool_of") {
@@ -808,16 +814,16 @@ public:
       auto N = T->getNullability();
       if (!P || !P->getType()->isPointerType() || !isOwned(P->getType()) ||
           inUnion(P))
-        error(F->getLocation(),
+        error(F->getLocation(), SafeCRule::PoolLifetime,
               "'_In_pool_of(p)' names a field of the same struct that owns "
               "the pool: 'T *_Owned _Nullable p'");
       else if (inUnion(F) || E->isFunctionPointerType() ||
                E->getPointeeType()->isPointerType())
-        error(F->getLocation(),
+        error(F->getLocation(), SafeCRule::PoolContents,
               "an '_In_pool_of' field points to data in a pool: not a "
               "function, a pointer or a member of a union");
       else if (!N || *N != NullabilityKind::Nullable)
-        error(F->getLocation(),
+        error(F->getLocation(), SafeCRule::MayBeNull,
               "an '_In_pool_of' field is null while its pool is gone; "
               "declare it '_Nullable'");
       return;
@@ -827,27 +833,29 @@ public:
       // struct is in (SafeCOwnership.cpp, store).
       if (inUnion(F) || E->isFunctionPointerType() ||
           E->getPointeeType()->isPointerType())
-        error(F->getLocation(),
+        error(F->getLocation(), SafeCRule::PoolContents,
               "an '_In_pool' field points to data in its struct's pool: not "
               "a function, a pointer or a member of a union");
       return;
     }
     if (E->isFunctionPointerType() && !inUnion(F)) {
       if (!marks(pointedProto(E)))
-        error(F->getLocation(), "this function pointer's type has no rule: its "
-                                "parameters may not be pointers to pointers, "
-                                "function pointers, '...' or structs that own "
-                                "memory");
+        error(F->getLocation(), SafeCRule::FunctionType,
+              "this function pointer's type has no rule: its "
+              "parameters may not be pointers to pointers, "
+              "function pointers, '...' or structs that own "
+              "memory");
     } else if (inUnion(F))
-      error(F->getLocation(), "a union holding pointers has no checked access; "
-                              "use one field per member");
+      error(F->getLocation(), SafeCRule::UnionDeclaration,
+            "a union holding pointers has no checked access; "
+            "use one field per member");
     else if (pointerKind(T) == "static" && !hasOwners(E->getPointeeType()))
       return;
     else if (pointerKind(T) == "unchecked" &&
              !E->getPointeeType()->isPointerType())
       return;
     else if (!ownedAtEveryLevel(T))
-      error(F->getLocation(),
+      error(F->getLocation(), SafeCRule::OutlivesReferent,
             "'" + F->getNameAsString() +
                 "' stores a borrow, which nothing can end when its owner does; "
                 "mark the struct '_View' if it only lives in locals and "
@@ -859,7 +867,7 @@ public:
     if (V->hasInit())
       initializer(V->getInit());
     if (safec::sharedGlobal(V))
-      error(V->getLocation(),
+      error(V->getLocation(), SafeCRule::SharedMutable,
             "'" + V->getNameAsString() +
                 "' can be changed by any thread, so two threads could race on "
                 "it; declare it '_Thread_local' (one per thread, the same as "
@@ -870,24 +878,25 @@ public:
         isShareable(V->getType()))
       return;
     bool Pointers = Ctx.getBaseElementType(V->getType())->isPointerType();
-    error(V->getLocation(), "'" + V->getNameAsString() +
-                                "' is shared by the whole program and holds a "
-                                "pointer" +
-                                (Pointers ? "; if it never changes put 'const' "
-                                            "after the '*', otherwise keep it"
-                                          : "; keep it") +
-                                " in a struct that main owns and pass that");
+    error(V->getLocation(), SafeCRule::NoOwnershipRule,
+          "'" + V->getNameAsString() +
+              "' is shared by the whole program and holds a "
+              "pointer" +
+              (Pointers ? "; if it never changes put 'const' "
+                          "after the '*', otherwise keep it"
+                        : "; keep it") +
+              " in a struct that main owns and pass that");
   }
   void function(const FunctionDecl *FD) {
-    auto Bad = [&](SourceLocation L, const Twine &M) { error(L, M); };
+    auto Bad = [&](SourceLocation L, SafeCRule Rule, const Twine &M) { error(L, Rule, M); };
     QualType R = FD->getReturnType();
     if (R->isPointerType() && R->getPointeeType()->isPointerType())
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::NoOwnershipRule,
           "returns a pointer to a pointer, which has no rule; "
           "return the inner pointer");
     if (R->isPointerType() && pointerKind(R) == "static" &&
         hasOwners(R->getPointeeType()))
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::StaticOnly,
           "a '_Static' result points to nothing that owns memory");
     auto IsBorrow = [&](QualType T) {
       return view(T) || (T->isPointerType() && !T->isFunctionPointerType() &&
@@ -898,53 +907,53 @@ public:
       return IsBorrow(P->getType());
     });
     if (indirectView(R))
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::ReturnedBorrow,
           "a pointer to a '_View' is not returned; return the "
           "'_View' itself");
     else if (const RecordDecl *V = view(R);
              V && (pointersIn(V) != 1 || First == FD->param_end()))
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::ReturnedBorrow,
           "a '_View' is returned only if it has one pointer, which "
           "comes from the first parameter that is not '_Owned'");
     if (IsBorrow(R) && pointerKind(R) != "static" && First != FD->param_end()) {
       QualType T = (*First)->getType();
       const RecordDecl *V = view(T->isPointerType() ? T->getPointeeType() : T);
       if (V && pointersIn(V) != 1)
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::ReturnedBorrow,
             "which pointer of the '_View' the result comes from "
             "cannot be told; pass that pointer");
     }
     if (!R->isPointerType() && hasOwners(R) && !view(R))
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::CopiesOwner,
           "a struct that owns memory is returned by value, "
           "which copies its owners; fill one through a pointer");
     if (inPoolResult(FD)) {
       if (!poolAllocator(FD))
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::PoolLifetime,
             "an '_In_pool' result is a fresh block only from an allocator; "
             "declare the function '__attribute__((malloc))'");
       else if (!IsBorrow(R) || view(R))
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::PoolLifetime,
             "an '_In_pool' result is a pointer that is not '_Owned', "
             "'_Static' or '_Unchecked': a borrow of the pool");
       else if (First == FD->param_end() || !(*First)->getType()->isPointerType())
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::PoolLifetime,
             "an '_In_pool' allocator's first pointer parameter is the pool "
             "the block comes from");
       // '_In_pool_of(f)' with 'f' a pointer to such a struct reads 'f' as a
       // block (poolBlockParam), so a handle must never be one.
       else if (poolStruct((*First)->getType()->getPointeeType()))
-        Bad((*First)->getLocation(),
+        Bad((*First)->getLocation(), SafeCRule::PoolContents,
             "a pool handle is not a block of a pool, so its struct has no "
             "'_In_pool' fields; keep those in a struct allocated from the pool");
       // Its body could hand back a block it gave out before, and nothing
       // checks that it does not; only a trusted body makes the promise.
       else if (FD->isThisDeclarationADefinition() && !trusted(FD))
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::PoolLifetime,
             "nothing checks that a pool allocator returns a new block; mark "
             "it '__unsafe', or declare it without a body");
     } else if (annotated(FD, "safec_zeroed")) {
-      Bad(FD->getLocation(),
+      Bad(FD->getLocation(), SafeCRule::PoolLifetime,
           "'_Zeroed' is said of an '_In_pool' allocator's result");
     }
     // '_In_pool_of(p)' on a parameter or the result: a pointer to data in the
@@ -961,44 +970,51 @@ public:
       // 't' is in. The chain must end at a parameter with no tag.
       bool Chain = K >= 0 && K != I && poolParamOf(FD, K) != -1;
       if (K < 0 || K == I)
-        Bad(L, "'_In_pool_of(p)' must name another parameter of this function, "
-               "the pool the pointer lives in, as in 'struct pool *p, struct "
-               "node *_In_pool_of(p) n'");
+        Bad(L, SafeCRule::PoolLifetime,
+            "'_In_pool_of(p)' must name another parameter of this function, "
+            "the pool the pointer lives in, as in 'struct pool *p, struct "
+            "node *_In_pool_of(p) n'");
       else if (Chain && poolRootOf(FD, I) == -3)
-        Bad(L, "these '_In_pool_of' tags name each other in a cycle, so no "
-               "parameter says which pool they are in; end the chain at the "
-               "pool handle or at a block with no tag, as in 'struct file *f, "
-               "struct buf *_In_pool_of(f) b'");
+        Bad(L, SafeCRule::PoolLifetime,
+            "these '_In_pool_of' tags name each other in a cycle, so no "
+            "parameter says which pool they are in; end the chain at the "
+            "pool handle or at a block with no tag, as in 'struct file *f, "
+            "struct buf *_In_pool_of(f) b'");
       else if (!Chain && (!PT->isPointerType() || PT->isFunctionPointerType() ||
                           !pointerKind(PT).empty() || PT->getPointeeType()->isPointerType()))
-        Bad(L, "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
-               "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
-               "function cannot free the pool its blocks live in");
+        Bad(L, SafeCRule::PoolLifetime,
+            "'_In_pool_of(p)' needs 'p' to be a plain borrowed pool pointer, "
+            "not '_Owned', '_Resets_pool', '_Static' or '_Unchecked', so the "
+            "function cannot free the pool its blocks live in");
       else if (!T->isPointerType() || T->isFunctionPointerType() ||
                T->getPointeeType()->isPointerType() || view(T->getPointeeType()))
-        Bad(L, "'_In_pool_of(p)' goes on a pointer to a block of the pool, as in "
-               "'struct node *_In_pool_of(p) n'");
+        Bad(L, SafeCRule::PoolLifetime,
+            "'_In_pool_of(p)' goes on a pointer to a block of the pool, as in "
+            "'struct node *_In_pool_of(p) n'");
     }
     // Callers read any declaration, and the body is checked by its own.
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       for (int I = -1; I < int(FD->getNumParams()); ++I)
         if (poolParamOf(FD, I) != poolParamOf(Prev, I)) {
-          Bad(FD->getLocation(), "this declaration of '" + FD->getNameAsString() +
-                                     "' disagrees with an earlier one about "
-                                     "'_In_pool_of'; every declaration must tag "
-                                     "the same parameters with the same pool");
+          Bad(FD->getLocation(), SafeCRule::PoolLifetime,
+              "this declaration of '" + FD->getNameAsString() +
+                  "' disagrees with an earlier one about "
+                  "'_In_pool_of'; every declaration must tag "
+                  "the same parameters with the same pool");
           break;
         }
     for (const ParmVarDecl *P : FD->parameters()) {
       QualType T = P->getType();
       if (sends(P)) {
         if (!T->isPointerType() || !isOwned(T))
-          Bad(P->getLocation(), "a '_Send' parameter is an '_Owned' pointer: "
-                                "what it points to moves to the other thread");
+          Bad(P->getLocation(), SafeCRule::SentBorrow,
+              "a '_Send' parameter is an '_Owned' pointer: "
+              "what it points to moves to the other thread");
         else if (const FieldDecl *F = borrowIn(T->getPointeeType()))
-          Bad(P->getLocation(),
+          Bad(P->getLocation(), SafeCRule::SentBorrow,
               "a '_Send' value goes to another thread, so everything it points "
-              "to must be its own; field '" + F->getNameAsString() +
+              "to must be its own; field '" +
+                  F->getNameAsString() +
                   "' is a borrow, which this thread could free while the other "
                   "uses it; make it '_Owned' (or '_Static' for constant data)");
       }
@@ -1006,24 +1022,26 @@ public:
       // declaration (a library's contract) or an '__unsafe' function says it.
       if (ownerOut(T) && pointerKind(T) == "empties" && FD->hasBody() &&
           !trusted(FD))
-        Bad(P->getLocation(),
+        Bad(P->getLocation(), SafeCRule::OwnerOutArgument,
             "an '_Empties' owner out parameter is not checked in a "
             "function body; mark the function '__unsafe', or free '*" +
                 P->getName() + "' and set it to NULL in the caller");
       if (T->isFunctionPointerType()) {
         if (!marks(pointedProto(T)))
-          Bad(P->getLocation(), "this function pointer's type has no rule: its "
-                                "parameters may not be pointers to pointers, "
-                                "function pointers, '...' or structs that own "
-                                "memory");
+          Bad(P->getLocation(), SafeCRule::FunctionType,
+              "this function pointer's type has no rule: its "
+              "parameters may not be pointers to pointers, "
+              "function pointers, '...' or structs that own "
+              "memory");
       } else if (T->isPointerType() && T->getPointeeType()->isPointerType() &&
                  !pointsToUnchecked(T) && !pointsToStatic(T) && !ownerOut(T) &&
                  !FD->isMain())
-        Bad(P->getLocation(), "a pointer to a pointer parameter has no rule; "
-                              "pass the struct that holds the pointer");
+        Bad(P->getLocation(), SafeCRule::NoOwnershipRule,
+            "a pointer to a pointer parameter has no rule; "
+            "pass the struct that holds the pointer");
       else if (T->isPointerType() && pointerKind(T) == "static" &&
                hasOwners(T->getPointeeType()))
-        Bad(P->getLocation(),
+        Bad(P->getLocation(), SafeCRule::StaticOnly,
             "a '_Static' parameter points to nothing that owns "
             "memory");
       else if (changesView(T)) {
@@ -1035,18 +1053,19 @@ public:
         if (pointersIn(view(T->getPointeeType())) == 1 &&
             (Changed > 1 ||
              (!isOwned(R) && (R->isPointerType() || hasOwners(R)))))
-          Bad(P->getLocation(),
+          Bad(P->getLocation(), SafeCRule::ViewUse,
               "a function that changes a '_View' changes one, and "
               "returns a number, an owner or nothing");
         else if (T->getNullability() == NullabilityKind::Nullable)
-          Bad(P->getLocation(),
+          Bad(P->getLocation(), SafeCRule::ViewUse,
               "a '_View' that is changed is always there; remove "
               "'_Nullable'");
       } else if (indirectView(T) && !constViewPointer(T))
-        Bad(P->getLocation(), "a '_View' is passed by value or as a pointer");
+        Bad(P->getLocation(), SafeCRule::ViewUse, "a '_View' is passed by value or as a pointer");
       else if (!T->isPointerType() && hasOwners(T) && !view(T))
-        Bad(P->getLocation(), "a struct that owns memory is passed by value, "
-                              "which copies its owners; pass a pointer");
+        Bad(P->getLocation(), SafeCRule::CopiesOwner,
+            "a struct that owns memory is passed by value, "
+            "which copies its owners; pass a pointer");
     }
     // A contract for a library function: the program redeclares one its
     // system header leaves unannotated (and the compiler has no table entry
@@ -1056,14 +1075,14 @@ public:
       return;
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       if (pointerKind(Prev->getReturnType()) != pointerKind(R))
-        Bad(FD->getLocation(),
+        Bad(FD->getLocation(), SafeCRule::FunctionType,
             "an earlier declaration marks the result differently");
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       for (unsigned I = 0; I < FD->getNumParams() && I < Prev->getNumParams();
            ++I)
         if (pointerKind(FD->getParamDecl(I)->getType()) !=
             pointerKind(Prev->getParamDecl(I)->getType()))
-          Bad(FD->getParamDecl(I)->getLocation(),
+          Bad(FD->getParamDecl(I)->getLocation(), SafeCRule::FunctionType,
               "an earlier declaration marks this parameter differently");
   }
 
@@ -1120,34 +1139,35 @@ public:
         if (V->hasGlobalStorage() && (R.isTable(T) || R.isShareable(T)))
           return true;
         if (V->isStaticLocal() && R.hasOwners(T))
-          R.error(V->getLocation(),
+          R.error(V->getLocation(), SafeCRule::NoOwnershipRule,
                   "a static local holding a pointer has no rule; "
                   "pass it as a parameter");
         if (E->isFunctionPointerType() &&
             (T->isArrayType() || !R.marks(pointedProto(E))))
-          R.error(V->getLocation(), "this function pointer's type has no rule; "
-                                    "call the function by name");
+          R.error(V->getLocation(), SafeCRule::FunctionType,
+                  "this function pointer's type has no rule; "
+                  "call the function by name");
         if (R.indirectView(T))
-          R.error(V->getLocation(),
+          R.error(V->getLocation(), SafeCRule::ViewUse,
                   "a '_View' is not kept in an array or behind a "
                   "pointer; use the variable itself");
         if (V->hasAttr<CleanupAttr>())
-          R.error(V->getLocation(), "'cleanup' has no ownership rule; free it "
-                                    "by name");
+          R.error(V->getLocation(), SafeCRule::NoOwnershipRule,
+                  "'cleanup' has no ownership rule; free it "
+                  "by name");
         bool Nested =
             E->isPointerType() &&
             (T->isArrayType() || E->getPointeeType()->isPointerType());
         // A local table of string literals is the common case (usability
         // round 2026-11-30): say the spelling that is accepted.
         if (Nested && !ownedAtEveryLevel(T))
-          R.error(V->getLocation(),
-                  T->isArrayType()
-                      ? "this array holds pointers that are not owners, which "
-                        "nothing can end when their owner does; a table that "
-                        "never changes (string literals, functions) is "
-                        "'static const char *const names[] = {...}'"
-                      : "this holds pointers that are not owners, which "
-                        "nothing can end when their owner does");
+          R.error(V->getLocation(), SafeCRule::OutlivesReferent,
+                  T->isArrayType() ? "this array holds pointers that are not owners, which "
+                                     "nothing can end when their owner does; a table that "
+                                     "never changes (string literals, functions) is "
+                                     "'static const char *const names[] = {...}'"
+                                   : "this holds pointers that are not owners, which "
+                                     "nothing can end when their owner does");
         return true;
       }
       bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
@@ -1158,7 +1178,7 @@ public:
         const FunctionDecl *F = C->getDirectCallee();
         if (F && (F->getBuiltinID() == Builtin::BI__builtin_unreachable ||
                   F->getBuiltinID() == Builtin::BI__builtin_assume))
-          R.error(C->getExprLoc(),
+          R.error(C->getExprLoc(), SafeCRule::TrustedPromise,
                   "this is believed, not checked; call 'abort()' "
                   "where the program must not get to");
         return true;
@@ -1202,7 +1222,7 @@ public:
         if (C->getType()->isPointerType() && Written &&
             !C->getSubExpr()->isNullPointerConstant(
                 R.Ctx, Expr::NPC_ValueDependentIsNotNull))
-          R.error(C->getExprLoc(),
+          R.error(C->getExprLoc(), SafeCRule::PointerCast,
                   "a pointer cast has no ownership rule; declare "
                   "the pointer with the type it has, or cast in a "
                   "small function marked '__unsafe'");

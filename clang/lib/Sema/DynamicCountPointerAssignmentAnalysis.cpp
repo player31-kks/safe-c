@@ -20,6 +20,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
+#include "clang/Sema/SafeCRules.h"
 #include "clang/Sema/SemaInternal.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -584,7 +585,8 @@ public:
                        DiagnosticsEngine::Error,
                        "the count of this pointer is read with side effects "
                        "(it is 'volatile'), so it can change between the "
-                       "bounds check and the use; remove 'volatile'"));
+                       "bounds check and the use; remove 'volatile' [%0]"))
+          << safeCCode(SafeCRule::CountChanged);
       return ExprError();
     }
     ExprResult CountR = DeclReplacer.TransformExpr(Ty->getCountExpr());

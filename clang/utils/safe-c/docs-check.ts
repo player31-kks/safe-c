@@ -12,6 +12,8 @@ const sys = sdk ? ["-isysroot", sdk] : [];
 const dir = mkdtempSync(join(tmpdir(), "docs-"));
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const bare = (e: string) => norm(e).replace(/ on line \d+/g, "");
+// A quote may leave the error's code out; one it gives must be right.
+const same = (got: string, quote: string) => got === quote || got.replace(/ \[SC\d{4}\]$/, "") === quote;
 let bad = 0, n = 0;
 const compile = (name: string, src: string, extra: string[] = []) => {
   const f = join(dir, name);
@@ -49,7 +51,7 @@ for (let i = 1; i < blocks.length; i++) {
   }
   // The whole message, word for word; only line numbers are left out of the docs.
   const want = norm(next.replace(/^error: /, ""));
-  const ok = errors.some((e) => bare(e) === want);
+  const ok = errors.some((e) => same(bare(e), want));
   report(`examples.md: ${title}`, ok, `wanted "${want}", got ${JSON.stringify(errors.map(bare))}`);
 }
 
@@ -70,7 +72,7 @@ const overview = readFileSync(join(root, "safe-c-docs/overview.md"), "utf8");
   const r = Bun.spawnSync([cc, "-fsafe-c", ...sys, "-I", join(root, "safe-c-std/programs"), "-fsyntax-only", "edit.c"], { cwd: dir });
   const diag = (t: string) => [...t.matchAll(/^\S*edit\.c:\d+:\d+: (?:error|note): .*$/gm)].map((m) => m[0].replace(/^\S*edit\.c/, "edit.c"));
   const got = diag(r.stderr.toString()), want = diag(shown);
-  report("overview: the editor bug", once && want.length > 0 && JSON.stringify(got) === JSON.stringify(want),
+  report("overview: the editor bug", once && want.length > 0 && got.length === want.length && got.every((g, i) => same(g, want[i])),
     once ? JSON.stringify(got) : "edit.c has no single Enter line to plant the bug at");
 }
 
@@ -91,7 +93,7 @@ for (const part of errs.split(/\n\s*\n/)) {
   const want = norm(part.split("\n").filter((l) => l.startsWith("//")).map((l) => l.slice(2)).join(" ")).replace(/^error: /, "");
   const fn = code.includes("person") ? `double f(struct json *j, size_t person) {\n${code}\n}\n` : `int f(struct json *j, struct str text) {\n${code}\n}\n`;
   const got = compile("readme_err.c", `#include "json.h"\n${fn}`);
-  report(`overview: "${want.slice(0, 40)}..."`, got.some((e) => bare(e) === bare(want)), JSON.stringify(got.map(bare)));
+  report(`overview: "${want.slice(0, 40)}..."`, got.some((e) => same(bare(e), bare(want))), JSON.stringify(got.map(bare)));
 }
 // try/: each "// error:" comment is the compiler's error for the line above it, in order, line numbers
 // included; overflow.c compiles and stops at the bad read.
@@ -108,7 +110,7 @@ for (const name of ["use_after_free", "leak", "double_free", "struct_leaks"]) {
   });
   const r = Bun.spawnSync([cc, "-fsafe-c", ...sys, "-fsyntax-only", f]);
   const got = [...r.stderr.toString().matchAll(/^[^\n]*?:(\d+):\d+: error: (.*)$/gm)];
-  const ok = got.length === want.length && got.every((g, k) => norm(g[2]) === want[k].text && +g[1] === want[k].under);
+  const ok = got.length === want.length && got.every((g, k) => same(norm(g[2]), want[k].text) && +g[1] === want[k].under);
   report(`try/${name}.c`, ok, `wanted ${JSON.stringify(want)}, got ${JSON.stringify(got.map((g) => g[1] + ": " + g[2]))}`);
 }
 {

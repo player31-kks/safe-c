@@ -14,27 +14,30 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
+#include "SemaSafeCXX.h"
 #include "TreeTransform.h"
-#include "clang/Basic/TargetInfo.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/Analysis/Analyses/MemberAccessPath.h"
 #include "clang/Analysis/CFG.h"
-#include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/Builtins.h"
-#include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/SmallPtrSet.h"
+#include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/HeaderSearchOptions.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Sema/SafeCRules.h"
 #include "clang/Sema/Sema.h"
-#include "llvm/Support/Path.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Path.h"
 #include <functional>
 
 using namespace clang;
@@ -131,433 +134,435 @@ namespace {
 /// to the preceding error.
 struct SafeCDiagInfo {
   const char *Key;
-  bool IsNote;
+  std::optional<SafeCRule> Rule; // none for a note
   const char *Text;
 };
 
 // New Safe C diagnostics go here. Say why the code is unsafe and what to
 // write instead; never suggest __unsafe first.
 const SafeCDiagInfo SafeCDiagTable[] = {
-    {"take-not-pointer", false, "'_Take' needs a pointer, not %0"},
-    {"take-operand", false,
+    {"take-not-pointer", SafeCRule::TakeOperand,
+     "'_Take' needs a pointer, not %0"},
+    {"take-operand", SafeCRule::TakeOperand,
      "'_Take' moves a pointer out of a field or global and leaves "
      "null behind, so it needs a pointer that can be assigned, such as "
      "'_Take(n->next)'"},
-    {"take-count-expr", false,
+    {"take-count-expr", SafeCRule::CountChanged,
      "'_Take' of this field would lose its bounds: its count is an "
      "expression the result cannot carry; count it with one field of the "
      "same struct, as in '__counted_by(n)'"},
-    {"take-nonnull", false,
+    {"take-nonnull", SafeCRule::MayBeNull,
      "'_Take' leaves null behind, so '%0' must be declared "
      "'_Nullable'"},
-    {"no-bounds-checks-needs-unsafe", false,
+    {"no-bounds-checks-needs-unsafe", SafeCRule::TurnsOffChecks,
      "%0 is '_No_bounds_checks', which compiles it without run-time bounds "
      "checks; that is a promise only an audited function can make, so mark "
      "it '__unsafe' too (and say in a comment why every access is in bounds)"},
     // The escapes on a declaration, not an expression: '__unsafe' marks code,
     // and these change what a symbol is or what the optimizer believes about it
     // wherever it is used, so no marking contains them.
-    {"escape-always", false,
+    {"escape-always", SafeCRule::TurnsOffChecks,
      "%0 can switch off Safe C's checks wherever the declaration is used, so "
      "'__unsafe' does not allow it; %1"},
-    {"constructor-needs-unsafe", false,
+    {"constructor-needs-unsafe", SafeCRule::RunsBeforeMain,
      "a '%0' function runs before or after 'main', in an order the linker "
      "picks, so it can run before the program's startup checks (that every "
      "struct the files pass between them has one definition); mark it "
      "'__unsafe', or call it from 'main'"},
-    {"outparam-local-type", true,
+    {"outparam-local-type", std::nullopt,
      "the callee stores a pointer without bounds into %0, but a local "
      "pointer carries them by default; declare it as '%1;'"},
-    {"tag-field-missing", false,
+    {"tag-field-missing", SafeCRule::UnionDeclaration,
      "the union is tagged by '%0', but the struct has no field of that name; "
      "name the field that holds the tag, as in '_Tagged_by(kind)'"},
-    {"tag-field-type", false,
+    {"tag-field-type", SafeCRule::UnionDeclaration,
      "the tag '%0' must be an integer or enum field, so its value can say "
      "which member is live"},
-    {"when-missing", false,
+    {"when-missing", SafeCRule::UnionDeclaration,
      "member %0 of a tagged union does not say when it is live; add "
      "'_When(VALUE)' with the tag values for which it holds data"},
-    {"when-duplicate", false,
+    {"when-duplicate", SafeCRule::UnionDeclaration,
      "tag value %0 is claimed by both %1 and %2; each value must name one "
      "live member"},
-    {"switch-not-exhaustive", false,
+    {"switch-not-exhaustive", SafeCRule::UnionMember,
      "this switch on '%0' does not handle %1, a tag value of the union it "
      "describes; add 'case %1:' (or 'default:')"},
-    {"union-member-unchecked", false,
+    {"union-member-unchecked", SafeCRule::UnionMember,
      "%select{reading|writing}0 %1 needs the tag '%2' known to be %3 here, "
      "or the union's bytes could be another member's; check it first (as in "
      "%select{'if (x.%2 == %3)' or 'case %3:'|'if (x.%2)'|'if (!x.%2)'}4)"
      "%select{|, or set it ('x.%2 = %3;') before writing}0"},
-    {"tagged-member-address", false,
+    {"tagged-member-address", SafeCRule::UnionMember,
      "a pointer to %0 would outlive a change of the tag '%1', after which "
      "these bytes may be another member's (one that holds pointers); use the "
      "member by name, or copy its value out ('x = s.%2;')"},
-    {"wide-copy-unchecked", false,
+    {"wide-copy-unchecked", SafeCRule::UncheckedCall,
      "%0 can write past the end of its destination, which nothing checks; "
      "use the size-bounded form, as in 'wcslcat(dst, src, N)' with N the "
      "destination's length in wide characters"},
-    {"union-member-untracked", false,
+    {"union-member-untracked", SafeCRule::UnionMember,
      "%0 is reached through something whose tag cannot be followed here (an "
      "array element or a call result); take a pointer to the struct first "
      "('struct T *e = &a[i];') and check 'e''s tag before using 'e->...'"},
-    {"union-member-unwritten", false,
+    {"union-member-unwritten", SafeCRule::UnionMember,
      "the tag '%1' now names %0, but %0 has not been written since the tag "
      "changed, so the union still holds another member's bytes; write %0 "
      "first"},
-    {"union-init-mismatch", false,
+    {"union-init-mismatch", SafeCRule::UnionMember,
      "this initializer sets the tag to %0 but fills %1, which is not live "
      "for that tag; initialize the member the tag names"},
-    {"sort-size", false,
+    {"sort-size", SafeCRule::LengthUnknown,
      "the element size must be the size of %0 (write it with 'sizeof'): with "
      "any other size the sort would mix or overrun its elements"},
-    {"void-over-pointers", false,
+    {"void-over-pointers", SafeCRule::PointerCast,
      "%0 holds pointers, and as a 'void *' kept here its bytes could be "
      "overwritten (memcpy, memset, read), forging them; keep the pointer's "
      "own type, use 'const void *' if it is only read, or pass it "
      "directly in the call that needs 'void *'"},
-    {"realloc-pointers", false,
+    {"realloc-pointers", SafeCRule::NotZeroed,
      "%0 holds pointers, and the memory 'realloc' adds is not zeroed, so its "
      "pointers would be garbage; 'calloc' the larger array and move the "
      "elements over ('_Take' each owned pointer)"},
-    {"alloc-pointers", false,
+    {"alloc-pointers", SafeCRule::NotZeroed,
      "the memory %0 returns is not zeroed, and %1 holds pointers, which would "
      "be garbage; use 'calloc' (or 'malloc', which Safe C zeroes)"},
-    {"printf-star", false,
+    {"printf-star", SafeCRule::Terminator,
      "nothing checks that this buffer holds as many characters as '%%.*s' is "
      "told to print; print it with 'fwrite(p, 1, n, file)', or pass a "
      "terminated string ('__null_terminated')"},
-    {"scanf-size", false,
+    {"scanf-size", SafeCRule::FormatString,
      "this conversion can store %0 characters here, so the argument must be an "
      "array of at least that size; lower the width, or enlarge the array"},
-    {"scanf-arg", false,
+    {"scanf-arg", SafeCRule::FormatString,
      "scanf stores a whole value here unchecked; pass '&variable' of exactly "
      "the conversion's type, with no cast, that cannot be null"},
-    {"builtin-unchecked", false,
+    {"builtin-unchecked", SafeCRule::UncheckedCall,
      "%0 is a compiler builtin that accesses memory without any check; call "
      "the library function it stands for ('memcpy', 'strlcpy', 'snprintf', or "
      "'<stdatomic.h>' operations on an '_Atomic' object)"},
-    {"free-handle", false,
+    {"free-handle", SafeCRule::WrongDeallocator,
      "a %0 is closed, not freed, and only its own library makes one; use "
      "'fclose', 'pclose' or 'closedir'"},
-    {"fn-promise", false,
+    {"fn-promise", SafeCRule::FunctionType,
      "%0 of this function has different ownership or bounds annotations than "
      "in %1, so a call through the pointer would not be checked the same way; "
      "write the function's annotations in the pointer's type"},
-    {"lock-field", false,
+    {"lock-field", SafeCRule::LockUnknown,
      "a lock's fields are used only by its lock and unlock functions (marked "
      "'__unsafe'); a write here races with every thread that takes the lock"},
-    {"guard-not-shared", false,
+    {"guard-not-shared", SafeCRule::Guarded,
      "%0 is guarded by a lock each thread has its own copy of, or that is not "
      "a "
      "global, so holding it doesn't keep other threads out; guard it with a "
      "global "
      "lock"},
-    {"global-shared", false,
+    {"global-shared", SafeCRule::SharedMutable,
      "%0 can be changed by any thread, so two threads could race on it; "
      "declare it '_Thread_local' (one per thread, the same as now in a program "
      "with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never "
      "changes, or mark it '__unsafe' if one thread sets it before the others "
      "start"},
-    {"fn-library-pointer", false,
+    {"fn-library-pointer", SafeCRule::UncheckedCall,
      "%0 is checked only when called by name; call it inside a function of "
      "your own and use that one's address"},
-    {"block", false,
+    {"block", SafeCRule::OutlivesReferent,
      "blocks are not checked: what one captures may be gone when it runs; use "
      "a function and pass it what it needs"},
-    {"tag-address", false,
+    {"tag-address", SafeCRule::UnionMember,
      "%0 is a tag: changing it through a pointer would leave the union holding "
      "another member's bytes; assign it by name, together with the member"},
-    {"address-of-wide-local", false,
+    {"address-of-wide-local", SafeCRule::LengthUnknown,
      "the address of %0 is passed where a pointer to one element is stored, "
      "so %0 must be one too; declare it '__single' (as in 'T *__single "
      "_Owned _Nullable x')"},
-    {"library-unchecked", false,
+    {"library-unchecked", SafeCRule::UncheckedCall,
      "nothing says how much memory %0 accesses or keeps, so this call cannot "
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
-    {"library-types-note", true,
+    {"library-types-note", std::nullopt,
      "no types file declares %1; to check its calls, add "
      "'~/.safe-c/types/%0' that does '#include_next <%0>' and declares %1 "
      "again with its sizes (docs: Library types)"},
-    {"library-unchecked-ncmp", false,
+    {"library-unchecked-ncmp", SafeCRule::UncheckedCall,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
      "which checks the length against both buffers"},
-    {"builtin-unchecked-name", false,
+    {"builtin-unchecked-name", SafeCRule::UncheckedCall,
      "'%0' is a compiler builtin that accesses memory without any check; use "
      "'<stdatomic.h>' operations on an '_Atomic' object"},
-    {"tag-init-unknown", false,
+    {"tag-init-unknown", SafeCRule::UnionMember,
      "the tag %0 is known only at run time, so the member initialized beside "
      "it may be the wrong one; set them together in a branch for each value"},
-    {"printf-n", false,
+    {"printf-n", SafeCRule::FormatString,
      "'%%n' stores through a pointer nothing checks; use the value 'printf' "
      "returns"},
-    {"valist", false,
+    {"valist", SafeCRule::FormatString,
      "nothing checks these arguments against the format; write one function "
      "marked 'format(printf, ...)' that passes its own format and '...' on "
      "once, between 'va_start' and 'va_end'"},
-    {"tagged-pointers", false,
+    {"tagged-pointers", SafeCRule::UnionDeclaration,
      "a tag is not checked for a union that holds pointers or a '_Bool'; use a "
      "struct with one field per member and leave the others null"},
-    {"alloca", false,
+    {"alloca", SafeCRule::LengthUnknown,
      "'alloca' is checked only with a constant size and in a function with no "
      "variable-length array; use a fixed-size array, or 'malloc' and 'free'"},
-    {"out-arg", false,
+    {"out-arg", SafeCRule::UncheckedCall,
      "%0 writes through this pointer unchecked; pass '&variable' of a plain "
      "local variable and copy the value where it belongs after the call"},
-    {"over-aligned", false,
+    {"over-aligned", SafeCRule::Misaligned,
      "%0 needs more alignment than 'malloc' gives, so this pointer may be "
      "misaligned; use a type with at most 16-byte alignment"},
-    {"aligned-typedef", false,
+    {"aligned-typedef", SafeCRule::Misaligned,
      "an 'aligned' type alias changes what a pointer to it promises without "
      "a cast Safe C can check; put '_Alignas' on the variable or field"},
-    {"vla-type-name", false,
+    {"vla-type-name", SafeCRule::LengthUnknown,
      "a run-time array length in a cast or compound literal's type is not "
      "checked; give the length to a local variable-length array, or use a "
      "pointer to the element"},
-    {"offsetof-index", false,
+    {"offsetof-index", SafeCRule::LengthUnknown,
      "'offsetof' with an index known only at run time is not supported; use "
      "a constant index, or add the element's offset times its size"},
-    {"vla-pointer", false,
+    {"vla-pointer", SafeCRule::LengthUnknown,
      "the length in this pointer's type (%0) is not checked against what it "
      "points to; use a pointer to the element with '__counted_by(n)'"},
-    {"flex-bytes", false,
+    {"flex-bytes", SafeCRule::CountChanged,
      "%0 keeps the length of its own array, so writing its bytes can make the "
      "length wrong; assign its fields by name"},
-    {"unsafe-function", false, "'%0' %1; use %2"},
-    {"order", false,
+    {"unsafe-function", SafeCRule::UncheckedCall, "'%0' %1; use %2"},
+    {"order", SafeCRule::OrderOfEvaluation,
      "C does not say which side of this runs first, and one reads a pointer "
      "from memory that the other may change or free; do it in two statements"},
-    {"count-group-base", false,
+    {"count-group-base", SafeCRule::CountChanged,
      "a pointer and its count are set together, through a plain variable "
      "('p->n', 's.n'); make a pointer to the element first"},
-    {"count-group-between", false,
+    {"count-group-between", SafeCRule::CountChanged,
      "a pointer and its count are set together, with nothing between them; "
      "move this before or after them, or use '_Set'"},
-    {"count-behind", false,
+    {"count-behind", SafeCRule::CountChanged,
      "a count behind a pointer can be changed through another name; pass the "
      "count by value and return the new one"},
-    {"take-shared-count", false,
+    {"take-shared-count", SafeCRule::CountChanged,
      "the count of %0 is also the count of another pointer, which '_Take' "
      "would "
      "change; give each its own count"},
-    {"main-count", false, "the only count 'main' is given is 'argc'"},
-    {"printf-format", false,
+    {"main-count", SafeCRule::LengthUnknown,
+     "the only count 'main' is given is 'argc'"},
+    {"printf-format", SafeCRule::FormatString,
      "the format is a string literal, so that what it prints can be checked; "
      "write it in the call ('\"%%s\"' prints a string)"},
-    {"scanf-plain", false,
+    {"scanf-plain", SafeCRule::FormatString,
      "scanf writes whatever the address is; pass '&' of a local variable that "
      "is not a count, or the name of a local array, or read a line with "
      "'fgets' and convert it ('strtol')"},
-    {"terminator-step", false,
+    {"terminator-step", SafeCRule::Terminator,
      "this may overwrite the terminator of a string; assign a character "
      "instead"},
-    {"string-alias", false,
+    {"string-alias", SafeCRule::Terminator,
      "this buffer is checked for its terminator before the call, and %0 could "
      "change it after that; pass a string ('__null_terminated'), or a local "
      "array that no other argument can reach"},
-    {"string-result", false,
+    {"string-result", SafeCRule::Terminator,
      "the result is a string inside a buffer that can still be changed; search "
      "a string ('__null_terminated'), or use 'str_find' (text.h)"},
-    {"printf-single", false,
+    {"printf-single", SafeCRule::Terminator,
      "'%%s' reads until a zero byte, and nothing says this pointer has one; "
      "declare it '__null_terminated' (a 'const char *' already is)"},
-    {"format-pointer", false,
+    {"format-pointer", SafeCRule::FormatString,
      "only a function can check its arguments against a format, and this is "
      "not one; call the function by name"},
-    {"range-designator", false,
+    {"range-designator", SafeCRule::PartlyReplaced,
      "'[a ... b] = x' runs 'x' once and copies the result into every "
      "element, so an owner or a call there would be shared by all of them; "
      "use a constant, or set the elements in a loop"},
-    {"vla-pointers", false,
+    {"vla-pointers", SafeCRule::NotZeroed,
      "a variable-length array is not zeroed, and %0 holds pointers, which "
      "would be garbage; use a fixed size, or 'calloc'"},
-    {"atomic-pointer", false,
+    {"atomic-pointer", SafeCRule::AtomicBypassed,
      "this pointer's bounds are not checked by an atomic operation; pass "
      "'&variable' or '&s.field', or store it in a '__single' pointer first"},
-    {"returns-one-char", false,
+    {"returns-one-char", SafeCRule::LengthUnknown,
      "this returns a pointer into a buffer as a pointer to one %0, so the "
      "caller can neither read it as a string nor index past it; return the "
      "index instead, or give the result a size ('__counted_by')"},
-    {"alloc-size-differs", false,
+    {"alloc-size-differs", SafeCRule::TrustedPromise,
      "an earlier declaration of %0 gives 'alloc_size' different sizes, and "
      "its callers took their bounds from it; give every declaration the "
      "same 'alloc_size'"},
-    {"alloc-size-redecl", false,
+    {"alloc-size-redecl", SafeCRule::TrustedPromise,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
-    {"types-file", false,
+    {"types-file", SafeCRule::TrustedPromise,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
      "safe_c types' (types.md)"},
-    {"redeclared", false,
+    {"redeclared", SafeCRule::TrustedPromise,
      "%0 is a library function; include its header, whose declaration says "
      "what it accesses"},
-    {"cast-incomplete", false,
+    {"cast-incomplete", SafeCRule::PointerCast,
      "%0 is not complete here, so nothing says what the memory holds; move "
      "the cast after the struct's definition"},
-    {"init-override", false,
+    {"init-override", SafeCRule::PartlyReplaced,
      "this replaces part of a value given whole earlier in the same braces, "
      "and the rest may depend on it; assign it after the declaration"},
-    {"count-address", false,
+    {"count-address", SafeCRule::CountChanged,
      "%0 is the count of another field, and a write through its address would "
      "not be checked; use a local variable and assign '%0' from it"},
-    {"flex-cast", false,
+    {"flex-cast", SafeCRule::LengthUnknown,
      "nothing says the memory behind this pointer has the array that %0 ends "
      "with, or its length; allocate a %0 and fill it field by field"},
-    {"flex-no-count", false,
+    {"flex-no-count", SafeCRule::LengthUnknown,
      "this array has no length, so every access to its elements fails at run "
      "time; give it one with '__counted_by(<field>)' on the member or "
      "declaration"},
-    {"flex-nested", false,
+    {"flex-nested", SafeCRule::LengthUnknown,
      "%0 ends in an array whose length is a field, and inside another struct "
      "that length is not checked; keep a pointer to it"},
-    {"nested-count", false,
+    {"nested-count", SafeCRule::CountChanged,
      "%0 holds the count of another field, so replacing it whole would change "
      "that count unseen; assign its fields one by one"},
-    {"vla-param", false,
+    {"vla-param", SafeCRule::LengthUnknown,
      "a parameter whose row length is another parameter is not checked; pass "
      "one row at a time, or a flat array with '__counted_by(rows * cols)'"},
-    {"vector-index", false,
+    {"vector-index", SafeCRule::LengthUnknown,
      "the lane index of a vector is not checked; use a constant, or store the "
      "vector into an array first"},
-    {"restrict", false,
+    {"restrict", SafeCRule::Restrict,
      "'restrict' promises that nothing else reaches this memory, and nothing "
      "checks it; leave it out"},
-    {"atomic-member", false,
+    {"atomic-member", SafeCRule::AtomicBypassed,
      "a field of an '_Atomic' struct is accessed without synchronization; load "
      "or store the whole struct"},
-    {"strerror-shared", false,
+    {"strerror-shared", SafeCRule::SharedMutable,
      "'strerror' may write its text into one buffer every thread shares, so "
      "two threads calling it race; use 'perror', or print 'errno' as a "
      "number"},
-    {"unchecked-copy", false,
+    {"unchecked-copy", SafeCRule::CopiesOwner,
      "%0 holds state its library or an '__unsafe' function manages (an "
      "'_Unchecked' or library-private pointer), so a copy would share it and "
      "both could free it; pass a pointer to the one you have"},
-    {"promise-redecl", false,
+    {"promise-redecl", SafeCRule::TrustedPromise,
      "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
      "its earlier declaration does not make; calls checked before here did "
      "not rely on it; put it on the first declaration"},
-    {"malloc-attr", false,
+    {"malloc-attr", SafeCRule::TrustedPromise,
      "'malloc' promises fresh memory and nothing checks it; use "
      "'alloc_size', whose body Safe C checks returns only fresh memory"},
-    {"lock-annot-redecl", false,
+    {"lock-annot-redecl", SafeCRule::LockUnknown,
      "%0 gains a lock annotation its earlier declaration does not have; a "
      "pointer to it taken before here would skip the lock; put the "
      "annotation on the first declaration"},
-    {"macro-protected", false,
+    {"macro-protected", SafeCRule::TurnsOffChecks,
      "%select{redefining|undefining}0 %1 changes what %select{the system "
      "header|Safe C}2 defined, and nothing checks the new meaning; use a name "
      "of your own"},
-    {"packed-member-addr", false,
+    {"packed-member-addr", SafeCRule::Misaligned,
      "the address of %0 in packed %1 may not be aligned for its type; copy "
      "the field into a local, or take it as a 'char *' or 'void *'"},
-    {"cast-align", false,
+    {"cast-align", SafeCRule::Misaligned,
      "%0 needs stricter alignment than %1 has, and the address may not have "
      "it; 'memcpy' the bytes into a variable of type %0"},
-    {"not-in-safe-c", false,
+    {"not-in-safe-c", SafeCRule::KindNotChecked,
      "Safe C has no rules for this ('%0'), so nothing would check it; write it "
      "with ordinary statements, expressions and casts"},
-    {"pragma-not-in-safe-c", false,
+    {"pragma-not-in-safe-c", SafeCRule::TurnsOffChecks,
      "Safe C has no rules for '#pragma %0', which may change what names or "
      "memory mean; remove it"},
-    {"type-not-in-safe-c", false,
+    {"type-not-in-safe-c", SafeCRule::KindNotChecked,
      "Safe C has no rules for this kind of type ('%0')"},
-    {"attr-not-in-safe-c", false,
+    {"attr-not-in-safe-c", SafeCRule::TurnsOffChecks,
      "Safe C has no rules for the attribute '%0', which may change what the "
      "compiler believes; remove it"},
-    {"counted-by-here", true, "declare the length here"},
-    {"void-cast-fix", true,
+    {"counted-by-here", std::nullopt, "declare the length here"},
+    {"void-cast-fix", std::nullopt,
      "keep the typed pointer instead of 'void *', or convert in a small "
      "function marked '__unsafe' that does only the cast (see 'void * "
      "callbacks' in adoption.md)"},
-    {"void-param-holds-pointers", false,
+    {"void-param-holds-pointers", SafeCRule::PointerCast,
      "%0 holds pointers, and passing it as 'void *' lets %1 write any bytes "
      "into it, which can forge a pointer; pass a struct without pointers, "
      "give the parameter its real type, or convert in a small function marked "
      "'__unsafe' that does only the cast (see 'void * callbacks' in "
      "adoption.md)"},
-    {"callback-attr", false,
+    {"callback-attr", SafeCRule::FunctionType,
      "Safe C reads 'callback' as 'callback(cb, user)': the function pointer "
      "parameter 'cb' is called with the 'void *' parameter 'user' as one of "
      "its arguments, where it takes a 'void *', and '__' for each of the "
      "others; name exactly one 'void *' parameter, '_Nullable' only if the "
      "callback's is"},
-    {"callback-promise", false,
+    {"callback-promise", SafeCRule::FunctionType,
      "%0 is declared to call %1 with %2, so %2 is only passed to %1, and %1 "
      "is only called with %2 or passed on with it to another function "
      "declared 'callback(...)'; or mark %0 '__unsafe'"},
-    {"callback-not-static", true,
+    {"callback-not-static", std::nullopt,
      "a 'void *' parameter is turned back into its type only in a 'static' "
      "callback, whose every use this file shows; make %0 'static'"},
-    {"callback-two-types", true, "%0 also turns it into %1 here"},
-    {"callback-other-use", true,
+    {"callback-two-types", std::nullopt, "%0 also turns it into %1 here"},
+    {"callback-other-use", std::nullopt,
      "%0 uses its 'void *' parameter here for something other than turning "
      "it into %1"},
-    {"callback-escapes", true,
+    {"callback-escapes", std::nullopt,
      "the address of %0 is used here other than as the callback of a call "
      "declared 'callback(...)', so it could be called with any pointer"},
-    {"callback-wrong-user", true, "here %0 is handed %1, not %2"},
-    {"callback-wrong-position", true,
+    {"callback-wrong-user", std::nullopt, "here %0 is handed %1, not %2"},
+    {"callback-wrong-position", std::nullopt,
      "here %0 is handed the 'void *' as another parameter than this one"},
-    {"partial-pointer", false,
+    {"partial-pointer", SafeCRule::PointerCast,
      "%0 holds pointers, so it is copied or cleared only whole: the size must "
      "be 'n * sizeof' of it"},
-    {"const-end", false,
+    {"const-end", SafeCRule::ConstRemoved,
      "%0 would set a pointer that can write to text that must not change; pass "
      "NULL for the end, and use 'str_int' (text.h) to know where a number "
      "ends"},
-    {"library-field", false,
+    {"library-field", SafeCRule::PrivateField,
      "the fields of %0 belong to the library; use its functions"},
-    {"atomic-cast", false,
+    {"atomic-cast", SafeCRule::AtomicBypassed,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
-    {"private-field", false,
+    {"private-field", SafeCRule::PrivateField,
      "%0 is a field of %1, which is '_Private': its fields are used only "
      "inside '__unsafe', by the functions that keep its promises; call them "
      "instead"},
-    {"main-args-const", false,
+    {"main-args-const", SafeCRule::SharedMutable,
      "the strings in %0 are read only, since any thread may be handed one; "
      "declare them 'const char', as in 'const char *__null_terminated _Static "
      "const *__counted_by(argc) argv', or write 'char **argv'"},
-    {"library-global", false,
+    {"library-global", SafeCRule::SharedMutable,
      "%0 is a variable of the C library that any thread may change, so two "
      "threads could race on it; use it only inside '__unsafe' while one thread "
      "runs (as 'getopt' and 'optind' are used before threads start)"},
-    {"atomic-init", false,
+    {"atomic-init", SafeCRule::AtomicBypassed,
      "'atomic_init' is not an atomic operation, so another thread's atomic "
      "access races with it; assign it ('x = 0;' is atomic) or use "
      "'atomic_store'"},
-    {"sync-copy", false,
+    {"sync-copy", SafeCRule::AtomicBypassed,
      "%0 holds an '_Atomic' or a lock, and copying, assigning or clearing it "
      "whole touches them without the atomic operations or the lock; use its "
      "fields one by one with atomic operations"},
-    {"guarded-released", false,
+    {"guarded-released", SafeCRule::Guarded,
      "%0 is guarded by a lock that %1 gives back, so %1 could use this pointer "
      "after unlocking; pass a copy of the value, or keep the lock in the "
      "caller"},
-    {"lock-init", false,
+    {"lock-init", SafeCRule::LockUnknown,
      "%0 is a lock, and a lock that is not initialized may lock nothing; "
      "initialize it, as in '= MUTEX_INIT'"},
-    {"guarded-result", false,
+    {"guarded-result", SafeCRule::Guarded,
      "%0 is guarded by a lock, and this call returns a pointer that may be "
      "into "
      "it, which could be used after the lock is given back; read what you need "
      "under the lock, or pass it to a function that returns a number"},
-    {"guarded-address", false,
+    {"guarded-address", SafeCRule::Guarded,
      "%0 is guarded by a lock, and a pointer to it kept here could be used "
      "without the lock; pass '&%0' directly to the function that needs it"},
-    {"owned-in-union", false,
+    {"owned-in-union", SafeCRule::UnionDeclaration,
      "%0 is an '_Owned' member of a union, so another member could read and "
      "free the same pointer (a tag does not make a union of pointers checked); "
      "use a struct with one field per member and leave the others null"},
-    {"wide-format", false,
+    {"wide-format", SafeCRule::FormatString,
      "%0 is not checked: nothing compares its arguments with its format (wide "
      "formats have no checking in the compiler); format with 'snprintf' and "
      "convert, or pass the text to 'fputws'"},
-    {"compound-literal-store", false,
+    {"compound-literal-store", SafeCRule::OutlivesReferent,
      "this compound literal's storage ends with the block it is written in, "
      "and the pointer assigned here may outlive it; declare it as a named "
      "variable in the block where the pointer is used (as in "
@@ -565,79 +570,82 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     // Static bounds (SemaSafeCBounds.cpp), in a function whose bounds are
     // proven: an access the compiler cannot prove in bounds. No run-time check
     // is inserted there, so each is an error.
-    {"bounds-subscript", false, "Safe C cannot prove '%0' for '%1'%2"},
-    {"bounds-subscript-unknown", false,
+    {"bounds-subscript", SafeCRule::NotProven,
+     "Safe C cannot prove '%0' for '%1'%2"},
+    {"bounds-subscript-unknown", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|it does not know where '%1' points in its bounds "
      "here}2"},
-    {"bounds-deref", false,
+    {"bounds-deref", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-member", false,
+    {"bounds-member", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-single", false,
+    {"bounds-single", SafeCRule::NotProven,
      "Safe C cannot prove '%0' points to a whole element, as a pointer "
      "without bounds must: %select{it does not know the bounds of '%1' "
      "here|'%1' may point outside its bounds here}2"},
-    {"bounds-indexable", false,
+    {"bounds-indexable", SafeCRule::NotProven,
      "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
      "its start"},
-    {"bounds-call", false,
+    {"bounds-call", SafeCRule::NotProven,
      "Safe C cannot prove the buffer passed to %select{|the C library "
      "function }0'%1' holds as much as the size or count passed with it"},
-    {"bounds-count-assign", false,
+    {"bounds-count-assign", SafeCRule::NotProven,
      "Safe C cannot prove the pointer assigned here holds as many elements as "
      "its count says"},
-    {"bounds-ctype", false,
+    {"bounds-ctype", SafeCRule::NotProven,
      "Safe C cannot prove the argument of '%0' is EOF or an unsigned char's "
      "value (-1 to 255)"},
-    {"bounds-flex", false,
+    {"bounds-flex", SafeCRule::NotProven,
      "Safe C cannot prove the count of the flexible array member fits the "
      "memory the pointer has"},
-    {"bounds-term-step", false,
+    {"bounds-term-step", SafeCRule::NotProven,
      "Safe C cannot prove '%0' does not step past the terminator"},
-    {"bounds-term-assign", false,
+    {"bounds-term-assign", SafeCRule::NotProven,
      "Safe C cannot prove '%0' does not overwrite the terminator"},
-    {"bounds-term-from", false,
+    {"bounds-term-from", SafeCRule::NotProven,
      "Safe C cannot prove a terminator lies within the pointer's bounds; "
      "finding one would be a search at run time"},
-    {"bounds-note-check", true, "check it first, for example: %0"},
-    {"bounds-note-param", true,
+    {"bounds-note-check", std::nullopt, "check it first, for example: %0"},
+    {"bounds-note-param", std::nullopt,
      "'%0' is a parameter: check it first, for example: %1 or have the "
      "caller pass '&%2[%0]' instead of '%2' and '%0'"},
-    {"bounds-note-unknown", true,
+    {"bounds-note-unknown", std::nullopt,
      "Safe C knows the bounds of arrays, of '__counted_by' and '__sized_by' "
      "pointers, and of local pointers set from them at a known offset"},
-    {"bounds-note-offset", true,
+    {"bounds-note-offset", std::nullopt,
      "index the object from its start ('v[i]') and check the index, as in "
      "'if (i >= n) return -1;'"},
-    {"bounds-note-call", true,
+    {"bounds-note-call", std::nullopt,
      "compare the size or count with the buffer's before the call (for an "
      "array, 'sizeof' gives it)"},
-    {"bounds-note-count-assign", true,
+    {"bounds-note-count-assign", std::nullopt,
      "assign a count the pointer is known to hold, such as the count it came "
      "with"},
-    {"bounds-note-ctype", true,
+    {"bounds-note-ctype", std::nullopt,
      "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
     // Safe C++, in a __bounds_proven function.
-    {"cxx-bounds-index", false, "Safe C++ cannot prove '%0' for '%1'"},
-    {"cxx-bounds-unknown", false,
+    {"cxx-bounds-index", SafeCRule::NotProven,
+     "Safe C++ cannot prove '%0' for '%1'"},
+    {"cxx-bounds-unknown", SafeCRule::NotProven,
      "Safe C++ cannot prove '%0' in bounds: the size of '%1' is not known "
      "here"},
-    {"cxx-bounds-iter", false,
+    {"cxx-bounds-iter", SafeCRule::NotProven,
      "Safe C++ cannot prove '%0' stays within its container"},
-    {"cxx-bounds-range-for", false,
+    {"cxx-bounds-range-for", SafeCRule::NotProven,
      "Safe C++ cannot prove the range-for loop over '%0' stays within it"},
-    {"cxx-bounds-note-check", true, "add '%0' before it"},
-    {"cxx-bounds-note-unknown", true,
+    {"cxx-bounds-note-check", std::nullopt, "add '%0' before it"},
+    {"cxx-bounds-note-unknown", std::nullopt,
      "Safe C++ follows the size of a local container or parameter, of a "
      "std::array, and of views built from them; it forgets it at a call that "
      "may change it (a non-const member, or passing it by non-const "
      "reference), and does not follow one a reference, pointer or lambda "
      "capture can reach"},
-    {"cxx-bounds-note-iter", true,
-     "index the container instead ('v[i]' after 'i < v.size()'), or loop over a "
+    {"cxx-bounds-note-iter", std::nullopt,
+     "index the container instead ('v[i]' after 'i < v.size()'), or loop over "
+     "a "
      "std::span, std::array or string ('for (int x : std::span(v))'): a "
      "std::vector's iterator checks against its capacity, which the loop "
      "does not compare with"},
@@ -656,15 +664,110 @@ static const SafeCDiagInfo &safeCDiagInfo(StringRef Key) {
   return *It->second;
 }
 
+std::string clang::safeCDiagCode(DiagnosticIDs &IDs, unsigned ID) {
+  auto Rule = [&]() -> std::optional<SafeCRule> {
+    switch (ID) {
+    case diag::warn_unused_result:
+    case diag::warn_unused_return_type:
+      return SafeCRule::IgnoredResult;
+    case diag::warn_impcast_literal_float_to_integer_out_of_range:
+      return SafeCRule::UndefinedArithmetic;
+    case diag::warn_safe_c_alloc_size_body:
+    case diag::warn_safe_c_pure_body:
+      return SafeCRule::TrustedPromise;
+    case diag::warn_safe_c_string_retained:
+      return SafeCRule::Terminator;
+    case diag::warn_safe_c_stack_escape:
+      return SafeCRule::OutlivesReferent;
+    case diag::warn_unlock_but_no_lock:
+    case diag::warn_unlock_kind_mismatch:
+    case diag::warn_double_lock:
+    case diag::warn_no_unlock:
+    case diag::warn_expecting_locked:
+    case diag::warn_lock_some_predecessors:
+    case diag::warn_expecting_lock_held_on_loop:
+    case diag::warn_lock_exclusive_and_shared:
+    case diag::warn_fun_excludes_mutex:
+    case diag::warn_fun_requires_lock:
+    case diag::warn_fun_requires_lock_precise:
+      return SafeCRule::LockNotHeld;
+    case diag::err_pp_safe_c_types_in_main_file:
+      return SafeCRule::TrustedPromise;
+    case diag::err_pp_safe_c_legacy_in_main_file:
+    case diag::err_safe_c_file_scope_asm:
+    case diag::err_safe_c_self_declared_system_header:
+      return SafeCRule::TurnsOffChecks;
+    }
+    StringRef G = IDs.getWarningOptionForDiag(ID);
+    if (G.contains("uninitialized"))
+      return SafeCRule::ReadBeforeSet;
+    if (G == "null-dereference" || G.starts_with("nullability-safety"))
+      return SafeCRule::MayBeNull;
+    if (G == "division-by-zero" || G == "shift-count-overflow")
+      return SafeCRule::UndefinedArithmetic;
+    if (G == "array-bounds" || G.starts_with("bounds-safety"))
+      return SafeCRule::OutOfBounds;
+    if (G == "unsequenced")
+      return SafeCRule::OrderOfEvaluation;
+    if (G == "return-type" || G == "invalid-noreturn")
+      return SafeCRule::MissingReturn;
+    if (G == "free-nonheap-object")
+      return SafeCRule::NotTheOwner;
+    if (G == "incompatible-pointer-types-discards-qualifiers" ||
+        G == "safe-c-const")
+      return SafeCRule::ConstRemoved;
+    if (G.starts_with("format") || G == "safe-c-format")
+      return SafeCRule::FormatString;
+    if (G == "deprecated-non-prototype")
+      return SafeCRule::FunctionType;
+    if (G.starts_with("thread-safety"))
+      return SafeCRule::Guarded;
+    if (G == "lifetime-safety-use-after-free")
+      return SafeCRule::UseAfterEnd;
+    if (G.starts_with("lifetime-safety-use-after-scope") ||
+        G.starts_with("lifetime-safety-return-stack-addr") ||
+        G.starts_with("lifetime-safety-dangling"))
+      return SafeCRule::OutlivesReferent;
+    if (G.starts_with("lifetime-safety"))
+      return SafeCRule::ReturnedBorrow;
+    if (G == "safe-c-escape")
+      return SafeCRule::TurnsOffChecks;
+    if (G == "safe-c-union")
+      return SafeCRule::UnionMember;
+    if (G == "safe-c-void-cast" || G == "safe-c-int-to-pointer" ||
+        G == "safe-c-byte-write")
+      return SafeCRule::PointerCast;
+    if (G == "safe-c-unchecked-param")
+      return SafeCRule::UncheckedCall;
+    if (G == "safe-c-unused-unsafe")
+      return SafeCRule::UnneededUnsafe;
+    return std::nullopt;
+  }();
+  return Rule ? safeCCode(*Rule) : "";
+}
+
+// The text as printed: a code ends an error, and a note has none. The proofs
+// of '__bounds_proven' are shared, and Safe C++ has its own code for them.
+static std::string safeCDiagText(const Sema &S, const SafeCDiagInfo &D) {
+  if (!D.Rule)
+    return D.Text;
+  return std::string(D.Text) + " [" +
+         (S.getLangOpts().SafeCXX && *D.Rule == SafeCRule::NotProven
+              ? safeCXXCode(SafeCXXRule::IndexNotProven)
+              : safeCCode(*D.Rule)) +
+         "]";
+}
+
 // An error '__unsafe' does not lift: the code is not valid at all, and code
 // generation must not see it (issue 31: _Take of an int in an '__unsafe'
 // function crashed CIRGen).
 static Sema::SemaDiagnosticBuilder safeCHardError(Sema &S, SourceLocation Loc,
                                                   StringRef Key) {
   DiagnosticIDs &IDs = *S.getDiagnostics().getDiagnosticIDs();
-  return S.Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
-                         diag::Severity::Error, safeCDiagInfo(Key).Text,
-                         DiagnosticIDs::CLASS_ERROR)));
+  return S.Diag(Loc,
+                IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
+                    diag::Severity::Error, safeCDiagText(S, safeCDiagInfo(Key)),
+                    DiagnosticIDs::CLASS_ERROR)));
 }
 
 bool SafeCState::flowChecked(const Sema &S, const Decl *D) {
@@ -683,7 +786,7 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
                                             StringRef Key) {
   const SafeCDiagInfo &D = safeCDiagInfo(Key);
   DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
-  if (D.IsNote)
+  if (!D.Rule)
     return Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
                          diag::Severity::Fatal, D.Text,
                          DiagnosticIDs::CLASS_NOTE)));
@@ -692,12 +795,12 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
     noteSafeCUnsafeRegionUsed(Loc);
   else
     ++NumSafeCSafetyErrors;
-  return Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
-                       InUnsafe ? diag::Severity::Ignored
-                                : diag::Severity::Error,
-                       D.Text,
-                       InUnsafe ? DiagnosticIDs::CLASS_WARNING
-                                : DiagnosticIDs::CLASS_ERROR)));
+  return Diag(Loc,
+              IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
+                  InUnsafe ? diag::Severity::Ignored : diag::Severity::Error,
+                  safeCDiagText(*this, D),
+                  InUnsafe ? DiagnosticIDs::CLASS_WARNING
+                           : DiagnosticIDs::CLASS_ERROR)));
 }
 
 namespace {

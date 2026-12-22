@@ -4443,3 +4443,32 @@ int sign(int x) {
   return 0;
 }
 ```
+
+## SCX0228: a __bounds_proven function has an access that isn't proven in bounds
+
+```
+error: a __bounds_proven function has an access that isn't proven in bounds; it has no run-time check to fall back on [SCX0228]
+note: test the index against size() just before the access
+note: or loop over the container with a range-for over a std::span
+```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
+**Why:** it has no run-time check to fall back on. The message names the condition to prove, and notes say which part of it isn't known.
+
+**Fixes:**
+
+- test the index against size() just before the access
+- loop over the container with a range-for over a std::span
+
+Refused:
+
+```cpp
+// A __bounds_proven function has no run-time check to fall back on.
+#include <cstddef>
+#include <vector>
+[[clang::annotate("safec_bounds_proven")]] static int at(const std::vector<int>& v, std::size_t i) {
+  return v[i];
+}
+int main() { return at(std::vector<int>(1, 7), 3); }
+```

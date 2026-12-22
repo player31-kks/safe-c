@@ -1,9 +1,10 @@
 #include "clang/Sema/SemaBase.h"
-#include "clang/Sema/SafeCXXCode.h"
 #include "SafeCState.h"
 #include "SemaSafeCXX.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Sema/SafeCRules.h"
+#include "clang/Sema/SafeCXXCode.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaCUDA.h"
 
@@ -76,8 +77,11 @@ void safeCMarkSafetyDiagsUnsilenceable(DiagnosticsEngine &Diags) {
   std::vector<diag::kind> All;
   DiagnosticIDs::getAllDiagnostics(diag::Flavor::WarningOrError, All);
   for (diag::kind ID : All)
-    if (isSafeCSafetyDiag(IDs, ID))
+    if (isSafeCSafetyDiag(IDs, ID)) {
+      assert(!safeCDiagCode(IDs, ID).empty() &&
+             "every Safe C error needs a code (SafeCErrors.def)");
       Diags.setUnsilenceable(ID);
+    }
 }
 
 // Warnings, shared by Safe C and Safe C++, that name an operation certain to
@@ -243,7 +247,8 @@ Sema::SemaDiagnosticBuilder SemaBase::Diag(SourceLocation Loc,
           SemaRef.inSafeCUnsafeParse() || SemaRef.isInSafeCUnsafeRegion(Loc);
       DiagID = IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
           InUnsafe ? diag::Severity::Ignored : diag::Severity::Error,
-          std::string(IDs.getDescription(DiagID)),
+          IDs.getDescription(DiagID).str() + " [" + safeCDiagCode(IDs, DiagID) +
+              "]",
           InUnsafe ? DiagnosticIDs::CLASS_WARNING
                    : DiagnosticIDs::CLASS_ERROR));
       if (!InUnsafe)

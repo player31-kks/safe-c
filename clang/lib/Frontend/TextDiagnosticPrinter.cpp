@@ -16,6 +16,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/TextDiagnostic.h"
 #include "clang/Lex/Lexer.h"
+#include "clang/Sema/SafeCRules.h"
 #include "clang/Sema/SafeCXXCode.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -36,6 +37,7 @@ void TextDiagnosticPrinter::BeginSourceFile(const LangOptions &LO,
   // Build the TextDiagnostic utility.
   TextDiag.reset(new TextDiagnostic(OS, LO, DiagOpts, PP));
   SafeCXX = LO.SafeCXX;
+  SafeC = LO.SafeC;
 }
 
 void TextDiagnosticPrinter::EndSourceFile() {
@@ -51,12 +53,21 @@ static void printDiagnosticOptions(raw_ostream &OS,
                                    DiagnosticsEngine::Level Level,
                                    const Diagnostic &Info,
                                    const DiagnosticOptions &DiagOpts,
-                                   bool SafeCXX) {
+                                   bool SafeCXX, bool SafeC) {
   bool Started = false;
   // Safe C++ does not let -Wno-... turn these off, so name the rule instead.
   if (SafeCXX && Level == DiagnosticsEngine::Error)
     if (std::string Code =
             safeCXXDiagCode(*Info.getDiags()->getDiagnosticIDs(), Info.getID());
+        !Code.empty()) {
+      OS << " [" << Code << "]";
+      return;
+    }
+  // An error that is one in every mode; Sema adds the code to the others.
+  if (SafeC && Level == DiagnosticsEngine::Error &&
+      !Info.getDiags()->getDiagnosticIDs()->isWarningOrExtension(Info.getID()))
+    if (std::string Code =
+            safeCDiagCode(*Info.getDiags()->getDiagnosticIDs(), Info.getID());
         !Code.empty()) {
       OS << " [" << Code << "]";
       return;
@@ -129,7 +140,8 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
   Info.FormatDiagnostic(OutStr);
 
   llvm::raw_svector_ostream DiagMessageStream(OutStr);
-  printDiagnosticOptions(DiagMessageStream, Level, Info, DiagOpts, SafeCXX);
+  printDiagnosticOptions(DiagMessageStream, Level, Info, DiagOpts, SafeCXX,
+                         SafeC);
 
   // Keeps track of the starting position of the location
   // information (e.g., "foo.c:10:4:") that precedes the error

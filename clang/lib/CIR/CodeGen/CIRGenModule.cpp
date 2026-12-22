@@ -39,6 +39,7 @@
 #include "clang/CIR/MissingFeatures.h"
 #include "clang/CodeGenUtils/ModuleUtils.h"
 #include "clang/CodeGenUtils/RecordLayoutUtils.h"
+#include "clang/Sema/SafeCRules.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -4612,8 +4613,9 @@ DiagnosticBuilder CIRGenModule::errorNYI(SourceLocation loc,
         DiagnosticsEngine::Error,
         "Safe C cannot check this yet: its ownership check runs on ClangIR, "
         "which does not support it (%0); write it another way, or move it "
-        "into a small function marked '__unsafe'");
-    return diags.Report(loc, diagID) << feature;
+        "into a small function marked '__unsafe' [%1]");
+    return diags.Report(loc, diagID)
+           << feature << safeCCode(SafeCRule::KindNotChecked);
   }
   unsigned diagID = diags.getCustomDiagID(
       DiagnosticsEngine::Error, "ClangIR code gen Not Yet Implemented: %0");

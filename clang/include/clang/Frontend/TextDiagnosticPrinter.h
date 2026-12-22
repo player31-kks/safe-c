@@ -39,6 +39,7 @@ class TextDiagnosticPrinter : public DiagnosticConsumer {
 
   /// Whether the file is Safe C++, whose errors end in a code.
   bool SafeCXX = false;
+  bool SafeC = false;
 
 public:
   TextDiagnosticPrinter(raw_ostream &os, DiagnosticOptions &DiagOpts,

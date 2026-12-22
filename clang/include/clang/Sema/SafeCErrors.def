@@ -1,0 +1,136 @@
+//===--- SafeCErrors.def - Safe C error codes -----------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// SC(Num, Safety, Name, Title)
+//   Num    the code's number, printed as [SCnnnn]. Codes are stable: never
+//          renumber or reuse one.
+//   Safety the safety rule it enforces (SafetyRules.def).
+//   Name   what the compiler calls it: SafeCRule::Name.
+//   Title  what is wrong, for the docs. Messages that say the same thing about
+//          different code share a code, and each says how to fix its own case.
+//
+// Every Safe C error names its code where it is reported: SafeCDiagTable in
+// SemaSafeC.cpp, fail() and error() in the ownership check, and safeCDiagCode()
+// for a warning that Safe C makes an error.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef SC
+#define SC(Num, Safety, Name, Title)
+#endif
+
+SC(1, Invalidation, UseAfterEnd,
+   "a pointer is used after what it points to was freed, moved or replaced")
+SC(2, Invalidation, PoolEnded,
+   "a pool could be freed or reset while pointers into it are in use")
+SC(3, UndefinedBehavior, OrderOfEvaluation,
+   "C doesn't say which side of this expression runs first")
+SC(4, Ownership, MayLeak,
+   "memory may never be freed")
+SC(5, Ownership, NotTheOwner,
+   "a pointer that doesn't own its memory is used as the owner")
+SC(6, Ownership, WrongDeallocator,
+   "memory is given back by the wrong function")
+SC(7, Ownership, CopiesOwner,
+   "a copy of a struct would leave two owners of one allocation")
+SC(8, Ownership, OwnerOutArgument,
+   "an owner out parameter is given something other than an owner variable")
+SC(9, Ownership, TakeOperand,
+   "'_Take' is used on something it can't move out of")
+SC(10, Ownership, PoolContents,
+   "a pool block or pool struct holds something a pool can't")
+SC(11, Lifetimes, OutlivesReferent,
+   "a pointer could outlive what it points to")
+SC(12, Lifetimes, PoolLifetime,
+   "a pointer isn't known to be in the pool it is said to live in")
+SC(13, Lifetimes, ReturnedBorrow,
+   "the result borrows from something the signature doesn't say")
+SC(14, Lifetimes, StaticOnly,
+   "a '_Static' pointer is given something other than a literal or a global")
+SC(15, Lifetimes, ViewUse,
+   "a '_View' is used in a way that loses track of what it borrows")
+SC(16, MutableAliasing, SharedOwnerArguments,
+   "two arguments of a call reach the same owner, and the call may change "
+   "it")
+SC(17, MutableAliasing, Restrict,
+   "'restrict' promises there is no alias, and nothing checks it")
+SC(18, Initialization, ReadBeforeSet,
+   "memory is read before it is set")
+SC(19, Initialization, NotZeroed,
+   "memory that will hold pointers doesn't start zeroed")
+SC(20, Initialization, PartlyReplaced,
+   "an initializer replaces or repeats part of a value")
+SC(21, Initialization, IgnoredResult,
+   "a result that says whether the call worked is ignored")
+SC(22, Initialization, RunsBeforeMain,
+   "a function runs before or after 'main'")
+SC(23, Null, MayBeNull,
+   "a pointer that may be null is used as one that isn't")
+SC(24, DataRaces, SharedMutable,
+   "any thread could change this without a lock")
+SC(25, DataRaces, Guarded,
+   "data guarded by a lock is reached without it, or could be after it is "
+   "given back")
+SC(26, DataRaces, LockNotHeld,
+   "a lock isn't held, or is still held, where it must not be")
+SC(27, DataRaces, LockUnknown,
+   "a lock is used in a way that hides which lock it is")
+SC(28, DataRaces, AtomicBypassed,
+   "an '_Atomic' object or a lock is accessed without its atomic operations")
+SC(29, DataRaces, SignalHandler,
+   "a signal handler does something that isn't safe in the middle of other "
+   "code")
+SC(30, DataRaces, SentBorrow,
+   "something sent to another thread isn't wholly its own")
+SC(31, Bounds, NotProven,
+   "an access isn't proven in bounds, in code that allows no run-time check")
+SC(32, Bounds, OutOfBounds,
+   "an access or a conversion would go out of bounds")
+SC(33, Bounds, CountChanged,
+   "a pointer and its count could stop matching")
+SC(34, Bounds, LengthUnknown,
+   "nothing says or checks how long this memory is")
+SC(35, Bounds, Terminator,
+   "a string could lose its terminator, or isn't known to have one")
+SC(36, TypedAccess, UnionMember,
+   "a union member is used without knowing it is the live one")
+SC(37, TypedAccess, UnionDeclaration,
+   "a union doesn't say which member is live, or can't")
+SC(38, TypedAccess, PointerCast,
+   "a cast or a copy could make memory be read as the wrong type")
+SC(39, TypedAccess, Misaligned,
+   "an address may not be aligned for its type")
+SC(40, TypedAccess, ConstRemoved,
+   "memory that must not change could be written")
+SC(41, TypedAccess, FormatString,
+   "a format and its arguments aren't checked against each other")
+SC(42, TypedAccess, FunctionType,
+   "a function doesn't match the type or marks it is called through")
+SC(43, TypedAccess, UncheckedCall,
+   "nothing says what this function accesses, keeps or frees")
+SC(44, TypedAccess, UncheckedPointer,
+   "an '_Unchecked' pointer is followed in checked code")
+SC(45, TypedAccess, KindNotChecked,
+   "Safe C has no rules for this kind of code")
+SC(46, TypedAccess, NoOwnershipRule,
+   "the ownership check can't follow this value or this code")
+SC(47, Encapsulation, TrustedPromise,
+   "a declaration makes a promise nothing checks")
+SC(48, Encapsulation, TurnsOffChecks,
+   "this could turn off Safe C's checks")
+SC(49, Encapsulation, UnneededUnsafe,
+   "'__unsafe' turns off checks this code would pass")
+SC(50, Encapsulation, PrivateField,
+   "a private field is used outside the code that keeps its promises")
+SC(51, UndefinedBehavior, UndefinedArithmetic,
+   "this arithmetic is always undefined")
+SC(52, UndefinedBehavior, MissingReturn,
+   "a function can end without returning a value, or returns when it said "
+   "it wouldn't")
+
+#undef SC
