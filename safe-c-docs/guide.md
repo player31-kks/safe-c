@@ -552,6 +552,37 @@ For `std::sort`, both iterators must be `v.begin(), v.end()` of one container (o
 `std::ranges::sort(v)`), and a `push_back` between taking them and calling `sort` invalidates them. Your own
 libraries can declare the same contracts in [API notes](adoption-cxx.md#libraries-you-dont-control).
 
+#### Does Safe C check code in other files?
+
+Yes, when you link. C compiles each file separately, so normally nothing notices when two files disagree:
+
+```c
+// a.c
+const int table[1] = {7};
+
+// b.c
+#include <stdio.h>
+extern const int table[1000];
+int main(void) { printf("%d\n", table[500]); }
+```
+
+Plain C builds this, and it reads past the end of `table`. With Safe C it doesn't link:
+
+```text
+Undefined symbols:
+  "___safec_type_differs_or_defined_without_safe_c.table.EEB8F037BAB8560B"
+```
+
+Each file adds a hidden symbol for every function and global it shares, with a hash of its type and annotations. If the
+hashes differ, or the other file wasn't built with Safe C, the linker can't find the symbol and stops.
+
+To fix it, put the declaration in one header that both files include. If the other file is plain C, build it with Safe C
+too, or put `#pragma clang safe_c legacy` at the top of its header to say you trust it. System headers are already
+trusted.
+
+To trust a single symbol, such as an assembly function, mark its declaration `__unsafe`. To trust everything one file
+uses, build that file with `-fno-safe-c-link-check`.
+
 #### Why a Clang fork, and not a plugin?
 A few parts have to live in the compiler:
 
