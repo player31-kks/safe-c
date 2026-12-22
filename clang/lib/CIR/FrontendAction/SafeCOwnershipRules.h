@@ -941,7 +941,20 @@ public:
              return !noRuleIn(D).empty();
            });
   }
+  /// 'extern typeof(f) f;' (the kernel's EXPORT_SYMBOL), which promises what
+  /// the declaration it names does, and has lost some of its marks.
+  static bool restatesItself(const FunctionDecl *FD) {
+    if (!FD->getPreviousDecl() || !FD->getTypeSourceInfo())
+      return false;
+    const auto *T = FD->getTypeSourceInfo()->getType()->getAs<TypeOfExprType>();
+    const auto *E =
+        T ? dyn_cast<DeclRefExpr>(T->getUnderlyingExpr()->IgnoreParens())
+          : nullptr;
+    return E && E->getDecl()->getCanonicalDecl() == FD->getCanonicalDecl();
+  }
   void function(const FunctionDecl *FD) {
+    if (restatesItself(FD))
+      return;
     auto Bad = [&](SourceLocation L, SafeCRule Rule, const Twine &M) { error(L, Rule, M); };
     QualType R = FD->getReturnType();
     if (!unsafeFunction(FD))
