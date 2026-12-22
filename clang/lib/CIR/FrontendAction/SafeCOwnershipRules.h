@@ -530,9 +530,15 @@ public:
     if (!P || P->isVariadic())
       return std::nullopt;
     SmallVector<std::string, 4> Out;
-    auto Add = [&](QualType T) {
+    auto Add = [&](QualType T, bool Param) {
       if (indirectView(T))
         return false;
+      // Read as a named function's is: the call passes the address of an
+      // '_Unchecked' variable.
+      if (Param && pointsToUnchecked(T)) {
+        Out.push_back("to unchecked");
+        return true;
+      }
       if (T->isPointerType() ? T->getPointeeType()->isPointerType() ||
                                    T->isFunctionPointerType()
                              : hasOwners(T))
@@ -541,9 +547,9 @@ public:
       return true;
     };
     for (QualType T : P->getParamTypes())
-      if (!Add(T))
+      if (!Add(T, /*Param=*/true))
         return std::nullopt;
-    if (!Add(P->getReturnType()))
+    if (!Add(P->getReturnType(), /*Param=*/false))
       return std::nullopt;
     return Out;
   }
