@@ -569,6 +569,16 @@ QualType getSafeCXXContainedView(QualType T) {
       isSafeCXXTrustedClass(E->getAsCXXRecordDecl());
   if (!isSafeCXXViewContainerName(CTSD->getName()) && !TrustedOwner)
     return {};
+  // A container of containers of read-only views (vector<vector<string_view>>)
+  // borrows whatever any view inside it borrows, at any depth
+  // (safe-c-lean/SafeCxx/Nested.lean). A span only points at its elements, so
+  // neither level may be one.
+  if (!TrustedOwner && CTSD->getName() != "span" && !E->isReferenceType() &&
+      !isGslPointerType(E))
+    if (QualType In = getSafeCXXContainedView(E); !In.isNull() &&
+                                                  !isSafeCXXAllocatorView(In) &&
+                                                  isSafeCXXReadOnlyView(In))
+      return In;
   if (E->isReferenceType() || !isSafeCXXElementView(E))
     return {};
   return E.getCanonicalType().getUnqualifiedType();

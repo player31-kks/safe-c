@@ -5291,6 +5291,29 @@ public:
     }
   }
 
+  // An inner container read through its outer one's variable: v[0] in
+  // v[0][1], (*o)[1]. The accessor hands out a view that no write can go
+  // through (assigning it, binding it to a non-const reference and giving it
+  // to a capture target are each refused), so v still holds every borrow.
+  static bool isInnerContainer(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    const Expr *Obj = nullptr;
+    const CXXMethodDecl *MD = nullptr;
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(E)) {
+      Obj = MCE->getImplicitObjectArgument();
+      MD = MCE->getMethodDecl();
+    } else if (const auto *OC = dyn_cast<CXXOperatorCallExpr>(E);
+               OC && OC->getNumArgs() >= 1) {
+      Obj = OC->getArg(0);
+      MD = dyn_cast_or_null<CXXMethodDecl>(OC->getDirectCallee());
+    }
+    return Obj && MD && E->isGLValue() && isInStd(MD) &&
+           lifetimes::isSafeCXXElementAccessor(*MD) &&
+           lifetimes::isSafeCXXViewContainer(
+               Obj->IgnoreParenImpCasts()->getType()) &&
+           (namesContainerVariable(Obj) || isInnerContainer(Obj));
+  }
+
   // A library call that may change a container of views (a non-const method,
   // or one taking it by non-const reference) must be given its variable.
   void checkViewContainerTargets(const FunctionDecl *FD,
@@ -5311,8 +5334,10 @@ public:
         // *std::move(o) and std::move(o).value() hand out the element *o
         // does; the assignment to it is checked on o
         // (getSafeCXXElementContainer).
-        if (MD && lifetimes::isSafeCXXElementAccessor(*MD))
+        if (MD && lifetimes::isSafeCXXElementAccessor(*MD)) {
           Named = lifetimes::ignoreStdReferenceCasts(Named);
+          Changes = Changes && !isInnerContainer(Args[I]);
+        }
       } else {
         if (I - Shift >= FD->getNumParams())
           continue;
@@ -5328,6 +5353,62 @@ public:
               Args[I]->getType().getNonReferenceType()))
         refuse(S, Args[I]->getBeginLoc(), Rule::ChangingContainerViewsThroughVariable);
     }
+  }
+
+  // Whether E may be a container inside another one. A name, a field and a
+  // temporary have an origin of their own; what a call returns (v[0],
+  // *v.begin()) may be a part of a container, and so may anything not listed.
+  static bool mayBeInnerContainer(const Expr *E) {
+    E = lifetimes::ignoreStdReferenceCasts(E)->IgnoreParenImpCasts();
+    if (isa<DeclRefExpr, MemberExpr, MaterializeTemporaryExpr>(E) ||
+        E->isPRValue())
+      return false;
+    if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+      return mayBeInnerContainer(CO->getTrueExpr()) ||
+             mayBeInnerContainer(CO->getFalseExpr());
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_Comma)
+      return mayBeInnerContainer(BO->getRHS());
+    if (const auto *CE = dyn_cast<ExplicitCastExpr>(E))
+      return mayBeInnerContainer(CE->getSubExpr());
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->getOpcode() == UO_Deref)
+      return mayPointAtInnerContainer(UO->getSubExpr());
+    return true;
+  }
+
+  // The address of an element is refused (AddrOf rules), so a pointer that has
+  // a name points at a whole container; one a call returns (v.data()) may not.
+  static bool mayPointAtInnerContainer(const Expr *P) {
+    P = P->IgnoreParenImpCasts();
+    if (isa<DeclRefExpr, MemberExpr, CXXThisExpr>(P))
+      return false;
+    if (const auto *UO = dyn_cast<UnaryOperator>(P);
+        UO && UO->getOpcode() == UO_AddrOf)
+      return mayBeInnerContainer(UO->getSubExpr());
+    return true;
+  }
+
+  // The same for the object of a member call (v[0].push_back(s)): a store
+  // through a part of a container is not recorded on the whole.
+  void checkViewContainerObject(const FunctionDecl *FD, const Expr *Obj) {
+    if (!Obj)
+      return;
+    QualType T = Obj->IgnoreParenImpCasts()->getType();
+    if (!T->isPointerType()) {
+      if (mayBeInnerContainer(Obj))
+        checkViewContainerTargets(FD, Obj, /*Shift=*/1);
+      return;
+    }
+    if (!mayPointAtInnerContainer(Obj))
+      return;
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    T = T->getPointeeType();
+    if (MD && MD->isInstance() && !MD->isConst() && isInStd(FD) &&
+        lifetimes::isSafeCXXViewContainer(T) &&
+        !lifetimes::isSafeCXXPmrOnlyBorrow(T))
+      refuse(S, Obj->getBeginLoc(),
+             Rule::ChangingContainerViewsThroughVariable);
   }
 
   // A callable that may take elements by non-const reference and lends
@@ -7109,6 +7190,8 @@ public:
     CurCall = CE;
     checkTrustedTargets(CE, FD, Args);
     checkArgs(FD, Args, Shift, CE->getBeginLoc());
+    if (const auto *MCE = dyn_cast<CXXMemberCallExpr>(CE))
+      checkViewContainerObject(FD, MCE->getImplicitObjectArgument());
     CurCall = nullptr;
     return true;
   }
