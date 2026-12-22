@@ -154,6 +154,7 @@ ENUM_LANGOPT(SafeCBounds, SafeCBoundsMode, 1, SafeCBoundsMode::Runtime, NotCompa
 ENUM_LANGOPT(NullabilityDefault, NullabilityKind, 2, NullabilityKind::Unspecified, NotCompatible, "default nullability for unannotated pointers")
 LANGOPT(NullabilitySafety, 1, 0, NotCompatible, "enable flow-sensitive nullability analysis")
 LANGOPT(SafeC, 1, 0, NotCompatible, "Safe C: reject or trap every operation that can be undefined behavior")
+LANGOPT(SafeCLinkCheck, 1, 1, NotCompatible, "Safe C: check at link time that files agree on the types they share")
 LANGOPT(SafeCXX, 1, 0, NotCompatible, "Safe C++: reject or trap every operation that can be undefined behavior")
 LANGOPT(SafeCXXCheckEffectNotes, 1, 0, Benign, "Safe C++: list std members called that need a SafeCXXEffect API note and have none")
 LANGOPT(NullabilityLibcNullableReturns, 1, 1, NotCompatible, "treat C library functions that return null on failure (malloc, fopen, ...) as returning nullable pointers")

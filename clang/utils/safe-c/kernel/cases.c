@@ -31,7 +31,7 @@ unsigned long f(void) { return sp; }
 //- 05-cleanup-ms-extensions | accepted | off on | -fms-extensions
 struct wrap { int val; };
 void cleanup_fn(struct wrap *w) { w->val = 0; }
-int f(void) { __attribute__((cleanup(cleanup_fn))) struct wrap w = {0}; return w.val; }
+__unsafe int f(void) { __attribute__((cleanup(cleanup_fn))) struct wrap w = {0}; return w.val; }
 //- 09-empty-member | accepted | off on
 struct empty {};
 struct outer { int x; struct empty e; };
@@ -52,7 +52,7 @@ void clear(struct holder *h) { h->p = ((void *)0); }
 //- 11-null-statement-expression | accepted | off on
 int use(int *p);
 int f(int *_Nullable p) { int r = ({ int ret = !!(!p); ret; }); if (r) return -1; return use(p); }
-//- 11-null-ternary | accepted | off on
+//- 11-null-ternary | accepted | off
 int use(int *p);
 int f(int cond, int *_Nullable a, int *b) { int *p = (cond && a) ? a : b; return use(p); }
 //- 11-null-expect | accepted | off on
@@ -209,3 +209,13 @@ EXPORT(f);
 //- 385-bad-file-asm-unmarked | refused | off on
 #define EXPORT(fn) __unsafe asm(""); asm("")
 EXPORT(f);
+//- 12-unsafe-declaration | runs | off
+#ifdef __aarch64__
+#define ZERO "mov w0, #0\n"
+#else
+#define ZERO "xorl %eax, %eax\n"
+#endif
+__unsafe __asm__(".text\n.globl _from_asm\n.globl from_asm\n_from_asm:\nfrom_asm:\n" ZERO "ret\n");
+//+
+__unsafe int from_asm(void);
+int main(void) { return from_asm(); }

@@ -1405,7 +1405,8 @@ static void emitSafeCOpaqueStructCheck(CodeGenModule &CGM,
 /// marker named for the symbol and a hash of its type; a file that uses one
 /// it does not define references the marker for the type it was told. A
 /// mismatch, or a definition not compiled as Safe C, is an undefined marker at
-/// link time. Declarations from system and legacy headers are trusted.
+/// link time. Declarations from system and legacy headers are trusted, as are
+/// '__unsafe' ones and, with -fno-safe-c-link-check, all that this file uses.
 void CodeGenModule::emitSafeCTypeSignatures() {
   if (!getLangOpts().SafeC)
     return;
@@ -1449,7 +1450,10 @@ void CodeGenModule::emitSafeCTypeSignatures() {
                               });
         }))
       continue;
-    QualType T = getContext().getCanonicalType(Canon->getType());
+    // (An array's size may come in a later declaration.)
+    QualType T = getContext().getCanonicalType(
+        isa<VarDecl>(VD) ? cast<ValueDecl>(VD->getMostRecentDecl())->getType()
+                         : Canon->getType());
     // Both files describe the first declaration they saw (a shared header's).
     // An array's own size is left to the types above.
     std::string Promise = isa<FunctionDecl>(Canon) ||
@@ -1463,7 +1467,8 @@ void CodeGenModule::emitSafeCTypeSignatures() {
         continue;
       // The definition's own type; a complete array also answers users that
       // declared it without a size.
-      QualType DT = getContext().getCanonicalType(VD->getType());
+      QualType DT =
+          isa<VarDecl>(VD) ? T : getContext().getCanonicalType(VD->getType());
       llvm::SmallVector<std::string, 2> Sigs = {SigName(Name, DT.getAsString() + Promise)};
       if (const auto *CAT = getContext().getAsConstantArrayType(DT))
         Sigs.push_back(SigName(
@@ -1471,6 +1476,13 @@ void CodeGenModule::emitSafeCTypeSignatures() {
                       .getIncompleteArrayType(CAT->getElementType(),
                                               ArraySizeModifier::Normal, 0)
                       .getAsString() + Promise));
+      // It also answers users that only declare its struct, which can do no
+      // more than take its address: __safec_tagof checks where that goes.
+      if (isa<VarDecl>(VD) && DT->isStructureOrClassType())
+        Sigs.push_back(
+            SigName(Name, DT.getAsString() +
+                              safec::signature(Canon, /*Opaque=*/true) +
+                              (cast<VarDecl>(Canon)->getTLSKind() ? "|tls" : "")));
       for (const auto &[Struct, Contents] :
            safec::pointedStructs(VD))
         Sigs.push_back(SigName((Name + ".struct." + Struct).str(), Contents));
@@ -1520,6 +1532,23 @@ void CodeGenModule::emitSafeCTypeSignatures() {
       }
       continue;
     }
+    // Defined in assembly, by a linker script or under a name objcopy changes:
+    // the program says that the declaration is right, for one symbol with
+    // '__unsafe' or for every symbol this file uses with the flag.
+    if (!getLangOpts().SafeCLinkCheck ||
+        llvm::any_of(VD->redecls(), [](const Decl *R) {
+          return llvm::any_of(R->attrs(), safec::isUnsafeAttr);
+        }))
+      continue;
+    // '__attribute__((error))' (a compile-time assert): a call that is left
+    // after optimization is an error, so nothing needs its definition. Its
+    // address does.
+    if (const auto *E = VD->getAttr<ErrorAttr>();
+        E && E->isError() && llvm::all_of(GV->uses(), [](const llvm::Use &U) {
+          const auto *CB = dyn_cast<llvm::CallBase>(U.getUser());
+          return CB && CB->isCallee(&U);
+        }))
+      continue;
     llvm::SmallVector<std::string, 2> Uses = {
         SigName(Name, T.getAsString() + Promise)};
     for (const auto &[Struct, Contents] : safec::pointedStructs(VD))

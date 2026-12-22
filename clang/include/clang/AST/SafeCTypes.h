@@ -57,7 +57,8 @@ bool holdsUnchecked(const ASTContext &Ctx, QualType T);
 std::string promise(QualType T);
 
 /// Everything two files must agree on about a symbol they share.
-std::string signature(const ValueDecl *VD);
+/// With \p Opaque, a variable as a file that only declares its struct sees it.
+std::string signature(const ValueDecl *VD, bool Opaque = false);
 
 /// The structs an interface points to whose contents this file sees, as
 /// name and contents.

@@ -117,6 +117,8 @@ std::string promise(QualType T) {
   return Out;
 }
 
+/// How deep a signature describes structs held by value.
+constexpr unsigned MaxDepth = 6;
 static void addRecord(std::string &Out, QualType T, unsigned Depth);
 static void addType(std::string &Out, QualType T, unsigned Depth) {
   Out += T.getCanonicalType().getAsString() + promise(T);
@@ -127,7 +129,7 @@ static void addType(std::string &Out, QualType T, unsigned Depth) {
   QualType P = T;
   while (P->isPointerType())
     P = P->getPointeeType();
-  if (const auto *FT = P->getAs<FunctionProtoType>(); FT && Depth <= 6) {
+  if (const auto *FT = P->getAs<FunctionProtoType>(); FT && Depth <= MaxDepth) {
     Out += "(*";
     addType(Out, FT->getReturnType(), Depth + 1);
     for (QualType A : FT->param_types()) {
@@ -149,7 +151,7 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
     }
   const RecordDecl *RD = T->getAsRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || Depth > 6)
+  if (!RD || Depth > MaxDepth)
     return;
   Out += "{";
   // Packing and alignment, however they were asked for.
@@ -268,11 +270,11 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
   return Out;
 }
 
-std::string signature(const ValueDecl *VD) {
+std::string signature(const ValueDecl *VD, bool Opaque) {
   std::string Out;
   const auto *FD = dyn_cast<FunctionDecl>(VD);
   if (!FD) {
-    addType(Out, VD->getType(), 0);
+    addType(Out, VD->getType(), Opaque ? MaxDepth + 1 : 0);
   } else {
     addType(Out, FD->getReturnType(), 0);
     for (const ParmVarDecl *P : FD->parameters()) {

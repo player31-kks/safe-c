@@ -1808,6 +1808,12 @@ def fsafe_c_bounds_EQ : Joined<["-"], "fsafe-c-bounds=">, Group<f_Group>,
   NormalizedValues<["Runtime", "Proven"]>,
   MarshallingInfoEnum<LangOpts<"SafeCBounds">, "Runtime">;
 
+defm safe_c_link_check : BoolFOption<"safe-c-link-check",
+  LangOpts<"SafeCLinkCheck">, DefaultTrue,
+  NegFlag<SetFalse, [], [ClangOption, CC1Option],
+          "Safe C: don't require the functions and variables this file uses "
+          "from other files to be defined in Safe C with the same types">,
+  PosFlag<SetTrue>>;
 // The driver expands -fsafe-c into -fbounds-safety, -fnullability-safety and
 // -fnullability-default=nonnull unless each is given explicitly.
 defm safe_c : BoolFOption<"safe-c",
