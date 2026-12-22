@@ -114,6 +114,10 @@ inline int poolParamOf(const FunctionDecl *FD, QualType T) {
 inline int poolParamOf(const FunctionDecl *FD, int I) {
   if (I < 0)
     return poolParamOf(FD, FD->getReturnType());
+  // An earlier declaration can have fewer parameters: the compiler's own of a
+  // library function whose name the program gives to another one ('index').
+  if (unsigned(I) >= FD->getNumParams())
+    return -1;
   const ParmVarDecl *P = FD->getParamDecl(I);
   int K = poolParamOf(FD, P->getType());
   if (K == -1 && P->getTypeSourceInfo())
