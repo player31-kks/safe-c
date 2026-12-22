@@ -4296,6 +4296,13 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
         KillSrc = false;
       }
     bool ShouldTrackArg = getTrackedArgInfo(FD, Args, I).has_value();
+    // The object of p->f() is a pointer value; it stands for *p, and what *p
+    // borrows is one level in, as for an object given as a glvalue.
+    bool ArrowObject = SafeCXX && I == 0 && hasImplicitObjectArg(*FD) &&
+                       !Args[I]->isGLValue() &&
+                       Args[I]->getType()->isPointerType();
+    QualType ArgObjTy = ArrowObject ? Args[I]->getType()->getPointeeType()
+                                    : Args[I]->getType();
     if (IsGslConstruction) {
       // TODO: document with code example.
       // std::string_view(const std::string_view& from)
@@ -4418,10 +4425,11 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
                                    InteriorFrom(Args[I]), AnyDepthCall,
                                    KillSrc)) {
       KillSrc = false;
-    } else if (ShouldTrackArg && SafeCXX && Args[I]->isGLValue() &&
-               (isPointerLikeType(Args[I]->getType()) ||
+    } else if (ShouldTrackArg && SafeCXX &&
+               (Args[I]->isGLValue() || ArrowObject) &&
+               (isPointerLikeType(ArgObjTy) ||
                 // A container of views lends what its elements borrow.
-                !getSafeCXXContainedView(Args[I]->getType()).isNull()) &&
+                !getSafeCXXContainedView(ArgObjTy).isNull()) &&
                (ArgList->getLength() == CallList->getLength() + 1 ||
                 // A value with several lifetime parameters has more levels
                 // than the result, but the same targets.
@@ -4443,7 +4451,7 @@ void FactsGenerator::handleFunctionCall(const Expr *Call,
       // A container holds its elements: a reference or pointer result, or a
       // view that can point at a scalar inside an element, may borrow the
       // container itself too.
-      if (isSafeCXXViewContainer(Args[I]->getType())) {
+      if (isSafeCXXViewContainer(ArgObjTy)) {
         QualType R = Call->getType();
         QualType RV = getSafeCXXCarriedView(R);
         if (Call->isGLValue() || R->isPointerType() || RV.isNull() ||

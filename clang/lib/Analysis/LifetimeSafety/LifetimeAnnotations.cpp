@@ -571,10 +571,9 @@ QualType getSafeCXXContainedView(QualType T) {
     return {};
   // A container of containers of read-only views (vector<vector<string_view>>)
   // borrows whatever any view inside it borrows, at any depth
-  // (safe-c-lean/SafeCxx/Nested.lean). A span only points at its elements, so
-  // neither level may be one.
-  if (!TrustedOwner && CTSD->getName() != "span" && !E->isReferenceType() &&
-      !isGslPointerType(E))
+  // (safe-c-lean/SafeCxx/Nested.lean). A span of rows points at them and
+  // carries the same borrows one level in.
+  if (!TrustedOwner && !E->isReferenceType() && !isGslPointerType(E))
     if (QualType In = getSafeCXXContainedView(E); !In.isNull() &&
                                                   !isSafeCXXAllocatorView(In) &&
                                                   isSafeCXXReadOnlyView(In))
@@ -704,6 +703,12 @@ QualType getSafeCXXIteratorView(QualType T, unsigned Depth) {
     QualType AT = A.getAsType();
     if (AT->isPointerType() && isSafeCXXElementView(AT->getPointeeType()))
       return AT->getPointeeType().getCanonicalType().getUnqualifiedType();
+    // An iterator over rows (vector<vector<string_view>>) carries what the
+    // views inside a row borrow.
+    if (AT->isPointerType() && !isGslPointerType(AT->getPointeeType()))
+      if (QualType In = getSafeCXXContainedView(AT->getPointeeType());
+          !In.isNull() && !isSafeCXXAllocatorView(In))
+        return In;
     if (QualType E = getSafeCXXIteratorView(AT, Depth + 1); !E.isNull())
       return E;
   }
