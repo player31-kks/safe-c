@@ -62,6 +62,10 @@
 #if __has_include(<ptrcheck.h>)
 #include <ptrcheck.h>
 #define __SAFEC_HAVE_PTRCHECK 1
+#elif __has_include("ptrcheck.h")
+/* Under -nostdinc: the one next to this file. */
+#include "ptrcheck.h"
+#define __SAFEC_HAVE_PTRCHECK 1
 #endif
 /* Apple libc's bounds macros, defined before the program's code: a program
    that defines _LIBC_BOUNDS_H_ or _LIBC_COUNT first would empty libc's
@@ -136,8 +140,9 @@
 /* Apple's libc annotates these itself when __LIBC_STAGED_BOUNDS_SAFETY_ATTRIBUTES
    is set (the driver sets it under -fsafe-c), and its declarations would
    conflict with these. Where it leaves a string parameter __unsafe_indexable
-   (strncmp), Safe C accepts terminated strings (checkSafeCUncheckedParams). */
-#if defined(__SAFEC_HAVE_PTRCHECK) && __has_ptrcheck &&                        \
+   (strncmp), Safe C accepts terminated strings (checkSafeCUncheckedParams).
+   Under -ffreestanding there is no libc: strlen is the program's own. */
+#if defined(__SAFEC_HAVE_PTRCHECK) && __has_ptrcheck && __STDC_HOSTED__ &&     \
     !defined(__LIBC_STAGED_BOUNDS_SAFETY_ATTRIBUTES)
 typedef __SIZE_TYPE__ __safec_size_t;
 /* Safe C believes these as the functions' contracts (types.md). */

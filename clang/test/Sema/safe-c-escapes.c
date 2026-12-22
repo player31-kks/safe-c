@@ -42,10 +42,11 @@ int raw_ok(int *__unsafe_indexable p) {
   __unsafe { return *p; }
 }
 
-// Declaration escapes are rejected in '__unsafe' code too, and the message says
+// These declaration escapes are rejected in '__unsafe' code too, and the message says
 // so instead of pointing at '__unsafe'; returns_nonnull points at _Nonnull.
 __unsafe __attribute__((returns_nonnull)) void *escape_nn(unsigned long n); // expected-error {{'returns_nonnull' can switch off Safe C's checks wherever the declaration is used, so '__unsafe' does not allow it; write '_Nonnull' on the return type instead, which is checked}}
-__unsafe __attribute__((section("__DATA,__x"))) int escape_sect(void) { return 0; } // expected-error {{'section' can switch off Safe C's checks wherever the declaration is used, so '__unsafe' does not allow it; remove it}}
+__unsafe __attribute__((section("__DATA,__x"))) int escape_sect(void) { return 0; }
+__attribute__((section("__DATA,__x"))) int bad_sect(void) { return 0; } // expected-error {{'section' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'}}
 // What returns_nonnull's message suggests: checked at each return.
 int escape_cell;
 int *_Nonnull escape_nonnull_ok(void) { return &escape_cell; }

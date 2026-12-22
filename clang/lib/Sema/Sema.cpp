@@ -261,9 +261,14 @@ public:
     bool Reserved = Name.starts_with("__") ||
                     (Name.size() > 1 && Name[0] == '_' && isUppercase(Name[1]));
     bool System = PrevLoc.isValid() && SM.isInSystemHeader(PrevLoc);
-    bool Other = PrevLoc.isInvalid() || SM.getFileID(SM.getExpansionLoc(
-                                            PrevLoc)) != SM.getFileID(Loc);
-    if (System || (Reserved && Other))
+    // safec.h and ptrcheck.h are not system headers when the driver includes
+    // them by full path. A program's own '__X' may change.
+    bool Ours = PrevLoc.isInvalid() || SM.isWrittenInBuiltinFile(PrevLoc) ||
+                SM.isWrittenInCommandLineFile(PrevLoc) ||
+                llvm::sys::path::parent_path(
+                    SM.getFilename(SM.getExpansionLoc(PrevLoc))) ==
+                    llvm::sys::path::parent_path(H);
+    if (System || (Reserved && Ours))
       S->SafeCDiag(Loc, "macro-protected") << Undef << Tok.getIdentifierInfo()
                                            << !System;
   }

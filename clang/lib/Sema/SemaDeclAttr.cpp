@@ -9566,9 +9566,15 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
       !S.getSourceManager().isInSystemHeader(
           S.getSourceManager().getSpellingLoc(AL.getLoc())))
     switch (AL.getKind()) {
-    // Like 'no_sanitize': allowed on a function marked '__unsafe' (a lock's
-    // own acquire and release, which the analysis cannot see into).
+    // Like 'no_sanitize': allowed on a declaration marked '__unsafe'.
+    // no_thread_safety_analysis: a lock's own acquire and release, which the
+    // analysis cannot see into. section: '.init_array' runs a function early,
+    // and a read-only section makes a write to a variable crash.
+    // assume_aligned: the optimizer believes it.
     case ParsedAttr::AT_NoThreadSafetyAnalysis:
+    case ParsedAttr::AT_Section:
+    case ParsedAttr::AT_AssumeAligned:
+    case ParsedAttr::AT_NoStackProtector:
       if (!isSafeCUnsafeDeclForAttr(D))
         S.Diag(AL.getLoc(), diag::warn_safe_c_escape)
             << ("'" + AL.getAttrName()->getName() + "'").str();
@@ -9587,7 +9593,6 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
       break;
     case ParsedAttr::AT_AssertCapability:
     case ParsedAttr::AT_ReturnsNonNull:
-    case ParsedAttr::AT_Section:
     case ParsedAttr::AT_Weak:
     case ParsedAttr::AT_WeakRef:
     case ParsedAttr::AT_WeakImport:
@@ -9605,9 +9610,6 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
         break;
       case ParsedAttr::AT_Naked:
         Hint = "remove it, and write the function in an assembly file";
-        break;
-      case ParsedAttr::AT_Section:
-        Hint = "remove it";
         break;
       default: // weak, weakref, weak_import, alias, ifunc
         Hint = "remove it, and call the function by its own name";
@@ -9678,6 +9680,12 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_SizedBy:
     case ParsedAttr::AT_SizedByOrNull:
     case ParsedAttr::AT_CDecl:
+    // What tools and diagnostics do with a declaration, not what it means.
+    case ParsedAttr::AT_Error:
+    case ParsedAttr::AT_NonString:
+    case ParsedAttr::AT_NoInstrumentFunction:
+    case ParsedAttr::AT_NoProfileFunction:
+    case ParsedAttr::AT_PatchableFunctionEntry:
     // Its shape and its calls: SemaSafeCCallback.cpp.
     case ParsedAttr::AT_Callback:
       break;

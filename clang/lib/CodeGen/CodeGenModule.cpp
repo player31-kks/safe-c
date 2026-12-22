@@ -1734,6 +1734,7 @@ void CodeGenModule::Release() {
   applyReplacements();
   // After deferred definitions, so this file's own definitions count as such.
   emitSafeCTypeSignatures();
+  emitSafeCFreestandingPanic();
   emitSafeCXXLinkMarkers();
   emitMultiVersionFunctions();
   emitPFPFieldsWithEvaluatedOffset();

@@ -5352,12 +5352,16 @@ llvm::Function *CodeGenModule::getSafeCPanicAt() {
   llvm::LLVMContext &Ctx = CGM.getLLVMContext();
   auto *F = llvm::Function::Create(
       llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy}, false),
-      llvm::GlobalValue::LinkOnceODRLinkage, "__safec_panic_at", M);
+      CGM.getLangOpts().Freestanding ? llvm::GlobalValue::ExternalLinkage
+                                     : llvm::GlobalValue::LinkOnceODRLinkage,
+      "__safec_panic_at", M);
   F->setVisibility(llvm::GlobalValue::HiddenVisibility);
   F->setDoesNotReturn();
   F->setDoesNotThrow();
   F->addFnAttr(llvm::Attribute::Cold);
   F->addFnAttr(llvm::Attribute::NoInline);
+  if (CGM.getLangOpts().Freestanding) // see emitSafeCFreestandingPanic
+    return F;
   auto *Rec = llvm::StructType::get(Ctx, {CGM.Int8PtrTy, CGM.Int8PtrTy,
                                           CGM.Int32Ty, CGM.Int32Ty});
   llvm::IRBuilder<> B(llvm::BasicBlock::Create(Ctx, "", F));
@@ -5390,6 +5394,17 @@ llvm::Function *CodeGenModule::getSafeCPanicAt() {
   B.CreateCall(CGM.getIntrinsic(llvm::Intrinsic::trap))->setDoesNotReturn();
   B.CreateUnreachable();
   return F;
+}
+
+void CodeGenModule::emitSafeCFreestandingPanic() {
+  llvm::Function *F = getModule().getFunction("__safec_panic_at");
+  if (!getLangOpts().SafeC || !getLangOpts().Freestanding || !F ||
+      !F->isDeclaration())
+    return;
+  F->setLinkage(llvm::GlobalValue::WeakAnyLinkage);
+  llvm::IRBuilder<> B(llvm::BasicBlock::Create(getLLVMContext(), "", F));
+  B.CreateCall(getIntrinsic(llvm::Intrinsic::trap))->setDoesNotReturn();
+  B.CreateUnreachable();
 }
 
 llvm::Value *CodeGenFunction::EmitSafeCRangesApart(llvm::Value *Dest,

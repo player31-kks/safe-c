@@ -1404,6 +1404,12 @@ public:
   /// (defined in CGExpr.cpp).
   llvm::Function *getSafeCPanicAt();
 
+  /// Safe C under -ffreestanding, which has no fflush or dprintf: gives
+  /// __safec_panic_at a weak body that only traps. A kernel can define its
+  /// own, which must not return, to report the record. Done last, so a file
+  /// that defines it keeps its definition.
+  void emitSafeCFreestandingPanic();
+
   /// Add a global to a list to be added to the llvm.compiler.used metadata.
   void addUsedOrCompilerUsedGlobal(llvm::GlobalValue *GV);
 
