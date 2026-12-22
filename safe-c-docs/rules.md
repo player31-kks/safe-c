@@ -133,7 +133,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (131; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (133; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -166,6 +166,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `builtin-unchecked-name` | '%0' is a compiler builtin that accesses memory without any check; use '<stdatomic.h>' operations on an '_Atomic' object |
 | `callback-attr` | Safe C reads 'callback' as 'callback(cb, user)': the function pointer parameter 'cb' is called with the 'void *' parameter 'user' as one of its arguments, where it takes a 'void *', and '__' for each of the others; name exactly one 'void *' parameter, '_Nullable' only if the callback's is |
 | `callback-promise` | %0 is declared to call %1 with %2, so %2 is only passed to %1, and %1 is only called with %2 or passed on with it to another function declared 'callback(...)'; or mark %0 '__unsafe' |
+| `cast-alias` | %0 and %1 pointers to the same memory: the optimizer takes them as never overlapping, so a read could miss a write; 'memcpy' the bytes into a variable of type %1 |
 | `cast-align` | %0 needs stricter alignment than %1 has, and the address may not have it; 'memcpy' the bytes into a variable of type %0 |
 | `cast-incomplete` | %0 is not complete here, so nothing says what the memory holds; move the cast after the struct's definition |
 | `compound-literal-store` | this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in the block where the pointer is used (as in 'int vals[] = {1, 2};'), or initialize a new pointer with it |
@@ -251,6 +252,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
 | `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
 | `unchecked-copy` | %0 holds state its library or an '__unsafe' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
+| `union-alias` | a pointer to %0, a member of a union whose members have different types: the optimizer takes pointers to two of them as never overlapping, so a read could miss a write; use the member through the union, or copy it into a variable |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |
 | `union-member-unchecked` | %select{reading\|writing}0 %1 needs the tag '%2' known to be %3 here, or the union's bytes could be another member's; check it first (as in %select{'if (x.%2 == %3)' or 'case %3:'\|'if (x.%2)'\|'if (!x.%2)'}4)%select{\|, or set it ('x.%2 = %3;') before writing}0 |
 | `union-member-untracked` | %0 is reached through something whose tag cannot be followed here (an array element or a call result); take a pointer to the struct first ('struct T *e = &a[i];') and check 'e''s tag before using 'e->...' |

@@ -6,6 +6,7 @@
 enum kind { NUM, ADD };
 struct e {
   enum kind kind;
+  int line;
   struct e *_Owned _Nullable a;
   union _Tagged_by(kind) {
     double num _When(NUM);
@@ -29,7 +30,8 @@ int freed(void) {
   if (x->kind == ADD) return x->op; // expected-error {{'x' is used after it was freed}}
   return 0;
 }
-const int *_Nullable get(const struct e *x) { return x->kind == ADD ? &x->op : NULL; }
+// (A pointer to a member of the union is refused: Sema/safe-c-cast-alias.c.)
+const int *_Nullable get(const struct e *x) { return x->kind == ADD ? &x->line : NULL; }
 int gone(void) {
   struct e *_Owned _Nullable x = calloc(1, sizeof *x);
   if (!x) return 1;

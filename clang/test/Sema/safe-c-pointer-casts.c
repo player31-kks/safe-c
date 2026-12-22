@@ -1,6 +1,7 @@
 // Under -fsafe-c, pointer casts follow the rule the Lean core model needs for
 // soundness: allowed to void, between identical types (nullability counted at
-// every level), or between two pointer-free types; a __single pointer cannot be
+// every level), or between two pointer-free types that C lets read each other's
+// memory (safe-c-cast-alias.c); a __single pointer cannot be
 // cast to a larger pointee; void * only from null or a fresh allocation.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify -verify-ignore-unexpected=note %s
@@ -25,7 +26,7 @@ void launder(int **pp) {
 
 void structs(struct A *a, struct P1 *p1) {
   struct B *b = (struct B *)a;    // expected-error {{can treat memory as the wrong type}}
-  struct P2 *p2 = (struct P2 *)p1; // ok: both pointer-free
+  struct P2 *p2 = (struct P2 *)p1; // expected-error {{pointers to the same memory}}
   (void)b; (void)p2;
 }
 

@@ -456,6 +456,15 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"packed-member-addr", SafeCRule::Misaligned,
      "the address of %0 in packed %1 may not be aligned for its type; copy "
      "the field into a local, or take it as a 'char *' or 'void *'"},
+    {"cast-alias", SafeCRule::PointerCast,
+     "%0 and %1 pointers to the same memory: the optimizer takes them as never "
+     "overlapping, so a read could miss a write; 'memcpy' the bytes into a "
+     "variable of type %1"},
+    {"union-alias", SafeCRule::PointerCast,
+     "a pointer to %0, a member of a union whose members have different types: "
+     "the optimizer takes pointers to two of them as never overlapping, so a "
+     "read could miss a write; use the member through the union, or copy it "
+     "into a variable"},
     {"cast-align", SafeCRule::Misaligned,
      "%0 needs stricter alignment than %1 has, and the address may not have "
      "it; 'memcpy' the bytes into a variable of type %0"},
@@ -1942,9 +1951,11 @@ public:
   /// Conversions seen inside a direct call's argument, where the byte-write
   /// check covers them, or compared.
   llvm::SmallPtrSet<const Expr *, 16> VoidOk;
-  void allowVoid(const Expr *E) {
+  void allowVoid(const Expr *E, bool Library = false) {
     while (E) {
       VoidOk.insert(E);
+      if (Library)
+        LibraryArg.insert(E);
       if (const auto *C = dyn_cast<CastExpr>(E))
         E = C->getSubExpr();
       else if (const auto *P = dyn_cast<ParenExpr>(E))
@@ -1961,6 +1972,87 @@ public:
         break;
     }
   }
+  /// The types memory of type T is read as, for C's aliasing rule (C23
+  /// 6.5.1p7): scalars, with signedness dropped, and structs, since clang also
+  /// takes two structs with the same fields as different memory. Character
+  /// types may read anything, so they are left out.
+  void accessTypes(QualType T, llvm::SmallPtrSetImpl<const void *> &Out) {
+    T = S.Context.getBaseElementType(T).getCanonicalType().getUnqualifiedType();
+    if (const auto *AT = T->getAs<AtomicType>())
+      return accessTypes(AT->getValueType(), Out);
+    if (const auto *ED = T->getAsEnumDecl();
+        ED && ED->getDefinition() && !ED->getDefinition()->getIntegerType().isNull())
+      return accessTypes(ED->getDefinition()->getIntegerType(), Out);
+    if (const RecordDecl *RD = T->getAsRecordDecl()) {
+      llvm::SmallPtrSet<const void *, 8> Fields;
+      for (const FieldDecl *F : RD->fields())
+        accessTypes(F->getType(), Fields);
+      Out.insert(Fields.begin(), Fields.end());
+      if (!Fields.empty() && RD->isStruct())
+        Out.insert(RD->getCanonicalDecl());
+      return;
+    }
+    if (T->isAnyCharacterType() && S.Context.getTypeSize(T) == 8)
+      return;
+    if (T->hasSignedIntegerRepresentation() && T->isIntegerType())
+      T = S.Context.getCorrespondingUnsignedType(T).getCanonicalType();
+    Out.insert(T.getAsOpaquePtr());
+  }
+  /// Whether memory accessed as From may also be accessed as To. A struct can
+  /// be read as the one type all its fields have.
+  bool mayAlias(QualType From, QualType To) {
+    llvm::SmallPtrSet<const void *, 8> A, B;
+    accessTypes(From, A);
+    accessTypes(To, B);
+    if (B.empty())
+      return true;
+    if (const RecordDecl *RD = From->getAsRecordDecl())
+      A.erase(RD->getCanonicalDecl());
+    return A == B;
+  }
+  /// The member of a union that E is, or is inside of ('u.a.x', 'u.a[1]'),
+  /// when another member of the union has a type that can't alias it.
+  const FieldDecl *aliasedUnionMember(const Expr *E) {
+    for (;;) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+        if (!ASE->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+          return nullptr;
+        E = ASE->getBase();
+        continue;
+      }
+      const auto *ME = dyn_cast<MemberExpr>(E);
+      const auto *F = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+      if (!F)
+        return nullptr;
+      if (F->getParent()->isUnion())
+        for (const FieldDecl *O : F->getParent()->fields())
+          if (!S.Context.hasSameUnqualifiedType(O->getType(), F->getType()) &&
+              !mayAlias(O->getType(), F->getType()) &&
+              !mayAlias(F->getType(), O->getType()))
+            return F;
+      if (ME->isArrow())
+        return nullptr;
+      E = ME->getBase();
+    }
+  }
+  /// A C library function, unless the result is the pointer it was given.
+  /// Compiler builtins aren't: '__builtin_launder' and '__builtin_align_up'
+  /// return their argument, and '__atomic_store_n' stores it.
+  bool keptByLibrary(const FunctionDecl *F, const CallExpr *Call) {
+    QualType R = Call->getType();
+    if (R->isPointerType() && !R->isVoidPointerType())
+      return false;
+    if (unsigned ID = F->getBuiltinID())
+      return S.Context.BuiltinInfo.isPredefinedLibFunction(ID) ||
+             S.Context.BuiltinInfo.isLibFunction(ID);
+    return S.getSourceManager().isInSystemHeader(F->getLocation());
+  }
+  /// Arguments of functions the C library declares: their bodies are not
+  /// compiled with the caller, so nothing is assumed about their accesses
+  /// ('bind(s, (struct sockaddr *)&in, ...)').
+  llvm::SmallPtrSet<const Expr *, 16> LibraryArg;
+
   // Before anything else: bounds-safety wrappers can put an argument ahead of
   // its call in the visit order.
   bool CollectedVoid = false;
@@ -1993,7 +2085,7 @@ public:
           bool Takes = FT && I < FT->getNumParams() &&
                        safeCPointerKind(FT->getParamType(I)) == "owned";
           if (F || Takes)
-            C->allowVoid(Call->getArg(I));
+            C->allowVoid(Call->getArg(I), F && C->keptByLibrary(F, Call));
         }
         return true;
       }
@@ -2179,6 +2271,22 @@ public:
             S.Context.getTypeAlignInChars(F->getPointeeType()))
       S.SafeCDiag(C->getExprLoc(), "cast-align")
           << To->getPointeeType() << F->getPointeeType();
+    // One error is enough: 'memcpy' is the fix for both.
+    else if (QualType F = C->getSubExpr()->getType();
+        isa<ExplicitCastExpr>(C) && To->isPointerType() && F->isPointerType() &&
+        !C->getSubExpr()->isNullPointerConstant(
+            S.Context, Expr::NPC_ValueDependentIsNotNull) &&
+        !LibraryArg.contains(C)) {
+      QualType FP = F->getPointeeType(), TP = To->getPointeeType();
+      if (!FP->isVoidType() && !TP->isVoidType() && !FP->isFunctionType() &&
+          !TP->isFunctionType() && !FP->isIncompleteType() &&
+          !TP->isIncompleteType() &&
+          S.isSafeCPlainData(S.Context, FP, true) &&
+          S.isSafeCPlainData(S.Context, TP, true) &&
+          !S.Context.hasSameUnqualifiedType(FP, TP) && !mayAlias(FP, TP))
+        S.SafeCDiag(C->getExprLoc(), "cast-alias")
+            << FP.getUnqualifiedType() << TP.getUnqualifiedType();
+    }
     if (!To->isVoidPointerType() || To->getPointeeType().isConstQualified() ||
         VoidOk.contains(C))
       return true;
@@ -2285,6 +2393,9 @@ public:
           !isa<ParmVarDecl>(D->getDecl()))
         S.SafeCDiag(UO->getOperatorLoc(), "count-address") << D->getDecl();
     VisitGuardedAddress(UO);
+    if (UO->getOpcode() == UO_AddrOf && !LibraryArg.contains(UO))
+      if (const FieldDecl *M = aliasedUnionMember(UO->getSubExpr()))
+        S.SafeCDiag(UO->getOperatorLoc(), "union-alias") << M;
     if (UO->getOpcode() == UO_AddrOf)
       checkNestedCount(UO->getSubExpr(), /*Address=*/true);
     if (UO->isIncrementDecrementOp())
@@ -2945,6 +3056,9 @@ public:
       if (const ValueDecl *D = guardedRoot(ICE->getSubExpr());
           D && !IndexedDecay.contains(ICE) && !VoidOk.contains(ICE))
         S.SafeCDiag(ICE->getExprLoc(), "guarded-address") << D->getName();
+      if (!IndexedDecay.contains(ICE) && !LibraryArg.contains(ICE))
+        if (const FieldDecl *M = aliasedUnionMember(ICE->getSubExpr()))
+          S.SafeCDiag(ICE->getExprLoc(), "union-alias") << M;
       StringRef Tag;
       if (const FieldDecl *M = pointerUnionMember(S.Context, ICE->getSubExpr(), Tag))
         S.SafeCDiag(ICE->getExprLoc(), "tagged-member-address")

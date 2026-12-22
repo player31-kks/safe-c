@@ -377,12 +377,13 @@ __bounds_proven int through_local(const int *__counted_by(4) a, int v) {
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
 
-// A 4-byte store through a cast pointer changes part of an 8-byte field.
+// A 4-byte store through a cast pointer (which needs '__unsafe') changes part of an 8-byte field.
 struct wide_len { size_t len; };
 __bounds_proven char punned_store(struct wide_len *v, const char *__counted_by(10) buf) {
   if (v->len >= 10)
     return 0;
-  int *ip = (int *)&v->len;
+  int *ip;
+  __unsafe { ip = (int *)&v->len; }
   ip[1] = 1;
   return buf[v->len]; // expected-error {{Safe C cannot prove 'v->len < 10' for 'buf[v->len]'}} expected-note {{}}
 }

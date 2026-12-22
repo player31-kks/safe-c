@@ -94,17 +94,14 @@ void sema_refused(u_char *__counted_by(n) buf, size_t n) {
   ptr_t *p = (ptr_t *)buf;         // sema-error {{can treat memory as the wrong type}} sema-error {{needs stricter alignment}} sema-note {{a pointer cast is allowed}}
   bool_t *b = (bool_t *)buf;       // sema-error {{can treat memory as the wrong type}} sema-note {{a pointer cast is allowed}}
   aligned_t *a = (aligned_t *)buf; // sema-error {{needs stricter alignment}}
-  (void)p; (void)b; (void)a;
+  bitint_t *i = (bitint_t *)buf;   // sema-error {{pointers to the same memory}}
+  (void)p; (void)b; (void)a; (void)i;
 }
 #else
-// Patterns that are not values (an enum, a '_BitInt'), and a union.
+// Patterns that are not values (an enum), and a union.
 void refused_enum(u_char *__counted_by(n) buf, size_t n) {
   enum_t *e = (enum_t *)buf; // expected-error {{a pointer cast has no ownership rule}} expected-error {{a pointer conversion between different types has no ownership rule}}
   (void)e;
-}
-void refused_bitint(u_char *__counted_by(n) buf, size_t n) {
-  bitint_t *i = (bitint_t *)buf; // expected-error {{a pointer cast has no ownership rule}} expected-error {{a pointer conversion between different types has no ownership rule}}
-  (void)i;
 }
 void refused_union(u_char *__counted_by(n) buf, size_t n) {
   union_t *u = (union_t *)buf; // expected-error {{a pointer cast has no ownership rule}} expected-error {{a pointer conversion between different types has no ownership rule}}

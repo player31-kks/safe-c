@@ -2,7 +2,9 @@
 // compiler made up for a bounds check covers exactly its operand, so a
 // parenthesized operand must not make it look like a written cast (lz4 port,
 // repros 01 and 02). Written casts with a parenthesized operand stay refused.
-// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %s
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify=accepted %s
+// RUN: %clang -fsafe-c -fsyntax-only -DWRITTEN -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// accepted-no-diagnostics
 
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +25,9 @@ void cast_in_arg(struct st *s, const BYTE *__counted_by(n) p, size_t n) {
   memcpy((BYTE *)s->mem32 + s->memsize, p, n);
 }
 
+#ifdef WRITTEN
 int written_cast_paren_operand(struct a *p) {
-  struct b *q = (struct b *)(p); // expected-error {{a pointer cast has no ownership rule}} expected-error {{a pointer conversion between different types has no ownership rule}}
+  struct b *q = (struct b *)(p); // expected-error {{pointers to the same memory}}
   return q->y;
 }
+#endif
