@@ -427,6 +427,8 @@ or not a test covers it. The bounds checks stay in the build you ship. ASan is s
 
 ## Evidence
 
+Projects outside this one are listed in [Who uses Safe C and Safe C++](adopters.md).
+
 | Test | Result |
 |---|---|
 | Real CVEs (Magma benchmark), written as Safe C ([tests](../clang/utils/safe-c/cve)) | 21 of 21 bugs blocked, fixed versions run |

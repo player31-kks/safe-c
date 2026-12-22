@@ -43,6 +43,8 @@ Or the [installer script](https://safe-c-project.github.io/docs/install/), or a 
 
 ## Quotes and testimonials
 
+*"It's awesome. Yep, it gives you Rust-like safety guarantees using regular C code and annotations, so the code can still compile with any C compiler. The overhead is minimal."* [Frank Denis](https://x.com/jedisct1/status/2134967974297542921), author of libsodium
+
 *"safecc uncovered 3 bugs after few hours annotating my code."* [Zabrane](https://github.com/safe-c-project/safe-c/issues/69#issuecomment-7457656270)
 
 *"I think this is very very promising and I found some problems in our code!"* [Martin Webrant](https://github.com/safe-c-project/safe-c/issues/79#issuecomment-7514944132), running `safec++` on his team's codebase
@@ -58,6 +60,7 @@ Or the [installer script](https://safe-c-project.github.io/docs/install/), or a 
 - [Adopting Safe C++](https://safe-c-project.github.io/docs/adoption-cxx/) and [Adopting Safe C](https://safe-c-project.github.io/docs/adoption/)
 - Rules for [Safe C++](https://safe-c-project.github.io/docs/safe-cxx-rules/) and [Safe C](https://safe-c-project.github.io/docs/rules/): what is refused and what to write instead
 - [Evidence](https://safe-c-project.github.io/docs/evidence/): CVEs blocked, attack rounds, Lean proofs, real libraries ported
+- [Who uses it](https://safe-c-project.github.io/docs/adopters/): projects outside this one
 - [Compared to Fil-C, P3390 and others](https://safe-c-project.github.io/docs/comparison/)
 - [FAQ](https://safe-c-project.github.io/docs/faq/)
 - [Discord](https://discord.gg/4ncnTQExnV): questions, ports in progress, ideas
