@@ -7,6 +7,21 @@
 #error "safe-cxx-std needs C++17 or later"
 #endif
 
+// The keywords -fsafe-cxx defines. Any other compiler needs this header to
+// build a file that uses them: there they expand to nothing, and
+// `__unsafe { ... }` is an ordinary block. safec.h does the same for C.
+#ifndef __SAFE_CXX__
+#ifndef __unsafe
+#define __unsafe
+#endif
+#ifndef __bounds_proven
+#define __bounds_proven
+#endif
+#ifndef __bounds_unproven
+#define __bounds_unproven
+#endif
+#endif
+
 // SAFE_CXX_VOUCHED marks a function or class whose body is trusted and that
 // checked code may call: the reviewer of this header vouches for it, as for
 // an __unsafe function in a checked file. It must be on the first declaration.

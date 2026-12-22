@@ -79,7 +79,10 @@ jobs:
           for cxx in g++ clang++; do for std in 17 20 23; do for h in safe-cxx-std/safe/*.hpp; do
             echo "#include \"$PWD/$h\"" | $cxx -std=c++$std -Wall -Werror -fsyntax-only -x c++ - ||
               { echo "$h does not build with $cxx -std=c++$std"; exit 1; }
-          done; done; done
+          done
+          # __unsafe and __bounds_proven, in a file that includes <safe/config.hpp>.
+          $cxx -std=c++$std -Wall -Wextra -Werror -fsyntax-only -isystem safe-cxx-std clang/test/SemaCXX/safe-cxx-other-compilers.cpp
+          done; done
       - name: Lean model (if changed)
         if: github.event_name == 'pull_request'
         run: |
