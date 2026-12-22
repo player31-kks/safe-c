@@ -3048,7 +3048,8 @@ bool CheckCountAttributedDeclAssignments::TraverseUnaryOperator(
   }
 
   if (LHSResult.IsTrackedVar) {
-    assert(!SubExpr->HasSideEffects(SemaRef.Context));
+    // SubExpr may have side effects ('pick(b)->n++'): it is bound to a value
+    // below, so they happen once.
     RegisterDeclAssignment(E, LHSResult, /*SelfAssign*/false);
     if (CurrentDepGroup->skipFlexCheck())
       return true;

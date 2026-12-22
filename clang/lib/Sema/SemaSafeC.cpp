@@ -1533,6 +1533,15 @@ public:
         S.SafeCDiag(I->getExprLoc(), "sync-copy") << C->getType();
     }
   }
+  /// Set, an assignment or a step of LHS, changes a counted pointer or its
+  /// count: its struct must be reached through a plain variable.
+  void checkGroupBase(const Expr *Set, const Expr *LHS, SourceLocation Loc) {
+    const auto *ME = dyn_cast<MemberExpr>(LHS->IgnoreParens());
+    if (ME && (ME->getMemberDecl()->hasAttr<DependerDeclsAttr>() ||
+               ME->getType()->getAs<CountAttributedType>()) &&
+        !groupPart(Set).Base)
+      S.SafeCDiag(Loc, "count-group-base");
+  }
   bool VisitBinaryOperator(BinaryOperator *BO) {
     if (BO->isAssignmentOp())
       markWritten(BO->getLHS());
@@ -1552,13 +1561,8 @@ public:
     if (BO->isAssignmentOp() &&
         BO->getLHS()->getType()->isPointerTypeWithBounds())
       checkOrder(BO->getLHS(), BO->getRHS(), BO->getOperatorLoc());
-    if (BO->isAssignmentOp()) {
-      const auto *ME = dyn_cast<MemberExpr>(BO->getLHS()->IgnoreParens());
-      if (ME && (ME->getMemberDecl()->hasAttr<DependerDeclsAttr>() ||
-                 ME->getType()->getAs<CountAttributedType>()) &&
-          !groupPart(BO).Base)
-        S.SafeCDiag(BO->getOperatorLoc(), "count-group-base");
-    }
+    if (BO->isAssignmentOp())
+      checkGroupBase(BO, BO->getLHS(), BO->getOperatorLoc());
     if (BO->getOpcode() == BO_Comma) {
       SmallVector<const Stmt *, 4> Body;
       flatten(BO, Body);
@@ -2270,6 +2274,8 @@ public:
   }
   bool VisitUnaryOperator(UnaryOperator *UO) {
     VisitUnaryOperatorWrites(UO);
+    if (UO->isIncrementDecrementOp())
+      checkGroupBase(UO, UO->getSubExpr(), UO->getOperatorLoc());
     StringRef Tag;
     if (UO->isIncrementDecrementOp() && inString(UO->getSubExpr()))
       S.SafeCDiag(UO->getOperatorLoc(), "terminator-step");
