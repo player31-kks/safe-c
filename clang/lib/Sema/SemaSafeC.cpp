@@ -736,8 +736,6 @@ std::string clang::safeCDiagCode(DiagnosticIDs &IDs, unsigned ID) {
       return SafeCRule::PointerCast;
     if (G == "safe-c-unchecked-param")
       return SafeCRule::UncheckedCall;
-    if (G == "safe-c-unused-unsafe")
-      return SafeCRule::UnneededUnsafe;
     return std::nullopt;
   }();
   return Rule ? safeCCode(*Rule) : "";

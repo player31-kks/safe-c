@@ -123,8 +123,7 @@ SC(47, Encapsulation, TrustedPromise,
    "a declaration makes a promise nothing checks")
 SC(48, Encapsulation, TurnsOffChecks,
    "this could turn off Safe C's checks")
-SC(49, Encapsulation, UnneededUnsafe,
-   "'__unsafe' turns off checks this code would pass")
+// 49 was an error for an unneeded __unsafe, now a warning. Codes are not reused.
 SC(50, Encapsulation, PrivateField,
    "a private field is used outside the code that keeps its promises")
 SC(51, UndefinedBehavior, UndefinedArithmetic,

@@ -1,5 +1,5 @@
 // '__unsafe' and ownership. On a function it turns ownership checking off (and
-// a function whose body would pass is rejected); a block keeps it on, but may
+// a function whose body would pass gets a warning); a block keeps it on, but may
 // follow an '_Unchecked' pointer. '_Trusted', which these replaced, is gone.
 // Ownership runs only on a file Sema accepted, so each case is its own file.
 // RUN: rm -rf %t && split-file %s %t
@@ -26,10 +26,10 @@ __unsafe void twice(int *_Owned p) {
 
 // The body passes the ownership checks, so the '__unsafe' would only hide
 // later mistakes.
-__unsafe int clean(int a) { return a + 1; } // expected-error {{'clean' is '__unsafe', which turns off its ownership checks, but its body passes them; keep them on: remove '__unsafe' from the function and put only the lines that need it in an '__unsafe { }' block}}
+__unsafe int clean(int a) { return a + 1; } // expected-warning {{'clean' is '__unsafe', which turns off its ownership checks, but its body passes them; keep them on: remove '__unsafe' from the function and put only the lines that need it in an '__unsafe { }' block}}
 
 // Following an '_Unchecked' pointer is all this one does: a block does that.
-__unsafe int up_value(const struct tree *t) { // expected-error {{'up_value' is '__unsafe', which turns off its ownership checks, but its body passes them}}
+__unsafe int up_value(const struct tree *t) { // expected-warning {{'up_value' is '__unsafe', which turns off its ownership checks, but its body passes them}}
   const struct tree *_Unchecked _Nullable u = t->up;
   return u ? u->v : 0;
 }
@@ -46,6 +46,12 @@ __unsafe __attribute__((no_thread_safety_analysis)) void lock_twice(int *_Owned 
   free(p); // expected-note {{'p' is freed here}}
   free(p); // expected-error {{'p' is freed after it was freed}}
 }
+
+// The warning can be turned off like any other.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-unsafe"
+__unsafe int quiet(int a) { return a + 1; }
+#pragma clang diagnostic pop
 
 //--- block.c
 void free(void *_Nullable);

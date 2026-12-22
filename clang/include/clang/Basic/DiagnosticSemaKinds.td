@@ -13666,6 +13666,11 @@ def warn_safe_c_unused_unsafe : Warning<
   "%select{unsafe block|unsafe function}0 contains nothing Safe C would "
   "reject; remove '__unsafe' so the code stays checked">,
   InGroup<SafeCUnusedUnsafe>;
+def warn_safe_c_unneeded_unsafe_function : Warning<
+  "%0 is '__unsafe', which turns off its ownership checks, but its body passes "
+  "them; keep them on: remove '__unsafe' from the function and put only the "
+  "lines that need it in an '__unsafe { }' block">,
+  InGroup<SafeCUnusedUnsafe>;
 def remark_safe_c_unsafe_region : Remark<
   "%select{unsafe block|unsafe function}0: Safe C rules are not enforced here">,
   InGroup<SafeCUnsafe>;

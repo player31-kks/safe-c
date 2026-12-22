@@ -20,10 +20,10 @@ declarations are taken as the library's contract.
 - **A function**, `__unsafe int f(...) { ... }`: the same for the whole body, and its ownership is not checked either;
   its callers are held to its signature. Only such a function may be called with arguments to `...`, have an
   `_Empties` owner out parameter with a body, or be a signal handler that calls more than `write` and `_exit`.
-  A function marked `__unsafe` whose body would pass the ownership checks is an error: put only the lines that need
+  A function marked `__unsafe` whose body would pass the ownership checks gets a warning (`-Wunused-unsafe`): put only the lines that need
   it in an `__unsafe { }` block, so later edits to the function stay checked.
 - **Except:** a function whose `__unsafe` allows an attribute that needs it (`no_sanitize`, as in
-  `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the error above does not apply
+  `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the warning above does not apply
   to it.
 
 ## 0. What is in the language

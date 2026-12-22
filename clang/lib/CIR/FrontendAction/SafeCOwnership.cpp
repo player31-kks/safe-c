@@ -5191,7 +5191,7 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
               "'" + FD->getNameAsString() + "' was not checked: it has no CIR");
 
   // A function's '__unsafe' turns its ownership checks off. One whose body
-  // would pass them anyway is rejected, so a function that only needed a cast
+  // would pass them anyway gets a warning, so a function that only needed a cast
   // does not silently lose them for every later edit. The trials run after
   // every checked function, which may rely on an '__unsafe' callee.
   SmallVector<std::pair<const FunctionDecl *, bool>, 8> Passed;
@@ -5208,12 +5208,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
     if (!Clean || FileRules::signatureNeedsUnsafe(Def) ||
         R.ReliesOnUnsafe.contains(Def))
       continue;
-    R.error(Def->getLocation(), SafeCRule::UnneededUnsafe,
-            "'" + Def->getNameAsString() +
-                "' is '__unsafe', which turns off its ownership checks, but "
-                "its body passes them; keep them on: remove '__unsafe' from "
-                "the function and put only the lines that need it in an "
-                "'__unsafe { }' block");
+    R.S.Diag(Def->getLocation(), diag::warn_safe_c_unneeded_unsafe_function)
+        << Def;
   }
   // Sema left this report to now (see InitializeSema): the blocks that only
   // follow '_Unchecked' pointers have just been marked used.
