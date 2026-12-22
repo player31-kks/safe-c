@@ -5,7 +5,7 @@
 // RUN: %clang_cc1 -triple aarch64-linux-gnu -fsafe-c -fbounds-safety -fsyntax-only -verify %t/ok.c
 // RUN: not %clang_cc1 -triple arm64-apple-macos14 -fsafe-c -fbounds-safety -fsyntax-only %t/bad.c 2>&1 | FileCheck %t/bad.c
 // RUN: not %clang_cc1 -triple x86_64-linux-gnu -fsafe-c -fbounds-safety -fsyntax-only %t/ok.c 2>&1 | FileCheck --check-prefix=X86 %s
-// X86: refused because instructions are checked only for 64-bit ARM so far
+// X86: refused because on x86-64 only a single 'cpuid' or 'xgetbv' is allowed
 
 //--- ok.c
 // expected-no-diagnostics

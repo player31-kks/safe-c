@@ -2827,7 +2827,8 @@ void FunctionCheck::store(cir::StoreOp Op) {
       return fail("a '_View' with several pointers keeps them while it is behind a "
                   "pointer; only its numbers change, or pass the pointer to change");
     if (!X.Pointer) {
-      if (ownersIn(T)) {
+      // The results of an allowed asm statement are all integers.
+      if (ownersIn(T) && !V.getDefiningOp<cir::InlineAsmOp>()) {
         auto C = V.getDefiningOp<cir::ConstantOp>();
         if (!C || !constantOk(C.getValue(), T))
           return fail("this copies a struct that owns memory; fill it field by "
@@ -4295,10 +4296,16 @@ void FunctionCheck::operation(mlir::Operation *Op) {
     }
     return;
   }
-  // Sema allowed it (isSafeCEmptyAsm, whySafeCAsmRefused): it computes an integer
-  // from integers, or with no instructions only looks at a pointer.
+  // Sema allowed it (whySafeAsmRefused): it computes integers from integers, or
+  // with no instructions only looks at a pointer. Several results are a record.
   if (auto A = mlir::dyn_cast<cir::InlineAsmOp>(Op);
-      A && llvm::all_of(A->getResultTypes(), llvm::IsaPred<cir::IntType>) &&
+      A && llvm::all_of(A->getResultTypes(),
+                        [](mlir::Type T) {
+                          auto R = mlir::dyn_cast<cir::RecordType>(T);
+                          return mlir::isa<cir::IntType>(T) ||
+                                 (R && llvm::all_of(R.getMembers(),
+                                                    llvm::IsaPred<cir::IntType>));
+                        }) &&
       (A.getAsmString().empty() ||
        llvm::none_of(A->getOperandTypes(), isPtr))) {
     for (auto [I, X] : llvm::enumerate(A->getOperands())) {

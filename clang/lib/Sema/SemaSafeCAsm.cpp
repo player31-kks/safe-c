@@ -27,6 +27,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include <utility>
 
 using namespace clang;
 
@@ -94,6 +95,7 @@ class Checker {
   const ASTContext &Ctx;
   const SafeCAsm &A;
   SmallVector<Operand, 4> Operands;
+  const std::string AsmText;
   std::string Why;
   bool WroteShared = false; // an output that may share an input's register
 
@@ -309,25 +311,123 @@ class Checker {
     return true;
   }
 
+  /// x86-64: one 'cpuid' or 'xgetbv'. Both use registers they do not name, so
+  /// each one read needs an input and each one written an output or a clobber:
+  /// the compiler may be keeping a pointer in one that is left out.
+  std::string x86() {
+    StringRef Name = StringRef(AsmText).trim();
+    // <cpuid.h> keeps rbx, and returns ebx in operand 1. The other registers
+    // are all outputs or clobbers, so operand 1 is not one of them.
+    bool KeepsRbx = Name == "xchg{q|}  {%%|}rbx,%q1\n  cpuid\n"
+                            "  xchg{q|}  {%%|}rbx,%q1";
+    if (KeepsRbx)
+      Name = "cpuid";
+    bool Cpuid = Name == "cpuid";
+    if (!Cpuid && Name != "xgetbv")
+      return "on x86-64 only a single 'cpuid' or 'xgetbv' is allowed";
+    if (A.NumLabels)
+      return "it can jump to a label";
+    const StringRef Regs = "abcd";
+    const StringRef Reads = Cpuid ? "ac" : "c", Writes = Cpuid ? "abcd" : "ad";
+    auto Reg = [](char C) { return ("'e" + Twine(C) + "x'").str(); };
+    bool In[4] = {}, Out[4] = {};
+    SmallVector<size_t, 4> OutReg;
+    SmallVector<const VarDecl *, 4> OutVars;
+    for (auto [I, E] : llvm::enumerate(A.Exprs)) {
+      bool Output = I < A.NumOutputs;
+      std::string Text = text(A.Constraints[I]);
+      StringRef C = Text;
+      bool ReadWrite = Output && C.consume_front("+");
+      size_t N = StringRef::npos;
+      if (!Output || ReadWrite || C.consume_front("=")) {
+        unsigned Tied;
+        if (!Output && !C.getAsInteger(10, Tied) && Tied < OutReg.size())
+          N = OutReg[Tied];
+        else if (KeepsRbx && (I == 1 || C == "b"))
+          N = I == 1 && Text == "=r" ? 1 : StringRef::npos;
+        else if (C.size() == 1)
+          N = Regs.find(C[0]);
+      }
+      if (N == StringRef::npos)
+        return "constraint '" + Text +
+               "' is not supported; name the register: \"a\", \"b\", \"c\" or "
+               "\"d\"";
+      if (!plain(E, Output))
+        return Output ? "an output is not a local integer variable; write to "
+                        "one, then assign from it"
+                      : "an input is not a local integer variable or a "
+                        "constant; copy it to a local variable first";
+      if (Output) {
+        if (E->getType()->isBooleanType() || E->getType()->isEnumeralType())
+          return "an output is a bool or an enum; use an integer variable";
+        const VarDecl *VD = localVar(E->IgnoreParens());
+        if (llvm::is_contained(OutVars, VD))
+          return "two of its outputs are the same variable";
+        OutVars.push_back(VD);
+        OutReg.push_back(N);
+        if (!Writes.contains(Regs[N]))
+          return ("'" + Name + "' does not set " + Reg(Regs[N])).str();
+        if (std::exchange(Out[N], true))
+          return Reg(Regs[N]) + " is an output twice";
+      }
+      if (!Output || ReadWrite) {
+        if (!Reads.contains(Regs[N]))
+          return ("'" + Name + "' does not read " + Reg(Regs[N])).str();
+        if (std::exchange(In[N], true))
+          return Reg(Regs[N]) + " is an input twice";
+        if (Ctx.getTypeSize(E->getType()) < 32)
+          return "the input in " + Reg(Regs[N]) + " has fewer than 32 bits";
+      }
+    }
+    for (Expr *E : A.Clobbers) {
+      std::string Text = text(E);
+      StringRef C = Text;
+      if (C == "memory" || C == "cc")
+        continue;
+      C.consume_front("%");
+      size_t N = C.size() == 3 && (C[0] == 'e' || C[0] == 'r') && C[2] == 'x'
+                     ? Regs.find(C[1])
+                     : StringRef::npos;
+      if (N == StringRef::npos || !Writes.contains(Regs[N]) ||
+          (KeepsRbx && N == 1))
+        return "it names the register '" + Text + "'";
+      Out[N] = true;
+    }
+    for (size_t N = 0; N < Regs.size(); ++N) {
+      if (Reads.contains(Regs[N]) && !In[N])
+        return ("'" + Name + "' reads " + Reg(Regs[N]) +
+                ", which has no input; give it one, such as 0")
+            .str();
+      if (Writes.contains(Regs[N]) && !Out[N])
+        return ("'" + Name + "' changes " + Reg(Regs[N]) +
+                ", which is not an output or a clobber")
+            .str();
+    }
+    return "";
+  }
+
 public:
-  Checker(const ASTContext &Ctx, const SafeCAsm &A) : Ctx(Ctx), A(A) {}
+  Checker(const ASTContext &Ctx, const SafeCAsm &A)
+      : Ctx(Ctx), A(A), AsmText(text(A.AsmString)) {}
 
   std::string check() {
-    if (!Ctx.getTargetInfo().getTriple().isAArch64())
-      return "instructions are checked only for 64-bit ARM so far";
+    const llvm::Triple &T = Ctx.getTargetInfo().getTriple();
+    if (T.getArch() == llvm::Triple::x86_64)
+      return x86();
+    if (!T.isAArch64())
+      return "instructions are checked only for 64-bit ARM and x86-64 so far";
     if (!operands())
       return Why;
-    std::string Text = text(A.AsmString);
     // Neither ';' (a comment on Apple targets, a separator elsewhere) nor '$',
     // '{' and '|' (special to LLVM) are in the list.
-    for (char C : Text)
+    for (char C : AsmText)
       if (!isLowercase(C) && !isDigit(C) &&
           !StringRef("% \t\n,.#[]_-").contains(C) && !isUppercase(C))
         return ("'" + Twine(C) + "' is not supported in it" +
                 (C == ';' ? "; separate instructions with '\\n'" : ""))
             .str();
     SmallVector<StringRef, 4> Lines;
-    StringRef(Text).split(Lines, '\n');
+    StringRef(AsmText).split(Lines, '\n');
     for (StringRef L : Lines)
       if (!L.trim().empty() && !statement(L.trim()))
         return Why;
@@ -344,8 +444,7 @@ public:
 /// across it: a fence (asm volatile("" ::: "memory")) or a value barrier
 /// (asm("" : "+r"(x))). The operands are local variables in registers, so
 /// nothing is evaluated here that the other checks would miss. There is at most
-/// one output (ClangIR returns several in a struct, which the ownership check
-/// has no rule for), and it has to be "+r" on an integer: "=r" would store a
+/// one output, and it has to be "+r" on an integer: "=r" would store a
 /// register's old contents, or with a tied input assign a variable (a
 /// '__counted_by' length) unchecked.
 static bool emptyAsmAllowed(const ASTContext &Ctx, const SafeCAsm &A) {

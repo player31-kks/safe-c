@@ -5,6 +5,9 @@
 // RUN: %clang -target arm64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/ok.c
 // RUN: %clang -target arm64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/bad.c
 // RUN: %clang -target arm64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/owner.c
+// RUN: %clang -target x86_64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/x86-ok.c
+// RUN: %clang -target x86_64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/x86-bad.c
+// RUN: %clang -target x86_64-apple-macos14 -fsafe-c -fsyntax-only -Xclang -verify %t/x86-owner.c
 
 //--- ok.c
 // expected-no-diagnostics
@@ -64,4 +67,45 @@ int leak(void) {
   int r;
   __asm__("mov %w0, #1" : "=r"(r));
   return r; // expected-error {{}}
+}
+
+//--- x86-ok.c
+// Several outputs, next to an owner.
+// expected-no-diagnostics
+#include <safec.h>
+#include <stdlib.h>
+unsigned leaf(unsigned n) {
+  unsigned *__single _Owned _Nullable p = malloc(sizeof *p);
+  if (!p)
+    return 0;
+  unsigned a = n, b, c = 0, d;
+  __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+  *p = a ^ b ^ c ^ d;
+  unsigned r = *p;
+  free(p);
+  return r;
+}
+
+//--- x86-bad.c
+// expected-note@* {{errors above stopped the ownership check}}
+#include <safec.h>
+int third_output(int *__counted_by(4) p) __bounds_proven {
+  unsigned a = 0, b = 0, c = 0, d = 1;
+  __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+  return p[d]; // expected-error {{cannot prove 'd < 4'}} expected-note {{check it first}}
+}
+int length(int *__counted_by(n) p, unsigned n) {
+  unsigned a = 0, c = 0, d;
+  __asm__("cpuid" : "+a"(a), "=b"(n), "+c"(c), "=d"(d)); // expected-error {{external count of a pointer cannot be used with inline assembly}}
+  return n > 0 ? p[0] : 0;
+}
+
+//--- x86-owner.c
+#include <safec.h>
+#include <stdlib.h>
+unsigned leak(void) {
+  unsigned *__single _Owned _Nullable p = malloc(sizeof *p);
+  unsigned a = 0, b, c = 0, d;
+  __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+  return a; // expected-error {{}}
 }
