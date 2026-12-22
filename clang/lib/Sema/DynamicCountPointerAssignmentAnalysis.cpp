@@ -18,6 +18,7 @@
 #include "clang/AST/IgnoreExpr.h"
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/Type.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Sema/SafeCRules.h"
@@ -2314,8 +2315,8 @@ Sema::DependentValuesMap getDependentInits(Sema &SemaRef,
     Expr *Init;
     if (VD && VD->hasInit()) {
       Init = VD->getInit();
-    } else if (FD && ILE && FD->getFieldIndex() < ILE->getNumInits()) {
-      Init = ILE->getInit(FD->getFieldIndex());
+    } else if (FD && ILE && safec::initIndex(FD) < ILE->getNumInits()) {
+      Init = ILE->getInit(safec::initIndex(FD));
     } else {
       // Assume zero-init when there is no initializer.
       Init = new (SemaRef.Context) ImplicitValueInitExpr(D->getType());
@@ -2403,10 +2404,15 @@ bool diagnoseDynamicCountVarInit(Sema &SemaRef, SourceLocation Loc,
     }
 
     bool HadError = false;
+    unsigned Slot = 0;
     for (const auto *FD : RD->fields()) {
+      // (An InitListExpr has no entry for one.)
+      if (FD->isUnnamedBitField())
+        continue;
       Expr *ChildInit = nullptr;
-      if (ILE && FD->getFieldIndex() < ILE->getNumInits())
-        ChildInit = ILE->getInit(FD->getFieldIndex());
+      if (ILE && Slot < ILE->getNumInits())
+        ChildInit = ILE->getInit(Slot);
+      ++Slot;
       HadError |= diagnoseDynamicCountVarInit(
           SemaRef, GetChildLoc(ChildInit),
           Designator.concat(llvm::Twine('.').concat(FD->getName())),
@@ -2593,8 +2599,8 @@ bool diagnoseRecordInitsImpl(
             return;
           assert(isa<FieldDecl>(DepDeclInfo.getDecl()));
           const auto *DepField = cast<FieldDecl>(DepDeclInfo.getDecl());
-          assert(DepField->getFieldIndex() < IL->getNumInits());
-          if (!isNullPtrInit(DepField->getFieldIndex(), SemaRef.Context)) {
+          assert(safec::initIndex(DepField) < IL->getNumInits());
+          if (!isNullPtrInit(safec::initIndex(DepField), SemaRef.Context)) {
             SourceLocation Loc = IsImplicitInitExpr ? IL->getEndLoc() : Init->getExprLoc();
             SemaRef.Diag(Loc, diag::warn_bounds_safety_initlist_range_partial_null)
             << IsImplicitInitExpr << FD << FD->getType() << DepExp;
@@ -2683,6 +2689,8 @@ Expr *CheckCountAttributedDeclAssignments::HandleInitListExpr(
     unsigned InitIndex = 0;
     llvm::SmallVector<OpaqueValueExpr *, 4> MateredExprs;
     for (auto FD : RD->fields()) {
+      if (FD->isUnnamedBitField()) // has no entry in IL
+        continue;
       assert(InitIndex < IL->getNumInits());
       unsigned CurrInitIndex = InitIndex;
       Expr *Init = IL->getInit(InitIndex++);

@@ -1514,8 +1514,9 @@ public:
     if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
         RD && isPrivateRecord(RD))
       for (const FieldDecl *F : RD->fields()) {
-        const Expr *I = F->getFieldIndex() < L->getNumInits()
-                            ? L->getInit(F->getFieldIndex())
+        const unsigned Slot = safec::initIndex(F);
+        const Expr *I = !F->isUnnamedBitField() && Slot < L->getNumInits()
+                            ? L->getInit(Slot)
                             : nullptr;
         if (I && !isa<ImplicitValueInitExpr>(I)) {
           S.SafeCDiag(I->getBeginLoc(), "private-field") << F << RD;

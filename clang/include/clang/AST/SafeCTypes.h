@@ -17,6 +17,7 @@
 namespace clang {
 class Decl;
 class Expr;
+class FieldDecl;
 class FunctionDecl;
 class ParmVarDecl;
 class ValueDecl;
@@ -35,6 +36,10 @@ bool sharedGlobal(const VarDecl *VD);
 /// Reading the pointer in the lvalue E traps if it is null: a non-null field,
 /// element or global may not have been set yet. Not in '__unsafe' code.
 bool readIsNullChecked(const ASTContext &Ctx, const Expr *E);
+
+/// Where F's initializer is in its struct's InitListExpr, which has no entry
+/// for a bit-field with no name ('unsigned : 0;'), as getFieldIndex counts.
+unsigned initIndex(const FieldDecl *F);
 
 /// A global that names a CPU register ('register long sp asm("rsp");').
 bool isRegisterVariable(const VarDecl *VD);

@@ -406,6 +406,16 @@ bool readIsNullChecked(const ASTContext &Ctx, const Expr *E) {
            : isa<ArraySubscriptExpr>(E->IgnoreParens());
 }
 
+unsigned initIndex(const FieldDecl *F) {
+  unsigned Unnamed = 0;
+  for (const FieldDecl *Before : F->getParent()->fields()) {
+    if (Before == F)
+      break;
+    Unnamed += Before->isUnnamedBitField();
+  }
+  return F->getFieldIndex() - Unnamed;
+}
+
 bool isRegisterVariable(const VarDecl *VD) {
   return VD->getStorageClass() == SC_Register && VD->isFileVarDecl() &&
          VD->hasAttr<AsmLabelAttr>();

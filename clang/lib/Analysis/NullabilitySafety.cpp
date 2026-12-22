@@ -2174,11 +2174,13 @@ public:
       return;
     auto FI = RD->field_begin();
     for (unsigned I = 0, N = ILE->getNumInits(); I < N && FI != RD->field_end();
-         ++I, ++FI) {
+         ++FI) {
       const FieldDecl *FD = *FI;
+      if (FD->isUnnamedBitField()) // has no entry in the list
+        continue;
+      const Expr *Init = ILE->getInit(I++);
       if (!FD->getType()->isPointerType())
         continue;
-      const Expr *Init = ILE->getInit(I);
       if (Reporting) {
         NullabilityEvidence Kind =
             classifyEvidence(Init, isProvablyNonnull(Init));
