@@ -4341,7 +4341,13 @@ void FunctionCheck::operation(mlir::Operation *Op) {
       return;
     Vals[Res].Table = D && R.mine(D) && R.isTable(D->getType());
     Vals[Res].ThreadLocal = D && D->getTLSKind();
-    if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) && ownersIn(pointee(Res.getType())))
+    // Nothing here knows an opaque struct's fields, so only its address is
+    // used, and a pointer to 'const' can't free or change it.
+    const bool OpaqueConst = D && D->getType().isConstQualified() &&
+                             D->getType()->isIncompleteType() &&
+                             !D->getType()->isArrayType();
+    if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) &&
+        !OpaqueConst && ownersIn(pointee(Res.getType())))
       fail(SafeCRule::NoOwnershipRule, "this global holds pointers");
     return;
   }
