@@ -1,20 +1,20 @@
 # id|right reason (yes, no: refused by an unrelated rule, nobug: the code is valid C++)|first error message, or accepted
-A01|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+A01|yes|stack memory associated with local variable 'x' is returned [SCX0215]
 A02|yes|returning a class that holds a reference, pointer, view or iterator and doesn't declare lifetime parameters is not allowed; the checker cannot tell how long that borrow lives [SCX0180]
-A03|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
-A04|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
-A05|yes|stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
-A06|yes|allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]
-A07|yes|allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]
+A03|yes|stack memory associated with local variable 'x' is returned [SCX0215]
+A04|yes|stack memory associated with local variable 'x' is returned [SCX0215]
+A05|yes|stack memory associated with local variable 'x' is returned [SCX0215]
+A06|yes|allocated object does not live long enough [SCX0004]
+A07|yes|allocated object does not live long enough [SCX0004]
 A08|no|'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]
-A09|yes|allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]
+A09|yes|allocated object does not live long enough [SCX0004]
 A10|no|'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]
-A11|yes|allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]
-A12|yes|the result of '*p' points into 'u', which a later call may move or free before the result of '*p' is used
-A13|yes|'p' points into 'v', which a later call may move or free before 'p' is used
-A14|yes|the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used
-A15|yes|the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used
-A16|yes|the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used
+A11|yes|allocated object does not live long enough [SCX0004]
+A12|yes|the result of '*p' points into 'u', which a later call may move or free before the result of '*p' is used [SCX0004]
+A13|yes|'p' points into 'v', which a later call may move or free before 'p' is used [SCX0004]
+A14|yes|the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]
+A15|yes|the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]
+A16|yes|the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]
 A17|nobug|accepted
-A18|yes|the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used
+A18|yes|the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]
 F1|yes|'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]

@@ -12,6 +12,7 @@
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
 #include "TreeTransform.h"
+#include "SemaSafeCXX.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -1134,7 +1135,8 @@ static void handleSafeCXXThreadAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
           S.getSourceManager().getExpansionLoc(AL.getLoc()))) {
     S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
         << "[[clang::thread_access]] in checked code"
-        << "state it for a library class in the library's API notes";
+        << "state it for a library class in the library's API notes"
+        << safeCXXCode(SafeCXXRule::TrustAttribute);
     return;
   }
   D->addAttr(::new (S.Context) SafeCXXThreadAttr(S.Context, AL, Kind));
@@ -1161,7 +1163,8 @@ static void handleSafeCXXEffectAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
           S.getSourceManager().getExpansionLoc(AL.getLoc()))) {
     S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
         << "[[clang::safe_cxx_effect]] in checked code"
-        << "state it for a library method in the library's API notes";
+        << "state it for a library method in the library's API notes"
+        << safeCXXCode(SafeCXXRule::TrustAttribute);
     return;
   }
   D->addAttr(::new (S.Context) SafeCXXEffectAttr(S.Context, AL, Kind));
@@ -1176,7 +1179,8 @@ static void handleTrustedInterfaceAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
     S.Diag(AL.getLoc(), diag::err_safe_cxx_banned)
         << "[[clang::trusted_interface]] in checked code"
         << "state it in the library's header or API notes "
-           "(TrustedInterface: true)";
+           "(TrustedInterface: true)"
+        << safeCXXCode(SafeCXXRule::TrustAttribute);
     return;
   }
   D->addAttr(::new (S.Context) TrustedInterfaceAttr(S.Context, AL));

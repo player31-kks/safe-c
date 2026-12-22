@@ -17,10 +17,10 @@ const cstr = (lits: string) =>
   [...lits.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join("")
     .replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
 
-type Entry = { num: number; code: string; name: string; error: string; notes: string[]; doc: string; unsafeSubject: boolean };
+type Entry = { num: number; rule: string; code: string; name: string; error: string; notes: string[]; doc: string; unsafeSubject: boolean };
 const def = readFileSync(defPath, "utf8");
 const lit = String.raw`(?:"(?:[^"\\]|\\.)*"\s*)+`;
-const re = new RegExp(String.raw`((?:^//[^\n]*\n)*)^SCX\(\s*(\d+)\s*,\s*(\w+)\s*,\s*(${lit}),\s*(${lit})\)`, "gm");
+const re = new RegExp(String.raw`((?:^//[^\n]*\n)*)^SCX\(\s*(\d+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*(${lit}),\s*(${lit})\)`, "gm");
 const entries: Entry[] = [];
 const problems: string[] = [];
 for (const m of def.matchAll(re)) {
@@ -29,8 +29,8 @@ for (const m of def.matchAll(re)) {
   const doc = [...m[1].matchAll(/^\/\/ doc: ?(.*)$/gm)].map((d) => d[1]).join(" ");
   // "// unsafe-subject" marks a rule about code that is already __unsafe: only its fixes may name __unsafe.
   const unsafeSubject = /^\/\/ unsafe-subject$/m.test(m[1]);
-  entries.push({ num, code: "SCX" + String(num).padStart(4, "0"), name: m[3], error: cstr(m[4]),
-    notes: cstr(m[5]).split("\n").filter(Boolean), doc, unsafeSubject });
+  entries.push({ num, rule: m[3], code: "SCX" + String(num).padStart(4, "0"), name: m[4], error: cstr(m[5]),
+    notes: cstr(m[6]).split("\n").filter(Boolean), doc, unsafeSubject });
 }
 // Every SCX( line must have parsed: a typo would otherwise drop a code from the doc without a word.
 const lines = (def.match(/^SCX\(/gm) ?? []).length;
@@ -48,6 +48,14 @@ for (const e of entries) {
   if (/-fsafe-cxx|-fno-|not Safe C\+\+/.test(notes) || (!e.unsafeSubject && /__unsafe/.test(notes)))
     problems.push(`${e.code} suggests __unsafe, a flag or a file outside Safe C++`);
 }
+
+// The safety rules, and the codes under each. A rule nothing enforces is a rule the page should not claim.
+const rules = [...readFileSync(join(root, "clang/include/clang/Sema/SafetyRules.def"), "utf8").matchAll(
+  new RegExp(String.raw`^SAFETY_RULE\((\d+),\s*(\w+),\s*(${lit}),\s*(${lit})\)`, "gm"))]
+  .map((m) => ({ num: Number(m[1]), name: m[2], title: cstr(m[3]), text: cstr(m[4]) }));
+if (rules.length < 11) problems.push(`only ${rules.length} safety rules parsed`);
+for (const e of entries) if (!rules.some((r) => r.name === e.rule)) problems.push(`${e.code} names no safety rule: ${e.rule}`);
+for (const r of rules) if (!entries.some((e) => e.rule === r.name)) problems.push(`no code enforces rule ${r.num}, ${r.title}`);
 
 // Every code needs a bad/ program that is refused with it, or the rule could stop firing unnoticed. An expect line
 // quotes part of the message, so look for a run of the message's fixed text (or the code itself) in those lines.
@@ -102,6 +110,8 @@ for (const e of [...entries].sort((a, b) => a.num - b.num)) {
   const [what, ...why] = show(e.error).split("; ");
   out.push(`## ${e.code}: ${what}`, "", "```", `error: ${show(e.error)} [${e.code}]`,
     ...e.notes.map((n) => `note: ${show(n)}`), "```", "");
+  const rule = rules.find((r) => r.name === e.rule);
+  if (rule) out.push(`**Rule ${rule.num}, ${rule.title}:** ${rule.text}`, "");
   out.push(`**Why:** ${why.join("; ")}.${e.doc ? " " + e.doc : ""}`, "");
   out.push("**Fixes:**", "", ...e.notes.map((n) => `- ${show(n).replace(/^or /, "")}`), "");
   const ex = examples.get(e.code);

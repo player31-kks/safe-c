@@ -1,4 +1,4 @@
-// expect: temporary object does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+// expect: temporary object does not live long enough [SCX0215]
 #include <iterator>
 #include <string>
 #include <string_view>

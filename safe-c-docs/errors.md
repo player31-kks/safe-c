@@ -15,6 +15,8 @@ note: pass the object once
 note: or copy what the call needs into a local first
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** a write through it could change or free what … refers to.
 
 **Fixes:**
@@ -49,6 +51,8 @@ error: this iterator may not come from the container the call works on; the call
 note: take the iterator from the same container, by name, in this call
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** the call could walk past that container's end.
 
 **Fixes:**
@@ -62,6 +66,8 @@ error: this range's two iterators may come from different containers; a loop fro
 note: take both ends from the same container: v.begin(), v.end()
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** a loop from one to the other could run off the end.
 
 **Fixes:**
@@ -74,6 +80,8 @@ note: take both ends from the same container: v.begin(), v.end()
 error: this call may change or free memory that a borrow still in use points into; the borrow would dangle after it [SCX0004]
 note: take the borrow again after the call
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** the borrow would dangle after it.
 
@@ -119,6 +127,8 @@ note: return a reference, to borrow the object itself
 note: or return only what the class borrows
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the object can die before the view does.
 
 **Fixes:**
@@ -132,6 +142,8 @@ note: or return only what the class borrows
 error: this returns the view object a reference parameter refers to, not what the view borrows; callers keep only the borrowed data alive [SCX0006]
 note: return a copy of the value instead
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** callers keep only the borrowed data alive.
 
@@ -182,6 +194,8 @@ error: this view class field points into the object itself; a view class is copi
 note: store an index instead
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a view class is copied freely, and a copy would point into the old object.
 
 **Fixes:**
@@ -194,6 +208,8 @@ note: store an index instead
 error: this stores in a [[clang::lifetime(p)]] field a borrow the constructor's [[clang::lifetimes]] does not bind to p; callers would not keep it alive [SCX0008]
 note: bind the parameter it comes from to p: [[clang::lifetimes(p = arg)]]
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** callers would not keep it alive.
 
@@ -208,6 +224,8 @@ error: this returns a borrow the function's [[clang::lifetimes]] does not bind t
 note: name where it comes from: [[clang::lifetimes(return = arg)]], or (p = arg) for a lifetime parameter p of the result
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** callers would not keep what it points into alive.
 
 **Fixes:**
@@ -220,6 +238,8 @@ note: name where it comes from: [[clang::lifetimes(return = arg)]], or (p = arg)
 error: this variable's destructor may read a borrow of a variable declared after it; on every exit the later variable is destroyed first [SCX0010]
 note: declare what it borrows before it
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** on every exit the later variable is destroyed first.
 
@@ -274,6 +294,8 @@ note: keep views that overlap in separate containers
 note: or store indices
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** a function given the container could write through one while it reads the other.
 
 **Fixes:**
@@ -288,6 +310,8 @@ error: this fills a container of writable views other than one view at a time; o
 note: add each view with push_back, insert, emplace_back or v[i] = view
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** one view could land in several elements.
 
 **Fixes:**
@@ -301,6 +325,8 @@ error: this re-points the caller's view, reference or iterator at a borrow of so
 note: mark the parameter it comes from [[clang::lifetime_capture_by(<the parameter it is stored into>)]]
 note: or return the new view instead, or store a copy
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** callers would not keep it alive.
 
@@ -317,6 +343,8 @@ note: keep the borrow as a reference: declare '…' as [[clang::lifetime(src)]] 
 note: or store an owning type: std::string, std::vector, std::unique_ptr
 note: or store an index into the container it points into
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** Safe C++ needs to know how long it lives. The borrow can be kept when the field is a raw pointer and the class holds only borrows and plain values: the class then has a lifetime parameter, and callers keep what it borrows alive. An older form marks the whole class [[gsl::Pointer]]; code outside the class can then not read the field. A container of views as a field cannot be kept.
 
@@ -358,6 +386,8 @@ note: write each of them
 note: or = delete them
 note: or = default them, if the pointer does not own what it points to
 ```
+
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
 
 **Why:** the compiler's copy copies the pointer, and both destructors free it.
 
@@ -403,6 +433,8 @@ error: field '…' has no default value; a constructor that forgets it leaves ga
 note: give it one: …
 ```
 
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
 **Why:** a constructor that forgets it leaves garbage there.
 
 **Fixes:**
@@ -434,6 +466,8 @@ error: the destructor of '…' can throw; a container would be left holding a de
 note: remove noexcept(false) and report the error another way
 ```
 
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
+
 **Why:** a container would be left holding a destroyed element.
 
 **Fixes:**
@@ -463,6 +497,8 @@ error: '…' is a hand-written copy or move assignment; the library assigns an o
 note: write = default and let each member assign itself
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the library assigns an object to itself, which it may not handle.
 
 **Fixes:**
@@ -475,6 +511,8 @@ note: write = default and let each member assign itself
 error: … in view class '…'; a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own [SCX0019]
 note: keep '…' a plain bundle of references, views, iterators and scalars
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a view class is copied freely, so it holds only borrows and plain values and doesn't run code of its own.
 
@@ -513,6 +551,8 @@ error: '…' names a comparator whose parameters are writable references; the li
 note: take the comparator's parameters by value or const reference
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the library may pass it the same object twice.
 
 **Fixes:**
@@ -525,6 +565,8 @@ note: take the comparator's parameters by value or const reference
 error: parameter '…' holds an __unsafe object whose destructor runs code; the caller destroys it after the callee's locals [SCX0021]
 note: take '…' by reference
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the caller destroys it after the callee's locals.
 
@@ -574,6 +616,8 @@ note: return the new view or iterator instead
 note: or mark the parameters it stores [[clang::lifetime_capture_by(…)]]
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** it could point it at something that dies first.
 
 **Fixes:**
@@ -603,6 +647,8 @@ error: '…' is __unsafe and returns a borrow without saying from what; its body
 note: mark the parameters (or this) it borrows from [[clang::lifetimebound]]
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** its body is not checked, so callers go by its declaration.
 
 **Fixes:**
@@ -617,6 +663,8 @@ note: pass it as a parameter
 note: or make it const
 note: or, for a number, bool or enum shared across threads, use std::atomic<T>
 ```
+
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
 
 **Why:** any function could change it while a caller holds a borrow into it.
 
@@ -649,6 +697,8 @@ note: hold trivially destructible values, strings or library containers of those
 note: or make it a local of main
 ```
 
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
 **Why:** at exit it may read a static that is already destroyed.
 
 **Fixes:**
@@ -664,6 +714,8 @@ note: (a fix written for the code at hand, when the compiler can build one)
 note: keep the reference, view or iterator in a variable of its own
 note: use your own class with [[clang::lifetime_params(a)]], the field marked [[clang::lifetime(a)]] and its constructor marked [[clang::lifetimes(a = arg)]]
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker cannot tell how long that borrow lives.
 
@@ -704,6 +756,8 @@ int main() {
 error: … holds several __unsafe objects whose destructors run code; one's destructor may free what another still borrows [SCX0027]
 note: hold each object in its own std::optional or std::unique_ptr
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** one's destructor may free what another still borrows.
 
@@ -762,6 +816,8 @@ note: (a fix written for the code at hand, when the compiler can build one)
 note: use a standard container, algorithm or other listed alternative
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** the checker does not know what it keeps, changes or frees.
 
 **Fixes:**
@@ -793,6 +849,8 @@ int main() {
 error: raw pointer passed to '…'; it reads or writes through the pointer with no bounds check [SCX0029]
 note: use … from <…> instead
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** it reads or writes through the pointer with no bounds check.
 
@@ -832,6 +890,8 @@ note: or pass a byte buffer as x.data(), x.size() of one variable x, with no cas
 note: pass the literal as std::string_view("...")
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** it may read or write past the end of the buffer.
 
 **Fixes:**
@@ -862,6 +922,8 @@ error: … may call … with the same element as both arguments, and … takes m
 note: make …'s parameters read-only: …
 note: make …'s parameters read-only: std::span<const T> for views, const references or values for the rest
 ```
+
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
 
 **Why:** two mutable views of one element are not allowed.
 
@@ -901,6 +963,8 @@ error: … is forwarded to a constructor as a pointer, string literal or iterato
 note: build the object first and pass it: v.push_back(std::string("ab")), not v.emplace_back("ab")
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** the checker cannot see what the new object keeps of it.
 
 **Fixes:**
@@ -930,6 +994,8 @@ error: … is handed to a thread that does not own it; the thread may outlive wh
 note: move owned data in, and capture by value
 note: or share a std::shared_ptr<const T>, an atomic or a monitor class
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** the thread may outlive what it points to.
 
@@ -971,6 +1037,8 @@ error: … is passed to be changed, and it holds a reference, view or iterator; 
 note: assign the new value where it is declared
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the callee could re-point it at something that dies first.
 
 **Fixes:**
@@ -984,6 +1052,8 @@ error: the result of … holds a reference, view or iterator; the library assign
 note: fold into an owning value (std::string, a number)
 note: or loop by hand
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** the library assigns over the running value, which may point into a gone element.
 
@@ -999,6 +1069,8 @@ error: … indexes a C array or raw pointer; nothing checks that the index is in
 note: use std::array, std::vector or std::span, whose operator[] is checked
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** nothing checks that the index is in bounds.
 
 **Fixes:**
@@ -1012,6 +1084,8 @@ error: this class's begin() and end() may come from different containers; a loop
 note: forward begin() and end() (and size() or data(), if any) to one member
 note: or use that member as the range
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** a loop from one to the other could run off the end.
 
@@ -1027,6 +1101,8 @@ error: '…' is a monitor field of another object; that object's lock is not hel
 note: call a method on that object, so its own lock is taken
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** that object's lock is not held here.
 
 **Fixes:**
@@ -1039,6 +1115,8 @@ note: call a method on that object, so its own lock is taken
 error: condition variable wait after the start of the method; waiting unlocks the monitor, so a borrow taken before it could dangle [SCX0039]
 note: wait right after the lock: while (!ready_) cv_.wait(l);
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** waiting unlocks the monitor, so a borrow taken before it could dangle.
 
@@ -1053,6 +1131,8 @@ error: a declaration in namespace std is not allowed; the checker would trust it
 note: declare it in a namespace of our own
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the checker would trust it as the library's own.
 
 **Fixes:**
@@ -1066,6 +1146,8 @@ error: a declaration in a reserved-name namespace is not allowed; names starting
 note: use a namespace of our own
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** names starting with __ or _ and a capital are the library's, and the checker trusts them unchecked.
 
 **Fixes:**
@@ -1078,6 +1160,8 @@ note: use a namespace of our own
 error: a specialization of a library class template is not allowed; it would be trusted as the library's own [SCX0042]
 note: write a class of our own (only hash, formatter, tuple_size and other customization templates may be specialized)
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** it would be trusted as the library's own.
 
@@ -1093,6 +1177,8 @@ note: keep each view in a variable of its own
 note: or store indices
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** two of its views may overlap, and a write through one can free what the other reads.
 
 **Fixes:**
@@ -1107,6 +1193,8 @@ error: using main's argv other than as argv[i] is not allowed; argv is a raw arr
 note: read argv[i], with i below argc, into a std::string or std::string_view
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** argv is a raw array, and a read past argc runs off its end.
 
 **Fixes:**
@@ -1119,6 +1207,8 @@ note: read argv[i], with i below argc, into a std::string or std::string_view
 error: std::cin other than std::getline or >> into a number is not allowed; every thread shares its settings (width, flags, locale) unlocked [SCX0045]
 note: read a line with std::getline(std::cin, line)
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** every thread shares its settings (width, flags, locale) unlocked.
 
@@ -1133,6 +1223,8 @@ error: a global standard stream is not allowed; every thread shares its formatti
 note: use std::println, std::printf or std::puts
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** every thread shares its formatting state unlocked.
 
 **Fixes:**
@@ -1145,6 +1237,8 @@ note: use std::println, std::printf or std::puts
 error: a library variable that is not a constant is not allowed; every thread shares it unlocked, and nothing tracks a reference into it [SCX0047]
 note: keep the state in a local and pass it by reference
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** every thread shares it unlocked, and nothing tracks a reference into it.
 
@@ -1159,6 +1253,8 @@ error: 'new' is not allowed; a raw owning pointer could be freed twice or used a
 note: use std::make_unique, std::make_shared or a container
 ```
 
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
+
 **Why:** a raw owning pointer could be freed twice or used after it is freed.
 
 **Fixes:**
@@ -1171,6 +1267,8 @@ note: use std::make_unique, std::make_shared or a container
 error: 'delete' is not allowed; the pointer could be freed twice or used after it is freed [SCX0049]
 note: let a std::unique_ptr or a container free the object
 ```
+
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
 
 **Why:** the pointer could be freed twice or used after it is freed.
 
@@ -1185,6 +1283,8 @@ error: reinterpret_cast is not allowed; it reads memory as a type it does not ho
 note: use std::bit_cast between integers (not bool), std::byte, float, double and arrays of those
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** it reads memory as a type it does not hold, which can forge a pointer.
 
 **Fixes:**
@@ -1197,6 +1297,8 @@ note: use std::bit_cast between integers (not bool), std::byte, float, double an
 error: const_cast is not allowed; it lets code write an object that others hold as const, or that sits in read-only memory [SCX0051]
 note: take a non-const reference in the first place
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** it lets code write an object that others hold as const, or that sits in read-only memory.
 
@@ -1211,6 +1313,8 @@ error: a static_cast down a class hierarchy is not allowed; nothing checks that 
 note: use dynamic_cast
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** nothing checks that the object really is the derived type.
 
 **Fixes:**
@@ -1223,6 +1327,8 @@ note: use dynamic_cast
 error: a static_cast from 'void *' is not allowed; nothing checks that the memory holds that type [SCX0053]
 note: keep the pointer's real type
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** nothing checks that the memory holds that type.
 
@@ -1237,6 +1343,8 @@ error: a C-style cast to a pointer or reference type is not allowed; it can do a
 note: use a named cast (static_cast, dynamic_cast)
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** it can do a reinterpret_cast or const_cast without saying so.
 
 **Fixes:**
@@ -1249,6 +1357,8 @@ note: use a named cast (static_cast, dynamic_cast)
 error: pointer arithmetic is not allowed; the result can point outside the object, and nothing checks it [SCX0055]
 note: use std::span, a container or an index
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** the result can point outside the object, and nothing checks it.
 
@@ -1263,6 +1373,8 @@ error: taking the address of an object is not allowed; the checker follows refer
 note: use a reference
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** the checker follows references, not raw pointers, so it would not see the pointer outlive the object.
 
 **Fixes:**
@@ -1275,6 +1387,8 @@ note: use a reference
 error: changing or binding a reference to argv[i] is not allowed; argv's strings are raw memory the checker does not track [SCX0057]
 note: read it into a std::string or std::string_view
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** argv's strings are raw memory the checker does not track.
 
@@ -1290,6 +1404,8 @@ note: only read them
 note: or count with a copy of argc
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** the range's length comes from argc, which could then disagree with argv.
 
 **Fixes:**
@@ -1304,6 +1420,8 @@ error: using a span of main's argv other than reading a[i], size(), empty() or a
 note: copy the arguments into a std::vector<std::string>
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** the checker follows a span of argv only through these reads.
 
 **Fixes:**
@@ -1316,6 +1434,8 @@ note: copy the arguments into a std::vector<std::string>
 error: a non-const reference to an element of main's argv is not allowed; a write through it could point argv[i] at a string that is freed first [SCX0060]
 note: take each argument by value or const reference
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a write through it could point argv[i] at a string that is freed first.
 
@@ -1330,6 +1450,8 @@ error: fcntl other than fcntl(fd, F_GETFL) and fcntl(fd, F_SETFL, flags) is not 
 note: set O_NONBLOCK with fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** other commands take pointers or make new descriptors.
 
 **Fixes:**
@@ -1342,6 +1464,8 @@ note: set O_NONBLOCK with fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
 error: signal other than the statement signal(SIGPIPE, SIG_IGN) is not allowed; a handler interrupts any code at any point [SCX0062]
 note: ignore SIGPIPE and check send's result for EPIPE
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** a handler interrupts any code at any point.
 
@@ -1356,6 +1480,8 @@ error: close() on a raw descriptor is not allowed; a raw descriptor could be clo
 note: hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once
 ```
 
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
+
 **Why:** a raw descriptor could be closed twice, or used after its number goes to another file.
 
 **Fixes:**
@@ -1368,6 +1494,8 @@ note: hold it in a safe::unique_fd (<safe/fd.hpp>), which closes it once
 error: fflush other than fflush(stdout) and fflush(stderr) is not allowed; any other FILE pointer may already be closed [SCX0064]
 note: flush a stream through its own object
 ```
+
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
 
 **Why:** any other FILE pointer may already be closed.
 
@@ -1383,6 +1511,8 @@ note: catch by const reference
 note: or by value to change a copy
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the exception object may still be held elsewhere (a rethrow, a std::exception_ptr), and a write would change it there.
 
 **Fixes:**
@@ -1396,6 +1526,8 @@ note: or by value to change a copy
 error: building a view class without its constructor is not allowed; the constructor is where the checker learns what the view borrows [SCX0066]
 note: give the class a constructor taking what it borrows
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the constructor is where the checker learns what the view borrows.
 
@@ -1411,6 +1543,8 @@ note: pass them one by one
 note: or put owned values in the list
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker does not follow borrows through a std::initializer_list.
 
 **Fixes:**
@@ -1425,6 +1559,8 @@ error: va_arg is not allowed; nothing checks the type or number of arguments it 
 note: use a variadic template
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** nothing checks the type or number of arguments it reads.
 
 **Fixes:**
@@ -1438,6 +1574,8 @@ error: this inline assembly is not allowed; only assembly that computes an integ
 note: this one is refused because …
 note: use a library function or a compiler builtin instead
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** only assembly that computes an integer from integers is.
 
@@ -1460,6 +1598,8 @@ error: a coroutine whose promise type is not from a trusted header is not allowe
 note: return safe::generator<T> from <safe/generator.hpp>
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** another promise type could keep or resume the frame in ways the checker does not see.
 
 **Fixes:**
@@ -1473,6 +1613,8 @@ error: co_await of an awaitable that is not from a trusted header is not allowed
 note: await a safe::task<T> from <safe/task.hpp>
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** another awaitable could resume the coroutine on another thread or after its frame is gone.
 
 **Fixes:**
@@ -1485,6 +1627,8 @@ note: await a safe::task<T> from <safe/task.hpp>
 error: a coroutine lambda with captures is not allowed; the captures live in the lambda object, which may be gone before the coroutine resumes [SCX0072]
 note: pass what it needs as parameters
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the captures live in the lambda object, which may be gone before the coroutine resumes.
 
@@ -1500,6 +1644,8 @@ note: capture the members you need
 note: or make the method const
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the lambda could change the object while other code still holds a reference into it.
 
 **Fixes:**
@@ -1514,6 +1660,8 @@ error: capturing a view or iterator that can write is not allowed; the lambda co
 note: capture a view of const elements (span<const T>)
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the lambda could write through it while another view of the same elements is in use.
 
 **Fixes:**
@@ -1526,6 +1674,8 @@ note: capture a view of const elements (span<const T>)
 error: capturing a reference, view or iterator by reference is not allowed; the lambda would hold the variable, which may be gone or re-pointed when it runs [SCX0075]
 note: capture it by copy, e.g. [sv]
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the lambda would hold the variable, which may be gone or re-pointed when it runs.
 
@@ -1541,6 +1691,8 @@ note: capture it as const, e.g. [&x = std::as_const(x)]
 note: or by value
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the lambda could change it while code outside still holds a reference into it.
 
 **Fixes:**
@@ -1555,6 +1707,8 @@ error: a variable holding std::back_inserter, std::inserter or a stream iterator
 note: write std::back_inserter(out) directly as the argument
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the call it is handed to must see what it appends to.
 
 **Fixes:**
@@ -1568,6 +1722,8 @@ error: a structured binding of a view class is not allowed; the checker follows 
 note: read it through its methods
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker follows a view class's borrows only through its methods.
 
 **Fixes:**
@@ -1580,6 +1736,8 @@ note: read it through its methods
 error: a structured binding of a container of views is not allowed; the checker does not follow the elements' borrows into the bindings [SCX0079]
 note: index it: a[0]
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker does not follow the elements' borrows into the bindings.
 
@@ -1595,6 +1753,8 @@ note: bind an aggregate's fields
 note: or a std::pair or std::tuple
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** our own get<> could return any reference, and the checker would not see where it points.
 
 **Fixes:**
@@ -1609,6 +1769,8 @@ error: a structured binding of a [[gsl::Owner]] class is not allowed; binding it
 note: add a method
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** binding its fields would change them without the class's own methods.
 
 **Fixes:**
@@ -1621,6 +1783,8 @@ note: add a method
 error: a non-const reference to a reference, pointer, view or iterator is not allowed; a write through it could re-point the variable at something that dies first, unseen by the checker [SCX0082]
 note: use the variable itself
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a write through it could re-point the variable at something that dies first, unseen by the checker.
 
@@ -1635,6 +1799,8 @@ error: throwing a reference, pointer, view or iterator is not allowed; the excep
 note: throw a value that owns its data
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the exception is caught after the stack unwinds, so it may outlive what it refers to.
 
 **Fixes:**
@@ -1647,6 +1813,8 @@ note: throw a value that owns its data
 error: a bit cast to or from a type with pointers is not allowed; it could forge a pointer from bytes [SCX0084]
 note: bit cast only plain data
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** it could forge a pointer from bytes.
 
@@ -1661,6 +1829,8 @@ error: changing an object shared through std::shared_ptr is not allowed; another
 note: give it one owner (std::unique_ptr)
 note: or share it read-only with std::shared_ptr<const T>
 ```
+
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
 
 **Why:** another copy of the pointer may hold a reference into the object, and the change could free what it points to.
 
@@ -1677,6 +1847,8 @@ note: use std::unique_ptr<const T>
 note: or a non-const unique_ptr
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** const on the pointer leaves the object writable, so code sharing it as const could see it change.
 
 **Fixes:**
@@ -1691,6 +1863,8 @@ error: converting a [[gsl::Owner]] class to its private base is not allowed; the
 note: add a method to the class
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the base's fields could then change without the class's own methods.
 
 **Fixes:**
@@ -1703,6 +1877,8 @@ note: add a method to the class
 error: writing a std::string through [] is not allowed; s[s.size()] is its terminator, and overwriting it lets later reads run past the end [SCX0088]
 note: write with at(), which checks
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** s[s.size()] is its terminator, and overwriting it lets later reads run past the end.
 
@@ -1717,6 +1893,8 @@ error: a range-for loop whose iterator holds a borrow inside a class is not allo
 note: copy the elements into a std::vector first
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker cannot follow a borrow inside the iterator.
 
 **Fixes:**
@@ -1729,6 +1907,8 @@ note: copy the elements into a std::vector first
 error: a field of an __unsafe class reached from outside the class is not allowed; its unchecked code relies on its fields changing only through its methods [SCX0090]
 note: call one of its methods
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** its unchecked code relies on its fields changing only through its methods.
 
@@ -1744,6 +1924,8 @@ note: hold it in a std::unique_ptr or std::shared_ptr
 note: or by reference
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** nothing would track whether the object is still alive.
 
 **Fixes:**
@@ -1758,6 +1940,8 @@ error: a pointer to a member of a [[gsl::Owner]] class is not allowed; it reache
 note: add a method to the class
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** it reaches the class's fields without its methods.
 
 **Fixes:**
@@ -1770,6 +1954,8 @@ note: add a method to the class
 error: a std::unique_ptr or std::vector field of __unsafe objects named through an object other than this in a checked member is not allowed; the other object's elements could be freed while this still uses them [SCX0093]
 note: call a member on that object
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** the other object's elements could be freed while this still uses them.
 
@@ -1784,6 +1970,8 @@ error: a field of a [[gsl::Owner]] class reached from outside the class is not a
 note: add a method to the class
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the class relies on its fields changing only through its methods.
 
 **Fixes:**
@@ -1796,6 +1984,8 @@ note: add a method to the class
 error: reading a view class's borrow from outside is not allowed; the checker ties a view class's borrows to callers only through its methods [SCX0095]
 note: add a method that returns it
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker ties a view class's borrows to callers only through its methods.
 
@@ -1811,6 +2001,8 @@ note: name the variable that holds it
 note: or the element (v[i], *o)
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker sees what it borrows only when it is named through its own variable.
 
 **Fixes:**
@@ -1825,6 +2017,8 @@ error: changing a container of views other than through its variable is not allo
 note: call the method on the variable that holds the container
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker follows a container of views only through its own variable.
 
 **Fixes:**
@@ -1837,6 +2031,8 @@ note: call the method on the variable that holds the container
 error: a callable that may give borrows to the __unsafe class elements of a span, a reference or an iterator range other than X.begin(), X.end() on a container variable is not allowed; the checker follows the elements' borrows only through the container's variable [SCX0098]
 note: pass the container's variable
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker follows the elements' borrows only through the container's variable.
 
@@ -1851,6 +2047,8 @@ error: an inserter into a container of views is not allowed; the checker follows
 note: add the elements with the container's own push_back or insert
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker follows a container of views only through its own variable.
 
 **Fixes:**
@@ -1863,6 +2061,8 @@ note: add the elements with the container's own push_back or insert
 error: handing an iterator or span that can write views to the library is not allowed; the checker follows a container of views only through its own variable [SCX0100]
 note: change the elements through the container's own variable (v[i] = t, v.push_back(t))
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker follows a container of views only through its own variable.
 
@@ -1878,6 +2078,8 @@ note: assign the variable that holds it
 note: or the element (o = t, *o = t, v[i] = t)
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker sees what it borrows only when it is assigned through its own variable.
 
 **Fixes:**
@@ -1892,6 +2094,8 @@ error: assigning a reference, pointer, view or iterator through ?: is not allowe
 note: assign each variable in its own if branch
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker cannot tell which variable is re-pointed.
 
 **Fixes:**
@@ -1904,6 +2108,8 @@ note: assign each variable in its own if branch
 error: changing what a view class borrows is not allowed; the checker checks its borrows only where its constructor sets them [SCX0103]
 note: build a new one; its borrows are set in its constructor's member initializers
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker checks its borrows only where its constructor sets them.
 
@@ -1918,6 +2124,8 @@ error: detaching a thread is not allowed; a detached thread outlives what it use
 note: let the jthread join
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** a detached thread outlives what it uses.
 
 **Fixes:**
@@ -1930,6 +2138,8 @@ note: let the jthread join
 error: locking or unlocking by hand is not allowed; a lock taken by hand can stay held after an early return or exception [SCX0105]
 note: lock with std::scoped_lock at the start of a monitor method
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** a lock taken by hand can stay held after an early return or exception.
 
@@ -1944,6 +2154,8 @@ error: resize_and_overwrite is not allowed; the size its operation returns is no
 note: use resize() and write the characters through s[i]
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** the size its operation returns is not checked.
 
 **Fixes:**
@@ -1957,6 +2169,8 @@ error: ios_base::iword and pword is not allowed; their index is not range checke
 note: keep the state in your own object
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** their index is not range checked.
 
 **Fixes:**
@@ -1969,6 +2183,8 @@ note: keep the state in your own object
 error: using a directory iterator other than as a range-for range is not allowed; copies share one position, so advancing one changes the other's entry [SCX0108]
 note: loop with for (const auto &e : directory_iterator(dir))
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** copies share one position, so advancing one changes the other's entry.
 
@@ -1984,6 +2200,8 @@ note: build it as a local variable (its borrows are then tracked)
 note: or from owned values
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** nothing would track that borrow.
 
 **Fixes:**
@@ -1998,6 +2216,8 @@ error: std::in_place_type is not allowed; it builds a type the arguments do not 
 note: assign a value instead
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** it builds a type the arguments do not show.
 
 **Fixes:**
@@ -2010,6 +2230,8 @@ note: assign a value instead
 error: moving, swapping or passing a lock is not allowed; a lock moved out of its scope could outlive the references it guards [SCX0111]
 note: pass a std::unique_lock only to a condition variable's wait
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** a lock moved out of its scope could outlive the references it guards.
 
@@ -2024,6 +2246,8 @@ error: a const view of a std::shared_ptr that has a mutable owner is not allowed
 note: make it std::make_shared<const T>(...) from the start
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the mutable owner can still change the object while this view reads it.
 
 **Fixes:**
@@ -2037,6 +2261,8 @@ error: std::inserter is not allowed; its position is not checked [SCX0113]
 note: use std::back_inserter
 note: or insert in a loop
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** its position is not checked.
 
@@ -2053,6 +2279,8 @@ note: mark what it borrows from [[clang::lifetimebound]]
 note: or return a value
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** it may refer to a static every caller and thread shares.
 
 **Fixes:**
@@ -2067,6 +2295,8 @@ error: a method of a [[gsl::Pointer]] class that takes a reference or view is no
 note: build a new view instead
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** it may re-point the view at the argument, and nothing tracks that borrow.
 
 **Fixes:**
@@ -2080,6 +2310,8 @@ error: a method of a library class that takes a view or pointer is not allowed; 
 note: pass an owned value
 note: or note the parameter Lifetimebound
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the class may keep it, and nothing tracks that borrow.
 
@@ -2096,6 +2328,8 @@ note: pass an owned value
 note: or mark the parameter [[clang::lifetimebound]]
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the class may keep it, and nothing tracks that borrow.
 
 **Fixes:**
@@ -2111,6 +2345,8 @@ note: pass the container's variable
 note: or return the views
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker follows a container of views only through its own variable.
 
 **Fixes:**
@@ -2124,6 +2360,8 @@ note: or return the views
 error: calling a destructor by hand is not allowed; the object would be destroyed again when it goes out of scope [SCX0119]
 note: let the object go out of scope
 ```
+
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
 
 **Why:** the object would be destroyed again when it goes out of scope.
 
@@ -2139,6 +2377,8 @@ note: drop the policy
 note: or use std::jthread with safe::synchronized<T> for the shared state
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** a parallel algorithm runs the callable on several threads at once.
 
 **Fixes:**
@@ -2153,6 +2393,8 @@ error: std::as_bytes of a span that is not const, or of elements with padding, p
 note: view a std::span<const T> of bytes, integers or padding-free structs
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** writing the bytes could forge a pointer, bool or enum, and padding bytes hold garbage.
 
 **Fixes:**
@@ -2165,6 +2407,8 @@ note: view a std::span<const T> of bytes, integers or padding-free structs
 error: a raw pointer from a [[gsl::Owner]] class's method is not allowed; it may point one past the last element [SCX0123]
 note: use a range-for loop, an index or a method that returns a reference
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** it may point one past the last element.
 
@@ -2179,6 +2423,8 @@ error: a raw pointer from a [[gsl::Pointer]] class's method is not allowed; it m
 note: use a range-for loop, an index or a method that returns a reference
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** it may point one past the last element.
 
 **Fixes:**
@@ -2191,6 +2437,8 @@ note: use a range-for loop, an index or a method that returns a reference
 error: a raw pointer from a library function is not allowed; nothing bounds it [SCX0125]
 note: use a function that returns a reference, a view or an index
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** nothing bounds it.
 
@@ -2206,6 +2454,8 @@ note: index the container
 note: or use std::span
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** nothing bounds the pointer.
 
 **Fixes:**
@@ -2220,6 +2470,8 @@ error: building a view from iterators or an initializer_list is not allowed; not
 note: view a container, then take subspan() or substr()
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** nothing checks that the ends are a range of one container.
 
 **Fixes:**
@@ -2232,6 +2484,8 @@ note: view a container, then take subspan() or substr()
 error: registering an exit handler is not allowed; the handler runs after main returns, when what it uses may be destroyed [SCX0129]
 note: do the work before main returns
 ```
+
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
 
 **Why:** the handler runs after main returns, when what it uses may be destroyed.
 
@@ -2246,6 +2500,8 @@ error: a valarray slice, mask or index array is not allowed; they are not bounds
 note: index the valarray element by element
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** they are not bounds-checked.
 
 **Fixes:**
@@ -2258,6 +2514,8 @@ note: index the valarray element by element
 error: an algorithm that reads a second range given only by its start is not allowed; nothing checks that the second range is as long as the first [SCX0131]
 note: use the std::ranges form, which takes both whole ranges
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** nothing checks that the second range is as long as the first.
 
@@ -2273,6 +2531,8 @@ note: pass the whole container
 note: or std::span(v).subspan(i, n), to a std::ranges algorithm
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** nothing checks that the two iterators are a range of one container.
 
 **Fixes:**
@@ -2287,6 +2547,8 @@ error: an insert or emplace position that is not begin(), end() or a clamped std
 note: write v.insert(std::ranges::next(v.begin(), i, v.end()), x)
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** the position is not checked.
 
 **Fixes:**
@@ -2299,6 +2561,8 @@ note: write v.insert(std::ranges::next(v.begin(), i, v.end()), x)
 error: insert with a count is not allowed; a huge count overflows [SCX0134]
 note: use resize, assign or a loop
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** a huge count overflows.
 
@@ -2313,6 +2577,8 @@ error: a std::string member taking an iterator position is not allowed; nothing 
 note: use the index form: s.insert(i, 1, c), s.erase(i, n), s.replace(i, n, t)
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** nothing checks that the iterator is in range of this string.
 
 **Fixes:**
@@ -2325,6 +2591,8 @@ note: use the index form: s.insert(i, 1, c), s.erase(i, n), s.replace(i, n, t)
 error: a callable returning a reference or view handed to a library function is not allowed; the library may store the result over the object it borrows from (an in-place std::transform, std::accumulate) [SCX0136]
 note: return by value
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** the library may store the result over the object it borrows from (an in-place std::transform, std::accumulate).
 
@@ -2339,6 +2607,8 @@ error: a mutable callable holding a view or iterator handed to a library functio
 note: keep an index or an owned copy
 ```
 
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
+
 **Why:** the library calls it again after changing or freeing what an earlier call borrowed.
 
 **Fixes:**
@@ -2351,6 +2621,8 @@ note: keep an index or an owned copy
 error: a function taking writable references handed to a library function is not allowed; the library may pass the same object twice [SCX0138]
 note: take views as views of const (std::span<const T>) and other parameters by value or const reference
 ```
+
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
 
 **Why:** the library may pass the same object twice.
 
@@ -2365,6 +2637,8 @@ error: removing elements from a container of views that can write memory-owning 
 note: build a new container of the views to keep
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the library copies a view over another and keeps both.
 
 **Fixes:**
@@ -2378,6 +2652,8 @@ error: an algorithm writing through a plain output iterator is not allowed; noth
 note: write to std::back_inserter(out)
 note: or use the container's assign
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** nothing stops it at the end.
 
@@ -2394,6 +2670,8 @@ note: give the base a virtual destructor
 note: or keep the derived type
 ```
 
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
+
 **Why:** deleting through the base skips the derived destructor.
 
 **Fixes:**
@@ -2409,6 +2687,8 @@ note: pass the reference itself
 note: or capture it in a lambda
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a std::reference_wrapper hides the borrow from the checker.
 
 **Fixes:**
@@ -2422,6 +2702,8 @@ note: or capture it in a lambda
 error: storing a reference, pointer, view or iterator in an exception is not allowed; the exception is caught after the stack unwinds, so it may outlive what it refers to [SCX0143]
 note: store a value that owns its data
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the exception is caught after the stack unwinds, so it may outlive what it refers to.
 
@@ -2437,6 +2719,8 @@ note: erase or look up by key
 note: or use a range-for loop or a std::ranges algorithm
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** its bounds are not checked, so an end() or another container's iterator goes unnoticed.
 
 **Fixes:**
@@ -2451,6 +2735,8 @@ error: using a map, set, list or deque iterator directly is not allowed; its bou
 note: use at(), contains(), a range-for loop or a standard algorithm
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** its bounds are not checked, so dereferencing end() goes unnoticed.
 
 **Fixes:**
@@ -2463,6 +2749,8 @@ note: use at(), contains(), a range-for loop or a standard algorithm
 error: moving a map, set, list or deque iterator by hand is not allowed; its bounds are not checked, so stepping past end() goes unnoticed [SCX0146]
 note: use a range-for loop or a standard algorithm
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** its bounds are not checked, so stepping past end() goes unnoticed.
 
@@ -2477,6 +2765,8 @@ error: indexing a smart pointer to an array is not allowed; it does not know its
 note: use std::vector
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** it does not know its length, so the index is not checked.
 
 **Fixes:**
@@ -2490,6 +2780,8 @@ error: an iterator result of a library algorithm over a range whose iterator is 
 note: convert the range to std::span or std::vector
 note: or use std::ranges::contains or an index loop
 ```
+
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
 
 **Why:** nothing checks it against the end.
 
@@ -2506,6 +2798,8 @@ note: assign the variable that holds it
 note: or the element (o = t, *o = t, v[i] = t)
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker sees what a view borrows only when it is assigned through its own variable.
 
 **Fixes:**
@@ -2520,6 +2814,8 @@ error: calling a library operator by name through a pointer is not allowed; the 
 note: use the operator on the object: (*this)[i], *x, x->m
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** the checker follows library operators only when they are written as operators.
 
 **Fixes:**
@@ -2532,6 +2828,8 @@ note: use the operator on the object: (*this)[i], *x, x->m
 error: a call through a member function pointer is not allowed; the checker cannot see which method it calls [SCX0151]
 note: call the method by name
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** the checker cannot see which method it calls.
 
@@ -2547,6 +2845,8 @@ note: call it by name
 note: or pass a lambda to a template
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** the checker cannot see which function it calls, so it cannot check what the result borrows.
 
 **Fixes:**
@@ -2561,6 +2861,8 @@ error: calling main is not allowed; C++ does not allow it, and main's argv rules
 note: move its body into a function main and you both call
 ```
 
+**Rule 11, Other undefined behavior:** Code certain to be undefined isn't allowed, such as dividing by a constant zero or not returning a value.
+
 **Why:** C++ does not allow it, and main's argv rules assume one call.
 
 **Fixes:**
@@ -2573,6 +2875,8 @@ note: move its body into a function main and you both call
 error: std::getenv other than as an if condition variable used only in the first branch is not allowed; the result may be null, and a later setenv may free it [SCX0154]
 note: write if (const char *v = std::getenv("NAME")) { std::string s = v; }
 ```
+
+**Rule 3, Invalidation:** Freeing, moving or reallocating memory invalidates every borrow into it.
 
 **Why:** the result may be null, and a later setenv may free it.
 
@@ -2587,6 +2891,8 @@ error: calling a method from a member initializer is not allowed; the members af
 note: compute the value with a static function
 ```
 
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
 **Why:** the members after this one are not built at that point.
 
 **Fixes:**
@@ -2599,6 +2905,8 @@ note: compute the value with a static function
 error: reading a member before it is built is not allowed; until then it is uninitialized memory [SCX0156]
 note: read only members declared before this one
 ```
+
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
 
 **Why:** until then it is uninitialized memory.
 
@@ -2613,6 +2921,8 @@ error: a default member initializer on a borrow field of a view class is not all
 note: set it from its own constructor parameter
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker ties each borrow field to a constructor argument, and a default has none.
 
 **Fixes:**
@@ -2625,6 +2935,8 @@ note: set it from its own constructor parameter
 error: a borrow field of a view class set from another field is not allowed; the checker ties each borrow field to its own constructor argument [SCX0158]
 note: set each borrow field from its own constructor parameter
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker ties each borrow field to its own constructor argument.
 
@@ -2639,6 +2951,8 @@ error: two fields of a view class borrowing one argument is not allowed; the che
 note: take each borrow as its own parameter
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker ties each borrow field to its own constructor argument.
 
 **Fixes:**
@@ -2651,6 +2965,8 @@ note: take each borrow as its own parameter
 error: __unsafe on a later declaration only is not allowed; calls checked before here took the function as checked [SCX0160]
 note: mark the first declaration too
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** calls checked before here took the function as checked.
 
@@ -2665,6 +2981,8 @@ error: [[clang::lifetimebound]] on a parameter passed by value is not allowed; a
 note: take it by reference
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a copy dies when the call returns.
 
 **Fixes:**
@@ -2677,6 +2995,8 @@ note: take it by reference
 error: declarations that disagree about [[clang::lifetimebound]] is not allowed; a caller between them would believe the earlier one [SCX0162]
 note: mark the same parameters on every declaration
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a caller between them would believe the earlier one.
 
@@ -2691,6 +3011,8 @@ error: an override that borrows from other parameters than the method it overrid
 note: mark the same ones
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a call through the base believes the base's [[clang::lifetimebound]].
 
 **Fixes:**
@@ -2703,6 +3025,8 @@ note: mark the same ones
 error: using a monitor's mutex other than to lock it is not allowed; the monitor's fields are safe only if every method holds its mutex for the whole body [SCX0164]
 note: lock it with std::scoped_lock at the start of the method
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** the monitor's fields are safe only if every method holds its mutex for the whole body.
 
@@ -2717,6 +3041,8 @@ error: a condition variable wait's time that is not a local or a temporary is no
 note: copy it into a local first
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** the wait reads it again after unlocking the monitor.
 
 **Fixes:**
@@ -2729,6 +3055,8 @@ note: copy it into a local first
 error: a monitor method calling another on this is not allowed; the mutex is already held, so locking it again would wait forever [SCX0166]
 note: move the shared code into a private function that takes the fields it needs
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** the mutex is already held, so locking it again would wait forever.
 
@@ -2743,6 +3071,8 @@ error: an operator new or operator delete of our own is not allowed; the library
 note: use the standard one
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the library trusts it for memory.
 
 **Fixes:**
@@ -2756,6 +3086,8 @@ error: a monitor method that returns a borrow or a shared object is not allowed;
 note: return an owned copy
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** the borrow would outlive the lock.
 
 **Fixes:**
@@ -2768,6 +3100,8 @@ note: return an owned copy
 error: a monitor method that does not lock first is not allowed; its fields would be read or written without the lock [SCX0169]
 note: begin it with std::scoped_lock g(m_); on the monitor's mutex
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** its fields would be read or written without the lock.
 
@@ -2783,6 +3117,8 @@ note: use the standard one, which moves member by member
 note: or a swap whose parameters cannot name one object (another type, by non-const reference)
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the library calls it with an object and itself.
 
 **Fixes:**
@@ -2797,6 +3133,8 @@ error: a comparison operator that can write is not allowed; the library compares
 note: make it const and take const references
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** the library compares an object with itself.
 
 **Fixes:**
@@ -2809,6 +3147,8 @@ note: make it const and take const references
 error: returning std::back_inserter, std::inserter or a stream iterator is not allowed; it keeps a reference to its container, which the checker does not follow out of the function [SCX0172]
 note: pass std::back_inserter(out) straight to the algorithm
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** it keeps a reference to its container, which the checker does not follow out of the function.
 
@@ -2823,6 +3163,8 @@ error: a C variadic function is not allowed; nothing checks the type or number o
 note: use a variadic template
 ```
 
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
 **Why:** nothing checks the type or number of its arguments.
 
 **Fixes:**
@@ -2835,6 +3177,8 @@ note: use a variadic template
 error: a function-try-block on a constructor or destructor is not allowed; its handler runs after the members are destroyed [SCX0174]
 note: catch inside the body
 ```
+
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
 
 **Why:** its handler runs after the members are destroyed.
 
@@ -2849,6 +3193,8 @@ error: a conversion operator to a reference, pointer or view is not allowed; the
 note: write a named method
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the borrow checker does not see implicit conversions.
 
 **Fixes:**
@@ -2861,6 +3207,8 @@ note: write a named method
 error: a [[clang::lifetime_capture_by]] target that is a parameter taken by value is not allowed; the caller never sees what is stored in its own copy [SCX0176]
 note: take it by non-const reference
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the caller never sees what is stored in its own copy.
 
@@ -2876,6 +3224,8 @@ note: use your own class with [[clang::lifetime_params(a)]], the field marked [[
 note: or take the reference, view or iterator as a parameter of its own, or own the data (std::string instead of std::string_view)
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker cannot tell how long that borrow lives.
 
 **Fixes:**
@@ -2890,6 +3240,8 @@ error: returning a non-const reference to a reference, pointer, view or iterator
 note: return the view or iterator by value
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a caller could re-point the view through it at something that dies first.
 
 **Fixes:**
@@ -2903,6 +3255,8 @@ error: a default argument that makes a temporary for a borrow is not allowed; th
 note: take an owning value
 note: or default to a string literal
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the temporary is gone when the call returns.
 
@@ -2919,6 +3273,8 @@ note: use your own class with [[clang::lifetime_params(a)]], the field marked [[
 note: or return the reference, view or iterator itself, or an owning value
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the checker cannot tell how long that borrow lives.
 
 **Fixes:**
@@ -2933,6 +3289,8 @@ error: a view class initializer that makes a temporary is not allowed; the view 
 note: take what it borrows as a parameter
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** the view would outlive it.
 
 **Fixes:**
@@ -2945,6 +3303,8 @@ note: take what it borrows as a parameter
 error: a class derived from a monitor is not allowed; its fields would be reached without the lock [SCX0182]
 note: hold the monitor as a field
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** its fields would be reached without the lock.
 
@@ -2959,6 +3319,8 @@ error: a monitor with more than one mutex is not allowed; a field could be chang
 note: guard every field with one mutex
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** a field could be changed under one mutex while another thread holds the other.
 
 **Fixes:**
@@ -2971,6 +3333,8 @@ note: guard every field with one mutex
 error: a class nested in a monitor is not allowed; it reaches the fields without the lock [SCX0184]
 note: declare it outside
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** it reaches the fields without the lock.
 
@@ -2985,6 +3349,8 @@ error: a char_traits or allocator of our own is not allowed; the library trusts 
 note: use the standard one
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the library trusts it for lengths and memory.
 
 **Fixes:**
@@ -2997,6 +3363,8 @@ note: use the standard one
 error: a union is not allowed; nothing records which member is live, so a read could use another member's bytes [SCX0186]
 note: use std::variant
 ```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
 
 **Why:** nothing records which member is live, so a read could use another member's bytes.
 
@@ -3012,6 +3380,8 @@ note: make the base a view class
 note: or hold it as a field
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** code in the base could run on a view class unseen by the checker.
 
 **Fixes:**
@@ -3026,6 +3396,8 @@ error: a 'mutable' field is not allowed; code sharing the object as const (anoth
 note: change the object only in non-const methods
 ```
 
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
 **Why:** code sharing the object as const (another thread, a reader) could see it change.
 
 **Fixes:**
@@ -3038,6 +3410,8 @@ note: change the object only in non-const methods
 error: a view class field that refers to a view is not allowed; a reference to a view can be a reference to a temporary view [SCX0189]
 note: hold the view by value
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a reference to a view can be a reference to a temporary view.
 
@@ -3052,6 +3426,8 @@ error: an owning field in a view class is not allowed; its own borrows could poi
 note: keep only borrows and plain values
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** its own borrows could point into the owner, which a copy breaks.
 
 **Fixes:**
@@ -3064,6 +3440,8 @@ note: keep only borrows and plain values
 error: a field holding a reference, pointer, view or iterator without [[clang::lifetime(p)]] in a class with lifetime parameters is not allowed; the checker cannot tell which borrow the field holds [SCX0191]
 note: name its lifetime parameter, as in [[clang::lifetime(a)]]
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker cannot tell which borrow the field holds.
 
@@ -3078,6 +3456,8 @@ error: an aggregate [[gsl::Owner]] class is not allowed; brace initialization wo
 note: give it a constructor
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** brace initialization would set its fields from outside the class.
 
 **Fixes:**
@@ -3090,6 +3470,8 @@ note: give it a constructor
 error: a [[gsl::Owner]] class with its own destructor or raw pointer storage, and a copy or move the compiler writes is not allowed; both copies would free the same memory [SCX0193]
 note: delete it
 ```
+
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
 
 **Why:** both copies would free the same memory.
 
@@ -3105,6 +3487,8 @@ note: keep an owning value
 note: or a constexpr std::string_view from a literal
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a static outlives anything it could point to except other statics.
 
 **Fixes:**
@@ -3119,6 +3503,8 @@ error: a standard library other than libc++ is not allowed; its bounds checks co
 note: build with -stdlib=libc++ (safec++ does)
 ```
 
+**Rule 5, Bounds:** Every access is proven in bounds or checked at run time.
+
 **Why:** its bounds checks come from libc++'s hardening, which this library lacks.
 
 **Fixes:**
@@ -3131,6 +3517,8 @@ note: build with -stdlib=libc++ (safec++ does)
 error: declarations that disagree about [[clang::lifetimes]] is not allowed; a caller would believe the one it sees [SCX0196]
 note: write the same contract on every declaration
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** a caller would believe the one it sees.
 
@@ -3145,6 +3533,8 @@ error: declarations of a class that disagree about [[clang::lifetime_params]] is
 note: write the same lifetime parameters on every declaration
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a caller would believe the declaration it sees.
 
 **Fixes:**
@@ -3158,6 +3548,8 @@ error: a static that holds a pointer or reference to something other than a stat
 note: point only at compile-time const statics
 note: or store an index
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** what it points to may be destroyed or changed before the static is.
 
@@ -3174,6 +3566,8 @@ note: make it constexpr
 note: or a static inside the function that needs it
 ```
 
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
 **Why:** its constructor runs before main, in an order the linker picks, and may use a global that is not built at that point.
 
 **Fixes:**
@@ -3188,6 +3582,8 @@ error: '…' is __unsafe but its base '…' is not; a conversion to '…' would 
 note: hold '…' as a field instead of a base
 note: or mark '…' __unsafe too
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** a conversion to '…' would drop what the object borrows, and the base's public members would reach state the class's unchecked code relies on.
 
@@ -3204,6 +3600,8 @@ note: hold '…' as a field instead of a base
 note: or mark '…' __unsafe too
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** it would reach the fields that the base's unchecked code relies on.
 
 **Fixes:**
@@ -3218,6 +3616,8 @@ error: '…' is a raw pointer, view, mutable or union field of an __unsafe class
 note: move this use into a member marked __unsafe
 note: or call a member marked __unsafe that does it
 ```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
 
 **Why:** the class's __unsafe members are what keep it valid, and the checker does not follow it.
 
@@ -3234,6 +3634,8 @@ note: touch it only in methods marked __unsafe
 note: or call a method of the class that does
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** what is live in it is the class's own invariant, and a checked copy of the pointer could be freed twice.
 
 **Fixes:**
@@ -3249,6 +3651,8 @@ note: add the case to the class itself
 note: or mark the specialization __unsafe
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** it is not the class's own code, but it would reach the fields that code keeps right.
 
 **Fixes:**
@@ -3263,6 +3667,8 @@ error: the constructor of the view class '…' is __unsafe; the constructor says
 note: remove __unsafe from the constructor
 ```
 
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
 **Why:** the constructor says what the view borrows, so it must be checked.
 
 **Fixes:**
@@ -3275,6 +3681,8 @@ note: remove __unsafe from the constructor
 error: monitor '…' has friends; a friend reaches its fields without the lock [SCX0206]
 note: remove the friend and add a method that takes the lock
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** a friend reaches its fields without the lock.
 
@@ -3289,6 +3697,8 @@ error: monitor '…' has a base class; the base's members are not guarded by the
 note: hold the base as a private field
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** the base's members are not guarded by the monitor's lock.
 
 **Fixes:**
@@ -3301,6 +3711,8 @@ note: hold the base as a private field
 error: monitor field '…' is not private; other code would reach it without the lock [SCX0208]
 note: make it private and add a method that takes the lock
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** other code would reach it without the lock.
 
@@ -3315,6 +3727,8 @@ error: '…' is a static method in a monitor; it reaches the monitor's fields wi
 note: make it a method that takes the lock
 note: or move it out of the class
 ```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
 
 **Why:** it reaches the monitor's fields without its lock.
 
@@ -3331,6 +3745,8 @@ note: pass an owned value (by value)
 note: or an atomic, a monitor or a std::shared_ptr<const T>
 ```
 
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
 **Why:** the method would share it across threads.
 
 **Fixes:**
@@ -3346,6 +3762,8 @@ note: pass &arena for a local std::pmr::monotonic_buffer_resource arena
 note: or mark the memory_resource* parameter [[clang::lifetimebound]]
 note: or leave the resource out (the default resource)
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the checker cannot see where this resource comes from, so the container could outlive it. A std::pmr container borrows its memory resource, and the lifetime checker keeps it from outliving it. It can follow a resource only from a source it sees: the default resource (which lives as long as the program), the address of a local arena, or a memory_resource* parameter marked [[clang::lifetimebound]], whose callers are held to the same rule.
 
@@ -3387,6 +3805,8 @@ note: build both on the same local arena, or both on the default resource
 note: or move the elements instead (a = std::move(b) is fine on any resources)
 ```
 
+**Rule 8, Ownership:** Every allocation has one owner and is freed exactly once.
+
 **Why:** swapping, splicing or merging them would then be undefined behavior. Swapping, splicing or merging two std::pmr containers on different resources is undefined behavior. The checker accepts it only when it sees both built on the same local arena, or both on the default resource; through iterators (iter_swap, swap_ranges) it cannot tell, so that is refused.
 
 **Fixes:**
@@ -3426,6 +3846,8 @@ error: a std::pmr container whose elements hold borrows (views, references) is n
 note: use the std:: container of the same name for views
 note: or keep indices into the viewed data
 ```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
 
 **Why:** the container already carries its resource's borrow. A std::pmr container is followed as a borrow of its resource; elements that hold borrows of their own (a string_view, a span) would need a second borrow it cannot carry.
 
@@ -3468,6 +3890,8 @@ note: or keep the container in a local variable declared after the arena
 note: or, for a parameter, mark it [[clang::lifetimebound]]
 ```
 
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
 **Why:** a std::pmr field or by-value parameter must be on the default resource, because the checker can't tell that the arena outlives it. A class can't hold a std::pmr container that borrows an arena, so a std::pmr field must be on the default resource; so must a std::pmr container passed by value to a parameter not marked lifetimebound, which may keep it in such a field. The checker accepts a fresh container on the default resource, a copy (it takes the default resource), a move of one, another such field, and a function's result when it was lent no arena.
 
 **Fixes:**
@@ -3505,5 +3929,517 @@ Lines scan() {
   scratch.push_back(1);
   Lines l{std::pmr::vector<int>(scratch)};
   return l;
+}
+```
+
+## SCX0215: this borrow is used, returned or stored after what it points into is gone
+
+```
+error: this borrow is used, returned or stored after what it points into is gone; it would dangle [SCX0215]
+note: keep what it points into alive longer
+note: or return or store an owning value
+```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
+**Why:** it would dangle. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- keep what it points into alive longer
+- return or store an owning value
+
+Refused:
+
+```cpp
+#include <string>
+#include <string_view>
+std::string_view name() {
+  std::string s = "Ada Lovelace";
+  return s;
+}
+```
+
+Accepted:
+
+```cpp
+#include <string>
+std::string name() {
+  std::string s = "Ada Lovelace";
+  return s;
+}
+```
+
+## SCX0216: a pointer, optional or expected that may be empty is used or stored as one that is not
+
+```
+error: a pointer, optional or expected that may be empty is used or stored as one that is not; dereferencing it would read through null [SCX0216]
+note: check it first: if (p)
+note: or give it a value
+```
+
+**Rule 10, Null:** Every dereference of a pointer that may be null is refused or checked at run time.
+
+**Why:** dereferencing it would read through null. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- check it first: if (p)
+- give it a value
+
+Refused:
+
+```cpp
+#include <optional>
+std::optional<int> find(int id) {
+  if (id == 7)
+    return id;
+  return std::nullopt;
+}
+int get(int id) {
+  auto found = find(id);
+  return *found;
+}
+```
+
+Accepted:
+
+```cpp
+#include <optional>
+std::optional<int> find(int id) {
+  if (id == 7)
+    return id;
+  return std::nullopt;
+}
+int get(int id) {
+  auto found = find(id);
+  return found.value_or(0);
+}
+```
+
+## SCX0217: a variable is used after it was moved from
+
+```
+error: a variable is used after it was moved from; it may be empty [SCX0217]
+note: assign it a new value first
+```
+
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
+**Why:** it may be empty. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- assign it a new value first
+
+Refused:
+
+```cpp
+#include <string>
+#include <utility>
+#include <vector>
+size_t add(std::vector<std::string> &names, std::string name) {
+  names.push_back(std::move(name));
+  return name.size();
+}
+```
+
+Accepted:
+
+```cpp
+#include <string>
+#include <utility>
+#include <vector>
+size_t add(std::vector<std::string> &names, std::string name) {
+  size_t size = name.size();
+  names.push_back(std::move(name));
+  return size;
+}
+```
+
+## SCX0218: a variable or field is read before it is set
+
+```
+error: a variable or field is read before it is set; it holds garbage until then [SCX0218]
+note: give it a value where it is declared
+```
+
+**Rule 6, Initialization:** Uninitialized or moved-from memory can't be read, including during construction and static initialization.
+
+**Why:** it holds garbage until then. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- give it a value where it is declared
+
+Refused:
+
+```cpp
+int sign(int x) {
+  int s;
+  if (x > 0)
+    s = 1;
+  else if (x < 0)
+    s = -1;
+  return s;
+}
+```
+
+Accepted:
+
+```cpp
+int sign(int x) {
+  int s = 0;
+  if (x > 0)
+    s = 1;
+  else if (x < 0)
+    s = -1;
+  return s;
+}
+```
+
+## SCX0219: a printf format is not a literal or does not match its arguments
+
+```
+error: a printf format is not a literal or does not match its arguments; printf would read an argument as another type [SCX0219]
+note: write the format as a string literal that matches the arguments
+```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
+**Why:** printf would read an argument as another type. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- write the format as a string literal that matches the arguments
+
+Refused:
+
+```cpp
+#include <cstdio>
+void show(double ratio) {
+  std::printf("%s\n", ratio);
+}
+```
+
+Accepted:
+
+```cpp
+#include <cstdio>
+void show(double ratio) {
+  std::printf("%f\n", ratio);
+}
+```
+
+## SCX0220: this kind of statement, expression or conversion is not one the checker follows
+
+```
+error: this kind of statement, expression or conversion is not one the checker follows; what it does to memory is unknown [SCX0220]
+note: write it another way
+```
+
+**Rule 1, Typed access:** Raw pointer dereferences, type punning and calls the checker can't resolve aren't allowed.
+
+**Why:** what it does to memory is unknown. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- write it another way
+
+Refused:
+
+```cpp
+#include <string>
+#include <string_view>
+struct [[gsl::Pointer]] Name {
+  std::string_view text;
+};
+std::string full() { return "Ada Lovelace"; }
+size_t length() {
+  Name n(full());
+  return n.text.size();
+}
+```
+
+Accepted:
+
+```cpp
+#include <string>
+struct Name {
+  std::string text;
+};
+std::string full() { return "Ada Lovelace"; }
+size_t length() {
+  Name n{full()};
+  return n.text.size();
+}
+```
+
+## SCX0221: a reader lock is not allowed
+
+```
+error: a reader lock is not allowed; a method holding one could still write what other readers read [SCX0221]
+note: use safe::synchronized<T> from <safe/synchronized.hpp>
+note: or safe::guarded<T>
+```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
+**Why:** a method holding one could still write what other readers read. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- use safe::synchronized<T> from <safe/synchronized.hpp>
+- safe::guarded<T>
+
+Refused:
+
+```cpp
+#include <mutex>
+#include <shared_mutex>
+class Counter {
+  std::shared_mutex mu;
+  int value = 0;
+
+public:
+  void set(int next) {
+    std::shared_lock lock(mu);
+    value = next;
+  }
+};
+```
+
+Accepted:
+
+```cpp
+#include <safe/synchronized.hpp>
+class Counter {
+  safe::synchronized<int> value{0};
+
+public:
+  void set(int next) {
+    *value.write() = next;
+  }
+};
+```
+
+## SCX0222: a coroutine hands out a borrow through co_yield or co_return
+
+```
+error: a coroutine hands out a borrow through co_yield or co_return; the borrow checker does not follow it out of the coroutine [SCX0222]
+note: produce an owned value (std::string, not std::string_view)
+```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
+**Why:** the borrow checker does not follow it out of the coroutine. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- produce an owned value (std::string, not std::string_view)
+
+Refused:
+
+```cpp
+#include <safe/generator.hpp>
+#include <string>
+#include <string_view>
+safe::generator<std::string_view> names() {
+  std::string s = "Ada Lovelace";
+  co_yield std::string_view(s);
+}
+```
+
+Accepted:
+
+```cpp
+#include <safe/generator.hpp>
+#include <string>
+safe::generator<std::string> names() {
+  std::string s = "Ada Lovelace";
+  co_yield s;
+}
+```
+
+## SCX0223: a coroutine can write to the caller's object
+
+```
+error: a coroutine can write to the caller's object; it runs later, where the caller cannot see its writes [SCX0223]
+note: take the parameter by const reference, a read-only view or by value
+note: or make the member function const
+```
+
+**Rule 2, Mutable aliasing:** Not allowed between a call's arguments, or with anything else the callee can reach. Allowed inside a function.
+
+**Why:** it runs later, where the caller cannot see its writes. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- take the parameter by const reference, a read-only view or by value
+- make the member function const
+
+Refused:
+
+```cpp
+#include <safe/generator.hpp>
+#include <vector>
+safe::generator<int> grow(std::vector<int> &v) {
+  co_yield 0;
+  v.push_back(1);
+}
+```
+
+Accepted:
+
+```cpp
+#include <safe/generator.hpp>
+#include <vector>
+safe::generator<int> each(std::vector<int> v) {
+  for (int x : v)
+    co_yield x;
+}
+```
+
+## SCX0224: a lock, or an object tied to one thread, is held across co_await
+
+```
+error: a lock, or an object tied to one thread, is held across co_await; the coroutine may resume on another thread [SCX0224]
+note: end its scope before the co_await
+```
+
+**Rule 7, Data races:** Threads can share mutable state only through locks or atomics.
+
+**Why:** the coroutine may resume on another thread. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- end its scope before the co_await
+
+Refused:
+
+```cpp
+#include <mutex>
+#include <safe/task.hpp>
+safe::task<int> load(int id) { co_return id; }
+safe::task<int> total(int id) {
+  std::mutex mu;
+  std::lock_guard lock(mu);
+  int n = co_await load(id);
+  co_return n + 1;
+}
+```
+
+Accepted:
+
+```cpp
+#include <mutex>
+#include <safe/task.hpp>
+safe::task<int> load(int id) { co_return id; }
+safe::task<int> total(int id) {
+  int n = co_await load(id);
+  std::mutex mu;
+  std::lock_guard lock(mu);
+  co_return n + 1;
+}
+```
+
+## SCX0225: an attribute that states what the checker trusts, or a pragma that turns a check off, is used in checked code
+
+```
+error: an attribute that states what the checker trusts, or a pragma that turns a check off, is used in checked code; nothing verifies it there [SCX0225]
+note: state it in the library's header or API notes
+```
+
+**Rule 9, Encapsulation:** Checked code can't break an invariant that __unsafe or library code depends on.
+
+**Why:** nothing verifies it there. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- state it in the library's header or API notes
+
+Refused:
+
+```cpp
+#include <vector>
+int get(const std::vector<int> &v, unsigned i) {
+  [[assume(i < 4)]];
+  return v[i];
+}
+```
+
+Accepted:
+
+```cpp
+#include <vector>
+int get(const std::vector<int> &v, unsigned i) {
+  return v[i];
+}
+```
+
+## SCX0226: a division by a constant zero, a shift by a constant wider than the type, or a constant too large for the integer it converts to is not allowed
+
+```
+error: a division by a constant zero, a shift by a constant wider than the type, or a constant too large for the integer it converts to is not allowed; the result is undefined [SCX0226]
+note: use a value in range
+```
+
+**Rule 11, Other undefined behavior:** Code certain to be undefined isn't allowed, such as dividing by a constant zero or not returning a value.
+
+**Why:** the result is undefined. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- use a value in range
+
+Refused:
+
+```cpp
+int half(int x) { return x / 0; }
+```
+
+Accepted:
+
+```cpp
+int half(int x) { return x / 2; }
+```
+
+## SCX0227: a function that returns a value can end without returning one, or a [[noreturn]] function can return
+
+```
+error: a function that returns a value can end without returning one, or a [[noreturn]] function can return; what runs next is undefined [SCX0227]
+note: return a value on every path
+note: or remove [[noreturn]]
+```
+
+**Rule 11, Other undefined behavior:** Code certain to be undefined isn't allowed, such as dividing by a constant zero or not returning a value.
+
+**Why:** what runs next is undefined. The message is written for the code at hand; this is its general form.
+
+**Fixes:**
+
+- return a value on every path
+- remove [[noreturn]]
+
+Refused:
+
+```cpp
+int sign(int x) {
+  if (x > 0)
+    return 1;
+  if (x < 0)
+    return -1;
+}
+```
+
+Accepted:
+
+```cpp
+int sign(int x) {
+  if (x > 0)
+    return 1;
+  if (x < 0)
+    return -1;
+  return 0;
 }
 ```

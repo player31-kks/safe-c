@@ -49,6 +49,9 @@ check() {
             if [ -z "$want" ]; then ok=0; echo "no // expect: line" >"$out/log"
             elif "$CXX" "${flags[@]}" "${extra[@]}" -fsyntax-only "$f" >"$out/log" 2>&1; then ok=0
             # The text must be in an error line: a note, or the source line the compiler echoes, does not count.
+            # Every error names its code, so that its rule and fix can be looked up (safe-c-docs/errors.md).
+            elif grep "error:" "$out/log" | grep -qvE "\[SCX[0-9]{4}\]$"; then ok=0
+              echo "error: no code (SafeCXXErrors.def): $(grep "error:" "$out/log" | grep -vE "\[SCX[0-9]{4}\]$" | head -1)" >"$out/log"
             else grep "error:" "$out/log" | grep -qF -- "$want" &&
                  ! grep -qE "fatal error:|frontend command failed|PLEASE submit" "$out/log" && ok=1 || ok=0; fi ;;
     good/*) if grep -q "^// run:" "$f"; then

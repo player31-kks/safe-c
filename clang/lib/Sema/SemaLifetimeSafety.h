@@ -1066,13 +1066,15 @@ private:
     if (Borrow == Container)
       S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
                               "a later call may move or free part of %0 "
-                              "before %0 is used again"))
-          << Borrow << IssueRange;
+                              "before %0 is used again [%1]"))
+          << Borrow << safeCXXCode(SafeCXXRule::CallChangesBorrowed)
+          << IssueRange;
     else
       S.Diag(IssueLoc, Custom(DiagnosticIDs::CLASS_ERROR,
                               "%0 points into %1, which a later call may move "
-                              "or free before %0 is used"))
-          << Borrow << Container << IssueRange;
+                              "or free before %0 is used [%2]"))
+          << Borrow << Container
+          << safeCXXCode(SafeCXXRule::CallChangesBorrowed) << IssueRange;
     // An implicit destructor call has no expression of its own: the analysis
     // hands over the destroyed variable (a DeclRefExpr at its scope's end)
     // or the temporary, which no call ever is.

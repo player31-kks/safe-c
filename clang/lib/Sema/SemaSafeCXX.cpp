@@ -36,10 +36,12 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Analysis/FlowSensitive/DataflowWorklist.h"
 #include "clang/Basic/CharInfo.h"
+#include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Lookup.h"
+#include "clang/Sema/SafeCXXCode.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -128,22 +130,68 @@ static bool isTrusted(Sema &S, SourceLocation Loc) {
                                 S.getSourceManager().getExpansionLoc(Loc));
 }
 
-static void ban(Sema &S, SourceLocation Loc, StringRef What, StringRef Fix) {
-  S.Diag(Loc, diag::err_safe_cxx_banned) << What << Fix;
-}
-
 namespace {
 struct RuleText {
   unsigned Num;
+  SafetyRule Safety; // Here so that a code that names no rule does not build.
   const char *Error;
   const char *Notes;
 };
 const RuleText RuleTexts[] = {
-#define SCX(Num, Name, Error, Notes) {Num, Error, Notes},
+#define SCX(Num, Safety, Name, Error, Notes)                                   \
+  {Num, SafetyRule::Safety, Error, Notes},
 #include "clang/Sema/SafeCXXErrors.def"
 };
 } // namespace
 using Rule = SafeCXXRule;
+
+std::string clang::safeCXXCode(SafeCXXRule R) {
+  std::string N = std::to_string(RuleTexts[unsigned(R)].Num);
+  return "SCX" + std::string(N.size() < 4 ? 4 - N.size() : 0, '0') + N;
+}
+
+static std::optional<Rule> sharedDiagRule(unsigned ID, StringRef Group) {
+  switch (ID) {
+  case diag::warn_lifetime_safety_use_after_free:
+  case diag::warn_lifetime_safety_invalidation:
+  case diag::warn_lifetime_safety_invalidated_field:
+  case diag::warn_lifetime_safety_invalidated_global:
+  case diag::warn_lifetime_safety_destructor_use_after_invalidation:
+    return Rule::CallChangesBorrowed;
+  case diag::err_safe_cxx_pragma_diagnostic:
+  case diag::err_safe_c_self_declared_system_header:
+    return Rule::TrustAttribute;
+  case diag::warn_impcast_literal_float_to_integer_out_of_range:
+    return Rule::UndefinedArithmetic;
+  }
+  if (Group.starts_with("lifetime-safety") || Group.starts_with("dangling") ||
+      Group.starts_with("return-stack-address"))
+    return Rule::BorrowOutlives;
+  if (Group.contains("uninitialized"))
+    return Rule::ReadBeforeSet;
+  if (Group.starts_with("format"))
+    return Rule::FormatString;
+  if (Group == "final-macro" || Group == "safe-c-escape")
+    return Rule::TrustAttribute;
+  if (Group == "division-by-zero" || Group == "shift-count-overflow")
+    return Rule::UndefinedArithmetic;
+  if (Group == "return-type" || Group == "invalid-noreturn")
+    return Rule::MissingReturn;
+  if (Group.starts_with("nullability-safety") || Group == "null-dereference")
+    return Rule::MayBeNull;
+  return std::nullopt;
+}
+
+std::string clang::safeCXXDiagCode(DiagnosticIDs &IDs, unsigned ID) {
+  std::optional<Rule> R = sharedDiagRule(ID, IDs.getWarningOptionForDiag(ID));
+  return R ? safeCXXCode(*R) : "";
+}
+
+// A refusal whose text is built from the code at hand, under rule R.
+static void ban(Sema &S, Rule R, SourceLocation Loc, StringRef What,
+                StringRef Fix) {
+  S.Diag(Loc, diag::err_safe_cxx_banned) << What << Fix << safeCXXCode(R);
+}
 
 // %0 to %9 in a rule's text are the call site's arguments.
 static std::string fillRule(StringRef T, ArrayRef<std::string> Args) {
@@ -165,8 +213,7 @@ void clang::SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
                           ArrayRef<std::string> Args,
                           ArrayRef<SourceLocation> NoteLocs) {
   const RuleText &T = RuleTexts[unsigned(R)];
-  std::string Code = std::to_string(T.Num);
-  Code.insert(0, Code.size() < 4 ? 4 - Code.size() : 0, '0');
+  std::string Code = safeCXXCode(R);
   std::string Text = fillRule(T.Error, Args);
   // The same refusal at the same place says nothing new ('T&&... values' is
   // one parameter per argument, all written at one place).
@@ -175,7 +222,7 @@ void clang::SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,
            .insert(std::to_string(Loc.getRawEncoding()) + Code + Text)
            .second)
     return;
-  S.Diag(Loc, diag::err_safe_cxx_rule) << Text << "SCX" + Code;
+  S.Diag(Loc, diag::err_safe_cxx_rule) << Text << Code;
   SmallVector<StringRef, 4> Notes;
   StringRef(T.Notes).split(Notes, '\n', -1, /*KeepEmpty=*/false);
   bool First = true;
@@ -2971,7 +3018,7 @@ static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
   // read; safe::synchronized hands readers only a const reference.
   if (D.IsName && (D.Text == "shared_mutex" || D.Text == "shared_lock" ||
                    D.Text == "shared_timed_mutex")) {
-    ban(S, Loc, ("std::" + D.Text).str(),
+    ban(S, Rule::ReaderLock, Loc, ("std::" + D.Text).str(),
         "a method holding a reader lock could still write what other readers "
         "read; use safe::synchronized<T> from <safe/synchronized.hpp> (or "
         "safe::guarded<T>)");
@@ -2980,7 +3027,7 @@ static void banStdType(Sema &S, SourceLocation Loc, const DisallowedStd &D) {
   if (D.IsName && D.Fix == DisallowedStd().Fix)
     return refuse(S, Loc, Rule::NotOnLibraryList,
                   {("'std::" + D.Text + "'").str(), ""});
-  ban(S, Loc, D.IsName ? ("std::" + D.Text).str() : D.Text.str(), D.Fix);
+  ban(S, Rule::NotOnLibraryList, Loc, D.IsName ? ("std::" + D.Text).str() : D.Text.str(), D.Fix);
 }
 
 // The first library type in T (through pointers, references, arrays and
@@ -3469,14 +3516,15 @@ public:
     }
     S.Diag(St->getBeginLoc(), diag::err_safe_cxx_unchecked_kind)
         << isa<Expr>(St) << St->getStmtClassName()
-        << (Fix.empty() ? "move it into an unchecked function" : Fix);
+        << (Fix.empty() ? "move it into an unchecked function" : Fix)
+        << safeCXXCode(Rule::KindNotChecked);
     return true;
   }
   bool VisitCastExpr(CastExpr *E) {
     if (SigIgnCasts.contains(E))
       return true;
     if (!isAllowedCast(E->getCastKind()))
-      ban(S, E->getBeginLoc(),
+      ban(S, Rule::KindNotChecked, E->getBeginLoc(),
           ("the " + std::string(E->getCastKindName()) + " conversion").c_str(),
           "Safe C++ accepts only the conversions it can check");
     return true;
@@ -3574,7 +3622,7 @@ public:
     // A constant may still lead to mutable state checked code cannot track.
     llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
     if (libraryGlobalHoldsBorrow(VD->getType(), Seen))
-      ban(S, Loc,
+      ban(S, Rule::LibraryVariableNotConstant, Loc,
           ("library variable '" + VD->getName() +
            "', which holds a raw pointer, reference, view, iterator or "
            "std::function,")
@@ -3673,7 +3721,7 @@ public:
     }
     if (const ConstantArrayType *AT = constTable(E, S.Context)) {
       if (!constTableIndexFits(E, AT, S.Context))
-        ban(S, E->getIdx()->getBeginLoc(), "a constant index outside the table",
+        ban(S, Rule::IndexRawArray, E->getIdx()->getBeginLoc(), "a constant index outside the table",
             ("the table has " + std::to_string(AT->getZExtSize()) + " elements")
                 .c_str());
       return true;
@@ -4091,7 +4139,7 @@ public:
                                     const_cast<Expr *>(CurCall)))
                           : nullptr;
       if (!U || U->getOpcode() != UO_Deref)
-        ban(S, Loc, ("'" + N + "' other than through errno").str().c_str(),
+        ban(S, Rule::NotOnLibraryList, Loc, ("'" + N + "' other than through errno").str().c_str(),
             "read or set errno");
     }
   }
@@ -4248,7 +4296,7 @@ public:
   // so it must not carry a borrow (a view of a frame local outlives it).
   void checkCoroutineValue(const Expr *E, StringRef What) {
     if (E && !E->getType()->isDependentType() && containsBorrow(E->getType()))
-      ban(S, E->getBeginLoc(), What,
+      ban(S, Rule::CoroutineBorrow, E->getBeginLoc(), What,
           "the borrow checker does not follow it out of the coroutine; "
           "produce an owned value (std::string, not std::string_view)");
   }
@@ -4288,14 +4336,14 @@ public:
     };
     for (const ParmVarDecl *P : Fn->parameters())
       if (!P->getType()->isDependentType() && !ReadsOnly(P->getType()))
-        ban(S, P->getLocation(),
+        ban(S, Rule::CoroutineWritesCaller, P->getLocation(),
             "a coroutine parameter it can write through",
             "take it by const reference, a read-only view or by value: the "
             "coroutine runs later, where the caller cannot see its writes");
     if (const auto *MD = dyn_cast<CXXMethodDecl>(Fn);
         MD && MD->isImplicitObjectMemberFunction() && !MD->isConst() &&
         !MD->getParent()->isLambda())
-      ban(S, MD->getLocation(), "a non-const member coroutine",
+      ban(S, Rule::CoroutineWritesCaller, MD->getLocation(), "a non-const member coroutine",
           "make it const: the coroutine runs later, where the caller cannot "
           "see its writes to the object");
     return true;
@@ -4391,7 +4439,7 @@ public:
   void checkInternalName(const NamedDecl *D, SourceLocation Loc) {
     if (D && D->getIdentifier() && isReservedName(D->getName()) && isInStd(D) &&
         !isTrusted(S, Loc))
-      ban(S, Loc, ("std::" + D->getName()).str().c_str(),
+      ban(S, Rule::NotOnLibraryList, Loc, ("std::" + D->getName()).str().c_str(),
           "it is a library internal; use the public name");
   }
   bool VisitRecordTypeLoc(RecordTypeLoc TL) {
@@ -4441,7 +4489,7 @@ public:
       if (!Borrows)
         continue;
       if (!Allowed) {
-        ban(S, Loc, "a lambda that borrows and may outlive the call",
+        ban(S, Rule::BorrowOutlives, Loc, "a lambda that borrows and may outlive the call",
             "capture by value, or pass the lambda straight to a standard "
             "algorithm or a [[clang::noescape]] parameter");
         return true;
@@ -4517,7 +4565,7 @@ public:
       F.VD = VD;
       F.TraverseStmt(const_cast<Expr *>(Init));
       if (F.Found)
-        ban(S, VD->getLocation(), "a variable named in its own initializer",
+        ban(S, Rule::ReadBeforeSet, VD->getLocation(), "a variable named in its own initializer",
             "it is read before it is built");
     }
     if (isa<ParmVarDecl>(VD) || !VD->isLocalVarDecl() || VD->isImplicit())
@@ -5049,7 +5097,7 @@ public:
     if (E->isPRValue() && T->isRecordType() && containsBorrow(T) &&
         !isTrackedBorrow(T)) {
       std::string Hint = insertResultHint(S, E);
-      ban(S, E->getBeginLoc(), "a temporary of a class that holds a borrow",
+      ban(S, Rule::BorrowInsideClassVariable, E->getBeginLoc(), "a temporary of a class that holds a borrow",
           Hint.empty() ? "the checker cannot follow the borrow inside it; pass "
                          "the reference, view or iterator itself"
                        : Hint);
@@ -5429,11 +5477,11 @@ public:
     // The no-race promise holds only while the streams stay synchronized
     // with stdio.
     else if (M == "sync_with_stdio")
-      ban(S, Loc, "std::ios::sync_with_stdio",
+      ban(S, Rule::StdCinStdGetlineIntoNumber, Loc, "std::ios::sync_with_stdio",
           "reading std::cin from several threads is race-free only while the "
           "standard streams stay synchronized with stdio");
     else if (R == "locale")
-      ban(S, Loc, ("'" + M + "'").str(),
+      ban(S, Rule::GlobalStandardStream, Loc, ("'" + M + "'").str(),
           "it is not on the Safe C++ library list: it sets the default "
           "locale every thread reads, unlocked");
     else if (R == "ios_base")
@@ -5441,9 +5489,9 @@ public:
     // emplace and in_place construct a type the arguments do not show, and
     // target hands out a raw pointer to what is inside.
     else if (R == "function" || R == "any")
-      ban(S, Loc, ("std::" + R + "::" + M).str(), "assign a value instead");
+      ban(S, Rule::NotOnLibraryList, Loc, ("std::" + R + "::" + M).str(), "assign a value instead");
     else
-      ban(S, Loc, ("'std::" + R + "::" + M + "'").str(),
+      ban(S, Rule::NotOnLibraryList, Loc, ("'std::" + R + "::" + M + "'").str(),
           "it cannot be used safely; use another member");
   }
 
@@ -5620,7 +5668,7 @@ public:
       if (A->getType()->isPointerType() && !T->isFunctionPointerType())
         continue; // checked as a raw pointer elsewhere
       if (containsBorrow(T))
-        ban(S, A->getBeginLoc(),
+        ban(S, Rule::BuildingLibraryClassMayKeepBorrow, A->getBeginLoc(),
             ("a std::" + R + " holding a reference, view, iterator or a "
                          "lambda that borrows").str().c_str(),
             "it hides the borrow from the checker; capture or store by "
@@ -5791,7 +5839,7 @@ public:
             continue;
           if ((T->isPointerType() && !T->isFunctionPointerType()) ||
               T->isArrayType())
-            ban(S, Args[I]->getBeginLoc(),
+            ban(S, Rule::UncheckedRawPointer, Args[I]->getBeginLoc(),
                 R.starts_with("__")
                     ? "a raw pointer or C array handed to a std library call"
                     : ("a raw pointer handed to std::" + R.str()).c_str(),
@@ -5815,7 +5863,7 @@ public:
         MD && stdRecordName(MD->getParent()) == "path")
       for (unsigned I = Shift; I < Args.size(); ++I)
         if (Args[I]->getType()->isArrayType() && !isTerminatedArray(Args[I]))
-          ban(S, Args[I]->getBeginLoc(),
+          ban(S, Rule::UncheckedRawPointer, Args[I]->getBeginLoc(),
               "a char array that may lack a terminator handed to std::filesystem::path",
               "pass a string literal or a std::string");
     // A stream built on a stream buffer checked code chose would point at
@@ -5829,7 +5877,7 @@ public:
           llvm::any_of(CD->parameters(), [](const ParmVarDecl *P) {
             return P->getType()->isPointerType();
           }))
-        ban(S, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
+        ban(S, Rule::BuildingLibraryClassMayKeepBorrow, Args.empty() ? FD->getLocation() : Args[0]->getBeginLoc(),
             "a stream built on a stream buffer",
             "use a std::ifstream, std::ofstream or std::stringstream, which "
             "owns its buffer");
@@ -6100,7 +6148,7 @@ public:
     if (FD->getIdentifier() && isInStd(FD) &&
         llvm::is_contained({"bind", "bind_front", "bind_back"},
                            FD->getName())) {
-      ban(S, Loc, ("std::" + FD->getName()).str(),
+      ban(S, Rule::NotOnLibraryList, Loc, ("std::" + FD->getName()).str(),
           "use a lambda instead, e.g. [x](auto y) { return f(x, y); }");
       return;
     }
@@ -6118,7 +6166,8 @@ public:
         if (stdMemberNote(MD) == StdMemberNote::None && !R.empty() &&
             isAllowedStdType(R)) {
           S.Diag(Loc, diag::err_safe_cxx_unannotated_member)
-              << ("std::" + R + "::" + MD->getName()).str();
+              << ("std::" + R + "::" + MD->getName()).str()
+              << safeCXXCode(Rule::NotOnLibraryList);
           return;
         }
       }
@@ -6129,7 +6178,7 @@ public:
           llvm::is_contained({"shared_lock", "shared_mutex", "lock_shared",
                               "shared_timed_mutex"},
                              Named->getName())) {
-        ban(S, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
+        ban(S, Rule::ReaderLock, Loc, ("'" + FD->getNameAsString() + "'").c_str(),
             "a method holding a reader lock could still write what other "
             "readers read; use safe::synchronized<T> from <safe/synchronized.hpp> "
             "(or safe::guarded<T>)");
@@ -6150,7 +6199,7 @@ public:
          llvm::any_of(Args, [](const Expr *A) {
            return !isEveryBitPatternType(A->getType());
          })))
-      ban(S, Loc,
+      ban(S, Rule::BitCastTypePointers, Loc,
           "std::bit_cast to or from a type other than integers, std::byte, "
           "float, double or arrays of them",
           "bool, enums and pointers have bit patterns that are not values, "
@@ -6321,7 +6370,7 @@ public:
                                                                            : -1;
       if (Fmt >= 0 && (unsigned)Fmt < Args.size() &&
           !isa<StringLiteral>(Args[Fmt]->IgnoreParenImpCasts()))
-        ban(S, Args[Fmt]->getBeginLoc(),
+        ban(S, Rule::FormatString, Args[Fmt]->getBeginLoc(),
             "a printf format that is not a literal",
             "write the format as a string literal and pass text with %s");
     }
@@ -6573,7 +6622,7 @@ public:
               llvm::any_of(Op->parameters(), [&](const ParmVarDecl *P) {
                 return isWritableParamType(P->getType(), Elem);
               })) {
-            ban(S, Args[I]->getBeginLoc(),
+            ban(S, Rule::FunctionTakingWritableReferencesHandedLibrary, Args[I]->getBeginLoc(),
                 "a projection taking a writable reference",
                 "the library may pass the same object twice (nth_element "
                 "compares an element with itself); take views as views of "
@@ -6821,7 +6870,7 @@ public:
     const NamedDecl *Named = FD;
     if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(FD))
       Named = Ctor->getParent();
-    ban(S, L,
+    ban(S, Rule::UncheckedRawPointer, L,
         ("'" + Named->getNameAsString() +
          "', marked [[clang::unsafe_buffer_usage]],")
             .c_str(),
@@ -6925,7 +6974,7 @@ public:
                             "fold_left_with_iter", "fold_left_first_with_iter"},
                            AlgName) &&
         holdsTrustedObject(CE->getType()))
-      ban(S, CE->getBeginLoc(),
+      ban(S, Rule::FoldResultBorrows, CE->getBeginLoc(),
           "a result of " + AlgName.str() +
               " that holds an __unsafe class object",
           "keep the state in a variable the callable captures by reference");
@@ -7213,7 +7262,7 @@ class NullChecker {
                     ? "check it first (if (" + N + ")), or use " + N +
                           ".value(), which throws on an error"
                     : "check it first (if (" + N + ")), or give it a value";
-            ban(S, OC->getBeginLoc(),
+            ban(S, Rule::MayBeNull, OC->getBeginLoc(),
                 ("dereferencing '" + N +
                  (isExpected(Vars[*I]) ? "', which may hold an error here"
                                        : "', which may be null here"))
@@ -7760,7 +7809,7 @@ class SmartMemberChecker {
 
   void error(SourceLocation Loc, const Twine &What, StringRef Fix) {
     if (Report && Loc.isValid() && Reported.insert(Loc).second)
-      ban(S, Loc, What.str(), Fix);
+      ban(S, Rule::MayBeNull, Loc, What.str(), Fix);
   }
 
   static bool isThis(const Expr *E) {
@@ -8848,7 +8897,7 @@ static void checkInitUsesOnlyBuiltMembers(Sema &S, const FieldDecl *Field,
     bool VisitCXXThisExpr(CXXThisExpr *TE) {
       if (TE->isImplicit())
         return true;
-      ban(S, TE->getBeginLoc(), "using 'this' in a member initializer",
+      ban(S, Rule::ReadingMemberBeforeBuilt, TE->getBeginLoc(), "using 'this' in a member initializer",
           "the object is not built yet");
       return true;
     }
@@ -9359,12 +9408,12 @@ private:
     llvm::SmallPtrSet<const void *, 8> Seen;
     if (isLockType(T, Seen)) {
       Reported.insert(Key);
-      ban(S, Loc, "a lock held across co_await",
+      ban(S, Rule::HeldAcrossAwait, Loc, "a lock held across co_await",
           "end the guard's scope before the co_await: other code runs while "
           "the frame waits, and it may resume on another thread");
     } else if (!isFrameSend(T)) {
       Reported.insert(Key);
-      ban(S, Loc, What, Fix);
+      ban(S, Rule::HeldAcrossAwait, Loc, What, Fix);
     }
   }
 
@@ -9720,7 +9769,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
   if (const auto *Ctor = dyn_cast<CXXConstructorDecl>(D);
       Ctor && Ctor->isDelegatingConstructor() &&
       lifetimes::getLifetimeParams(Ctor->getParent()))
-    ban(S, Ctor->getLocation(),
+    ban(S, Rule::LifetimeFieldUnbound, Ctor->getLocation(),
         "a delegating constructor in a class with lifetime parameters",
         "set the fields in its own initializer list, so its "
         "[[clang::lifetimes]] contract is checked against them");
@@ -9742,7 +9791,7 @@ void clang::SafeCXXCheckFunction(Sema &S, const Decl *D,
     for (const FieldDecl *F : Ctor->getParent()->fields())
       if (F->getType()->isScalarType() && !F->hasInClassInitializer() &&
           !Set.contains(F) && !isRawTrustedField(F))
-        ban(S, Ctor->getLocation(),
+        ban(S, Rule::FieldWithoutDefault, Ctor->getLocation(),
             ("a constructor that leaves '" + F->getName().str() + "' unset")
                 .c_str(),
             "give the field a default (int n = 0;) or set it in the "
@@ -9800,7 +9849,7 @@ void clang::SafeCXXCheckImplicitCtor(Sema &S, const CXXConstructorDecl *Ctor,
                             [](const Expr *) { return std::optional<bool>(); }))
       continue;
     std::string Name = F->getName().str();
-    ban(S, isTrusted(S, UseLoc) ? F->getLocation() : UseLoc,
+    ban(S, Rule::MayBeNull, isTrusted(S, UseLoc) ? F->getLocation() : UseLoc,
         ("the constructor the compiler writes for '" + RD->getName() +
          "', which leaves non-null member '" + Name + "' empty")
             .str(),
@@ -10044,7 +10093,7 @@ void clang::SafeCXXCheckRecord(Sema &S, const CXXRecordDecl *RD) {
   for (const CXXBaseSpecifier &B : RD->bases())
     if (StringRef BN = stdRecordName(B.getType());
         BN == "memory_resource" || isPmrArenaName(BN))
-      ban(S, B.getBeginLoc(), ("std::" + BN).str(),
+      ban(S, Rule::PmrResourceNotDefault, B.getBeginLoc(), ("std::" + BN).str(),
           "a class may not derive from a std::pmr memory resource; use "
           "std::pmr::monotonic_buffer_resource or a pool resource as it is");
   for (const FieldDecl *F : RD->fields()) {
@@ -10467,7 +10516,7 @@ static void checkConstCallTargets(Sema &S, const CXXRecordDecl *RD) {
         continue;
       if (!canWriteThroughConstCall(T))
         continue;
-      ban(S, Spec->getPointOfInstantiation(),
+      ban(S, Rule::MutableField, Spec->getPointOfInstantiation(),
           ("a std::" + RD->getName() +
            " target that can change its own state when called through const")
               .str(),
@@ -10543,7 +10592,7 @@ void clang::SafeCXXCheckErasedStores(Sema &S) {
         });
         if (!Bad)
           continue;
-        ban(S, Spec->getPointOfInstantiation(),
+        ban(S, Rule::BuildingLibraryClassMayKeepBorrow, Spec->getPointOfInstantiation(),
             Shared ? "a std::shared_ptr deleter or allocator that holds a "
                      "reference, view or iterator"
                    : ("a std::" + Name + " holding a reference, view, iterator "

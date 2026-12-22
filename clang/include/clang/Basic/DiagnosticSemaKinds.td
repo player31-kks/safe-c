@@ -11213,7 +11213,7 @@ def warn_dangling_reference_captured_by_unknown : Warning<
 // Diagnostics based on the Lifetime safety analysis.
 // Safe C++ (-fsafe-cxx)
 def err_safe_cxx_banned : Error<
-  "%0 is not allowed in Safe C++; %1">;
+  "%0 is not allowed in Safe C++; %1 [%2]">;
 // A refusal rule from clang/include/clang/Sema/SafeCXXErrors.def: the text
 // (what is wrong; why) and its code, then one note per fix.
 def err_safe_cxx_rule : Error<"%0 [%1]">;
@@ -11221,12 +11221,12 @@ def note_safe_cxx_fix : Note<"%0">;
 def err_safe_cxx_unannotated_member : Error<
   "'%0' is not allowed in Safe C++: it has no Safe C++ annotations, so the "
   "checker cannot tell what it borrows, changes or frees; use an annotated "
-  "alternative, or ask for it to be annotated">;
+  "alternative, or ask for it to be annotated [%1]">;
 def err_safe_cxx_unchecked_kind : Error<
   "this kind of %select{statement|expression}0 is not checked by Safe C++ "
-  "('%1'); %2">;
+  "('%1'); %2 [%3]">;
 def err_safe_cxx_use_after_move : Error<
-  "'%0' is used after it was moved from; assign it a new value first">;
+  "'%0' is used after it was moved from; assign it a new value first [%1]">;
 def note_safe_cxx_moved_here : Note<"moved from here">;
 def note_safe_cxx_inferred_view_class : Note<
   "%0 is a view class because field %1 holds a reference or view">;

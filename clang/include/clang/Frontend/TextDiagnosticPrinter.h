@@ -37,6 +37,9 @@ class TextDiagnosticPrinter : public DiagnosticConsumer {
   LLVM_PREFERRED_TYPE(bool)
   unsigned OwnsOutputStream : 1;
 
+  /// Whether the file is Safe C++, whose errors end in a code.
+  bool SafeCXX = false;
+
 public:
   TextDiagnosticPrinter(raw_ostream &os, DiagnosticOptions &DiagOpts,
                         bool OwnsOutputStream = false);

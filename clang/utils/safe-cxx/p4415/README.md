@@ -11,24 +11,24 @@ which accepts every case because it has no invalidation profile.
 
 | Case | What it does | Our first error | Verdict | Refused for the bug | GCC profile | Clang profiles |
 |---|---|---|---|---|---|---|
-| [A01](A01.cpp) | `return &x` of a local | `stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]` | refused at compile time | yes | rejected | accepted |
+| [A01](A01.cpp) | `return &x` of a local | `stack memory associated with local variable 'x' is returned [SCX0215]` | refused at compile time | yes | rejected | accepted |
 | [A02](A02.cpp) | `&x` escapes inside a returned `vector<int*>` | `returning a class that holds a reference, pointer, view or iterator is not allowed; the checker cannot follow a borrow inside a returned class [SCX0180]` | refused at compile time | yes | rejected | accepted |
-| [A03](A03.cpp) | escapes inside a returned struct with a reference member | `stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]` | refused at compile time | yes | rejected | accepted |
-| [A04](A04.cpp) | escapes inside a returned lambda capturing by reference | `stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]` | refused at compile time | yes | rejected | accepted |
-| [A05](A05.cpp) | `int* p = &x; return p;` | `stack memory associated with local variable 'x' is returned [-Werror,-Wlifetime-safety-return-stack-addr]` | refused at compile time | yes | rejected | accepted |
-| [A06](A06.cpp) | `delete p; *p = 9;` | `allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]` | refused at compile time | yes | rejected | accepted |
-| [A07](A07.cpp) | conditional delete, then use | `allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]` | refused at compile time | yes | rejected | accepted |
+| [A03](A03.cpp) | escapes inside a returned struct with a reference member | `stack memory associated with local variable 'x' is returned [SCX0215]` | refused at compile time | yes | rejected | accepted |
+| [A04](A04.cpp) | escapes inside a returned lambda capturing by reference | `stack memory associated with local variable 'x' is returned [SCX0215]` | refused at compile time | yes | rejected | accepted |
+| [A05](A05.cpp) | `int* p = &x; return p;` | `stack memory associated with local variable 'x' is returned [SCX0215]` | refused at compile time | yes | rejected | accepted |
+| [A06](A06.cpp) | `delete p; *p = 9;` | `allocated object does not live long enough [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A07](A07.cpp) | conditional delete, then use | `allocated object does not live long enough [SCX0004]` | refused at compile time | yes | rejected | accepted |
 | [A08](A08.cpp) | delete inside a callee, use after it returns | `'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]` | refused at compile time | no: refused because `new` is not allowed | rejected | accepted |
-| [A09](A09.cpp) | double delete | `allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]` | refused at compile time | yes | rejected | accepted |
+| [A09](A09.cpp) | double delete | `allocated object does not live long enough [SCX0004]` | refused at compile time | yes | rejected | accepted |
 | [A10](A10.cpp) | owner never released (leak) | `'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]` | refused at compile time | no: refused because `new` is not allowed | rejected | accepted |
-| [A11](A11.cpp) | A06 with no annotations | `allocated object does not live long enough [-Werror,-Wlifetime-safety-use-after-free]` | refused at compile time | yes | rejected | accepted |
-| [A12](A12.cpp) | unique_ptr::get(), then reset(), then use | `the result of '*p' points into 'u', which a later call may move or free before the result of '*p' is used` | refused at compile time | yes | rejected | accepted |
-| [A13](A13.cpp) | iterator into a vector grown in a callee | `'p' points into 'v', which a later call may move or free before 'p' is used` | refused at compile time | yes | rejected | accepted |
-| [A14](A14.cpp) | raw pointer to v[0], vector grown in a callee | `the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used` | refused at compile time | yes | rejected | accepted |
-| [A15](A15.cpp) | vector::data(), then push_back | `the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used` | refused at compile time | yes | rejected | accepted |
-| [A16](A16.cpp) | string::data(), then append | `the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used` | refused at compile time | yes | rejected | accepted |
+| [A11](A11.cpp) | A06 with no annotations | `allocated object does not live long enough [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A12](A12.cpp) | unique_ptr::get(), then reset(), then use | `the result of '*p' points into 'u', which a later call may move or free before the result of '*p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A13](A13.cpp) | iterator into a vector grown in a callee | `'p' points into 'v', which a later call may move or free before 'p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A14](A14.cpp) | raw pointer to v[0], vector grown in a callee | `the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A15](A15.cpp) | vector::data(), then push_back | `the result of '*p' points into 'v', which a later call may move or free before the result of '*p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
+| [A16](A16.cpp) | string::data(), then append | `the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
 | [A17](A17.cpp) | map reference held across insert | (none, it compiles) | accepted, not caught | no bug: `std::map::insert` keeps references valid | rejected | accepted |
-| [A18](A18.cpp) | string::c_str(), then append, then read | `the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used` | refused at compile time | yes | rejected | accepted |
+| [A18](A18.cpp) | string::c_str(), then append, then read | `the result of '*p' points into 's', which a later call may move or free before the result of '*p' is used [SCX0004]` | refused at compile time | yes | rejected | accepted |
 | [F1](F1.cpp) | raw new returned from an unmarked function | `'new' is not allowed; a raw owning pointer could be freed twice or used after it is freed [SCX0048]` | refused at compile time | yes | rejected | accepted |
 
 18 of 19 are refused at compile time, 16 of them by the rule about the bug. A08 and A10 are refused because

@@ -378,7 +378,7 @@ r = 5;
 ```
 
 ```text
-example.cpp:5:12: error: 'r' points into 'v', which a later call may move or free before 'r' is used
+example.cpp:5:12: error: 'r' points into 'v', which a later call may move or free before 'r' is used [SCX0004]
     5 |   int &r = v[0];
       |            ^
 example.cpp:7:5: note: this call may move or free what 'v' holds
@@ -424,7 +424,7 @@ for (int &x : v)
 ```
 
 ```text
-example.cpp:4:17: error: the range-for loop's iterator points into 'v', which a later call may move or free before the range-for loop's iterator is used
+example.cpp:4:17: error: the range-for loop's iterator points into 'v', which a later call may move or free before the range-for loop's iterator is used [SCX0004]
     4 |   for (int &x : v)
       |                 ^
 example.cpp:6:9: note: this call may move or free what 'v' holds
@@ -475,7 +475,7 @@ std::string_view dangles(const std::string &line) {
 ```
 
 ```text
-example.cpp:16:17: error: stack memory associated with local variable 'trimmed' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+example.cpp:16:17: error: stack memory associated with local variable 'trimmed' is returned [SCX0215]
    16 |   return before(trimmed, "=");  // error: the result borrows from trimmed
       |                 ^~~~~~~
 ```
@@ -520,7 +520,7 @@ std::printf("%zu\n", t.size());
 ```
 
 ```text
-example.cpp:8:29: error: temporary object does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+example.cpp:8:29: error: temporary object does not live long enough [SCX0215]
     8 |   std::string_view t = trim(std::string("  hi"));
       |                             ^~~~~~~~~~~~~~~~~~~
 ```
@@ -567,7 +567,7 @@ std::string_view key_of(const std::string &name) {
 ```
 
 ```text
-example.cpp:23:18: error: stack memory associated with local variable 'key' is returned [-Werror,-Wlifetime-safety-return-stack-addr]
+example.cpp:23:18: error: stack memory associated with local variable 'key' is returned [SCX0215]
    23 |   Entry e = make(key, name);
       |                  ^~~
 ```
@@ -594,7 +594,7 @@ std::printf("%zu\n", names.size());
 ```
 
 ```text
-example.cpp:18:17: error: local variable 'tmp' does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+example.cpp:18:17: error: local variable 'tmp' does not live long enough [SCX0215]
    18 |     keep(names, tmp);                 // error: names outlives tmp
       |                 ^~~
 ```

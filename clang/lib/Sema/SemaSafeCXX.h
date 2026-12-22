@@ -32,9 +32,16 @@ class VarDecl;
 
 /// A Safe C++ refusal rule: one error code each (SafeCXXErrors.def).
 enum class SafeCXXRule : unsigned {
-#define SCX(Num, Name, Error, Notes) Name,
+#define SCX(Num, Safety, Name, Error, Notes) Name,
 #include "clang/Sema/SafeCXXErrors.def"
 };
+/// The safety rules those refusals enforce (SafetyRules.def).
+enum class SafetyRule : unsigned {
+#define SAFETY_RULE(Num, Name, Title, Text) Name = Num,
+#include "clang/Sema/SafetyRules.def"
+};
+/// The rule's code, 'SCXnnnn'.
+std::string safeCXXCode(SafeCXXRule R);
 /// Refuses under rule R at Loc: its error, then one note per fix, each at its
 /// entry in NoteLocs (the declaration to change) or at Loc. Args fill %0 to %9.
 void SafeCXXRefuse(Sema &S, SourceLocation Loc, SafeCXXRule R,

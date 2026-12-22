@@ -1,4 +1,4 @@
-// expect: parameter 's' does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+// expect: parameter 's' does not live long enough [SCX0215]
 #include <string>
 #include <string_view>
 void f(std::string s, std::string_view &out) { out = s; }

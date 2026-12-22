@@ -1,4 +1,5 @@
 #include "clang/Sema/SemaBase.h"
+#include "clang/Sema/SafeCXXCode.h"
 #include "SafeCState.h"
 #include "SemaSafeCXX.h"
 #include "clang/Basic/DiagnosticSema.h"
@@ -118,8 +119,11 @@ void safeCXXMarkPromotedWarningsUnsilenceable(DiagnosticsEngine &Diags) {
   std::vector<diag::kind> All;
   DiagnosticIDs::getAllDiagnostics(diag::Flavor::WarningOrError, All);
   for (diag::kind ID : All)
-    if (isSafeCXXPromotedWarning(IDs, ID))
+    if (isSafeCXXPromotedWarning(IDs, ID)) {
+      assert(!safeCXXDiagCode(IDs, ID).empty() &&
+             "every Safe C++ error needs a code (SafeCXXErrors.def)");
       Diags.setUnsilenceable(ID);
+    }
 }
 
 static bool isSafeCSafetyDiag(DiagnosticIDs &IDs, unsigned DiagID) {
@@ -216,9 +220,11 @@ Sema::SemaDiagnosticBuilder SemaBase::Diag(SourceLocation Loc,
       Ctx = dyn_cast<Decl>(SemaRef.CurContext);
     bool InUnsafe = SafeCXXIsUnsafeFunction(Ctx);
     DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
+    std::string Code = InUnsafe ? "" : safeCXXDiagCode(IDs, DiagID);
     DiagID = IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
         InUnsafe ? diag::Severity::Warning : diag::Severity::Error,
-        std::string(IDs.getDescription(DiagID)),
+        IDs.getDescription(DiagID).str() +
+            (Code.empty() ? "" : " [" + Code + "]"),
         InUnsafe ? DiagnosticIDs::CLASS_WARNING : DiagnosticIDs::CLASS_ERROR));
     if (!InUnsafe)
       ++SemaRef.NumSafeCSafetyErrors;

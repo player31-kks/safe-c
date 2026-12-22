@@ -143,7 +143,8 @@ class MoveChecker {
               It != Index.end() && State.test(It->second) &&
               Reported.insert(It->first).second) {
             S.Diag(DRE->getLocation(), diag::err_safe_cxx_use_after_move)
-                << It->first->getName();
+                << It->first->getName()
+                << safeCXXCode(SafeCXXRule::UsedAfterMove);
             if (const Stmt *M = MoveSite.lookup(It->second))
               S.Diag(M->getBeginLoc(), diag::note_safe_cxx_moved_here);
           }

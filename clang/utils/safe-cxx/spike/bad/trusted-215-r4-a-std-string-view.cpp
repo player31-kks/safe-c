@@ -1,4 +1,4 @@
-// expect: local variable 's' does not live long enough [-Werror,-Wlifetime-safety-use-after-scope]
+// expect: local variable 's' does not live long enough [SCX0215]
 // Probe: same shape with std::string_view elements, no trusted class.
 #include <algorithm>
 #include <string>

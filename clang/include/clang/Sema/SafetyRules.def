@@ -1,0 +1,46 @@
+//===--- SafetyRules.def - The rules every refusal enforces -----*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// SAFETY_RULE(Num, Name, Title, Text)
+// Every refusal enforces one of these. clang/utils/safe-cxx/gen-errors.ts reads
+// this file for the docs, so each entry is string literals only.
+//
+//===----------------------------------------------------------------------===//
+
+SAFETY_RULE(1, TypedAccess, "Typed access",
+            "Raw pointer dereferences, type punning and calls the checker "
+            "can't resolve aren't allowed.")
+SAFETY_RULE(2, MutableAliasing, "Mutable aliasing",
+            "Not allowed between a call's arguments, or with anything else "
+            "the callee can reach. Allowed inside a function.")
+SAFETY_RULE(3, Invalidation, "Invalidation",
+            "Freeing, moving or reallocating memory invalidates every "
+            "borrow into it.")
+SAFETY_RULE(4, Lifetimes, "Lifetimes",
+            "A borrow can't outlive its referent, and a returned borrow is "
+            "tied to specific parameters in the function's signature.")
+SAFETY_RULE(5, Bounds, "Bounds",
+            "Every access is proven in bounds or checked at run time.")
+SAFETY_RULE(6, Initialization, "Initialization",
+            "Uninitialized or moved-from memory can't be read, including "
+            "during construction and static initialization.")
+SAFETY_RULE(7, DataRaces, "Data races",
+            "Threads can share mutable state only through locks or atomics.")
+SAFETY_RULE(8, Ownership, "Ownership",
+            "Every allocation has one owner and is freed exactly once.")
+SAFETY_RULE(9, Encapsulation, "Encapsulation",
+            "Checked code can't break an invariant that __unsafe or library "
+            "code depends on.")
+SAFETY_RULE(10, Null, "Null",
+            "Every dereference of a pointer that may be null is refused or "
+            "checked at run time.")
+SAFETY_RULE(11, UndefinedBehavior, "Other undefined behavior",
+            "Code certain to be undefined isn't allowed, such as dividing by "
+            "a constant zero or not returning a value.")
+
+#undef SAFETY_RULE
