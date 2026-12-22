@@ -506,14 +506,21 @@ public:
       return marks(pointedProto(E)).has_value();
     if (E->isPointerType())
       return !E->getPointeeType()->isPointerType() && !isOwned(E) &&
-             !hasOwners(E->getPointeeType());
+             (!hasOwners(E->getPointeeType()) || isTable(E->getPointeeType()));
     const RecordDecl *RD = E->getAsRecordDecl();
     RD = RD ? RD->getDefinition() : nullptr;
     return RD && mine(RD) && !RD->isUnion() &&
            llvm::all_of(RD->fields(), [&](const FieldDecl *F) {
-             return !hasOwners(F->getType()) ||
-                    pointerKind(F->getType()) == "static";
+             QualType FT = F->getType();
+             return !hasOwners(FT) || pointerKind(FT) == "static" ||
+                    (FT->isFunctionPointerType() && marks(pointedProto(FT)));
            });
+  }
+  /// '__unsafe' on the declaration of a variable.
+  static bool unsafeVariable(const VarDecl *V) {
+    return llvm::any_of(V->redecls(), [](const VarDecl *D) {
+      return llvm::any_of(D->attrs(), safec::isUnsafeAttr);
+    });
   }
 
   /// What a function type promises about its pointers; nothing if it has no
@@ -879,8 +886,10 @@ public:
                 "now in a program with one thread), '_Atomic', "
                 "'_Guarded_by(lock)', 'const' if it never changes, or mark it "
                 "'__unsafe' if one thread sets it before the others start");
+    // (Code that uses an '__unsafe' one is '__unsafe' too: SafeCOwnership.cpp,
+    // GetGlobalOp.)
     if (!hasOwners(V->getType()) || isTable(V->getType()) ||
-        isShareable(V->getType()))
+        isShareable(V->getType()) || unsafeVariable(V))
       return;
     bool Pointers = Ctx.getBaseElementType(V->getType())->isPointerType();
     error(V->getLocation(), SafeCRule::NoOwnershipRule,

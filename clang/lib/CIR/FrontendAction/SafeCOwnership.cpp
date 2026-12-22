@@ -2803,6 +2803,14 @@ void FunctionCheck::load(cir::LoadOp Op) {
       Vals[Res] = mk(Val::Pointer, Res);
       return;
     }
+    // Nothing says what an '__unsafe' global's pointers point to, or when that
+    // ends.
+    auto Global = addrRoot(Addr).getDefiningOp<cir::GetGlobalOp>();
+    if (const VarDecl *D = Global ? globalDecl(Global) : nullptr;
+        D && FileRules::unsafeVariable(D) && !holdsFunction(T) && inUnsafe()) {
+      Vals[Res] = mk(Val::Raw);
+      return;
+    }
     return fail(SafeCRule::NoOwnershipRule, "a pointer loaded from static data has no rule");
   }
   if (auto M = Addr.getDefiningOp<cir::GetMemberOp>())
@@ -4363,8 +4371,13 @@ void FunctionCheck::operation(mlir::Operation *Op) {
                              D->getType()->isIncompleteType() &&
                              !D->getType()->isArrayType();
     if (D && !Vals[Res].Table && !R.isShareable(D->getType()) && R.mine(D) &&
-        !OpaqueConst && ownersIn(pointee(Res.getType())))
-      fail(SafeCRule::NoOwnershipRule, "this global holds pointers");
+        !OpaqueConst && ownersIn(pointee(Res.getType())) &&
+        !(FileRules::unsafeVariable(D) && inUnsafe()))
+      fail(SafeCRule::NoOwnershipRule,
+           FileRules::unsafeVariable(D)
+               ? "this global is '__unsafe' and holds pointers; use it only "
+                 "inside '__unsafe'"
+               : "this global holds pointers");
     return;
   }
   if (mlir::isa<cir::GetMemberOp, cir::PtrStrideOp, cir::GetElementOp>(Op) ||
