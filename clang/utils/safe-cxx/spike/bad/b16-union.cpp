@@ -1,4 +1,4 @@
-// expect: a union
+// expect: a union is not allowed
 #include <functional>
 #include <map>
 #include <memory>

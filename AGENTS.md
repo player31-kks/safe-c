@@ -51,7 +51,8 @@ A language change (a new annotation, a rule that accepts more code) starts as an
 
 New Safe C errors go in the table in `SemaSafeC.cpp` and are issued with `S.SafeCDiag(Loc, "key")`. Do not add Safe C diagnostics to
 `DiagnosticSemaKinds.td` or state to `Sema.h`: an edit there rebuilds most of Clang (10 minutes) where a table entry takes seconds.
-Safe C++ errors are `err_safe_cxx_*` in `DiagnosticSemaKinds.td`.
+New Safe C++ errors go in `clang/include/clang/Sema/SafeCXXErrors.def` and are issued with `refuse(S, Loc, Rule::Name)`; run
+`bun clang/utils/safe-cxx/gen-errors.ts` afterwards. Each code needs a program in `clang/utils/safe-cxx/spike/bad` that is refused with it.
 
 ## Build
 
@@ -80,7 +81,7 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `cve` | 21 real bugs from the Magma benchmark (23 programs) stay blocked, and 10 nginx CVEs of 2026 do what `cve/nginx/expect.txt` says; the fixed versions still compile and run; fails if fewer programs ran |
 | `libc` | What each C99 library function is allowed to do |
 | `misuse` | Wrong uses of the `safe-c-std` headers are rejected |
-| `docs` | Every example in the docs gives the error it shows, word for word |
+| `docs` | Every example in the docs gives the error it shows, word for word, the generated tables are current, and every Safe C++ error code has a refused program |
 | `ports` | Ported libraries build and pass their own tests |
 | `headers` | The two copies of `safec.h` match |
 | `lean` | The Lean model builds, every file is imported, and no proof is skipped (`sorry`, `axiom`, ...) |
@@ -92,6 +93,12 @@ clang/utils/safe-c/check-all.sh lit corpus   # just these
 | `migrate` | `safec-migrate` on each fixture in `clang/utils/safe-c/migrate/tests` writes exactly its `.golden` file, which still builds as plain C |
 | `cxx` | Safe C++: every `bad/` program is valid C++ that `-fsafe-cxx` rejects, `good/` and the ports compile, `trap/` stops at run time |
 | `respell` | Safe C++: each `bad/` program rewritten into equivalent spellings (operator by name, derived class, same-type cast, ...) is still refused; no hole, no compiler crash |
+| `cxxlink` | Safe C++ files that disagree about a declaration fail to link or stop at startup |
+| `cxxconform` | Generated Safe C++ programs that pass two borrows get the verdict of the rule proved in `safe-c-lean/SafeCxx` |
+| `effects` | A std member noted as keeping references valid does so under ASan |
+| `kinds` | Every statement and expression kind of Clang has a decision in `SafeCXXKinds.def` |
+| `cxxbounds` | A `__bounds_proven` Safe C++ function has no bounds trap left at `-O2` |
+| `cxxjudge`, `p4415` | The hole judges still call a known race and error a hole; the cases of the P4415 report give their recorded errors |
 | `glibc`, `musl`, `picolibc`, `linux` | The corpus against other libcs' headers (`libc-headers.sh`), and natively on Linux under ASan; CI runs `linux` |
 
 Run the narrowest gate while you work (one lit test: `build.noindex/bin/llvm-lit -v clang/test/Sema/safe-c-union.c`), and every

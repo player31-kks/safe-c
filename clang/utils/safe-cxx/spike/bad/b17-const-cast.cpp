@@ -1,4 +1,4 @@
-// expect: const_cast
+// expect: const_cast is not allowed
 #include <functional>
 #include <map>
 #include <memory>

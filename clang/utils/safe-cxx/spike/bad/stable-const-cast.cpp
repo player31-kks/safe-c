@@ -1,4 +1,4 @@
-// expect: const_cast
+// expect: const_cast is not allowed
 // A table that holds a non-const pointer to const data, which a reader could write.
 #include <cstdio>
 struct R { unsigned short lo = 0, hi = 0; };

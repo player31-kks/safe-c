@@ -1,4 +1,4 @@
-// expect: std::inserter
+// expect: std::inserter is not allowed
 #include <algorithm>
 #include <array>
 #include <bitset>

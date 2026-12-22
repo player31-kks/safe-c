@@ -40,15 +40,36 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /README.md
+            /safe-c-docs/
             /safe-c-lean/
-            /clang/include/clang/Sema/SafeCXXKinds.def
-            /clang/lib/Headers/safec.h
-            /safe-c-std/safec.h
+            /safe-c-notes/
+            /safe-c-std/
             /safe-cxx-std/
-            /safe-c-docs/releases/
+            /clang/include/clang/AST/
+            /clang/include/clang/Analysis/Analyses/LifetimeSafety/
+            /clang/include/clang/Basic/
+            /clang/include/clang/Sema/
+            /clang/lib/Analysis/LifetimeSafety/
+            /clang/lib/CIR/FrontendAction/
+            /clang/lib/Headers/
+            /clang/lib/Sema/
+            /clang/test/Sema/safe-c-annotation-examples.c
+            /clang/test/SemaCXX/safe-cxx-*
+            /clang/utils/safe-c/
+            /clang/utils/safe-cxx/
       - name: Release notes exist (tags only)
         if: startsWith(github.ref, 'refs/tags/safe-c-v')
         run: test -f "safe-c-docs/releases/$GITHUB_REF_NAME.md" || { echo "::error::write safe-c-docs/releases/$GITHUB_REF_NAME.md before tagging"; exit 1; }
+      # The docs and tables generated from the compiler's sources, and the programs they quote: a changed message or
+      # rule leaves them stale. No compiler needed (docs-check.ts, which compiles the examples, is in check-all.sh).
+      - uses: oven-sh/setup-bun@v2
+      - name: Generated docs and rule tables are current
+        run: |
+          bun clang/utils/safe-c/gen-readme.ts --check
+          bun clang/utils/safe-cxx/gen-errors.ts --check
+          bun clang/utils/safe-c/prose-check.ts
+          bun clang/utils/safe-cxx/kinds/check.ts
       - name: safec.h copies match
         run: cmp clang/lib/Headers/safec.h safe-c-std/safec.h
       # safe-cxx-std is plain C++17: a project that also builds without safec++ uses the same headers with any

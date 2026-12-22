@@ -1,4 +1,4 @@
-// expect: reinterpret_cast
+// expect: reinterpret_cast is not allowed
 #include <functional>
 #include <map>
 #include <memory>

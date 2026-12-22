@@ -1,4 +1,4 @@
-// expect: const_cast
+// expect: const_cast is not allowed
 // Writing through a reader's const T&: other readers hold the lock too.
 #include <safe/synchronized.hpp>
 int main() {
