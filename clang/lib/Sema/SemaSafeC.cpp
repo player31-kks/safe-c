@@ -2076,6 +2076,11 @@ public:
     if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
         EC && EC->getTypeAsWritten()->isVariablyModifiedType())
       S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
+    // '__unsafe' code reads a non-null pointer without the null check, to test
+    // it: that is what an '__unsafe' around the read is for.
+    if (C->getCastKind() == CK_LValueToRValue && !S.getLangOpts().CPlusPlus &&
+        safec::readIsNullChecked(S.Context, C->getSubExpr()))
+      S.noteSafeCUnsafeRegionUsed(C->getExprLoc());
     // An array field of a packed struct decays to a pointer that may not be
     // aligned for its element (memory round 10; '&s.x' is caught where clang
     // warns). Any packed struct or field on the way counts.
@@ -3275,8 +3280,10 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   case Decl::Block:
     break;
   case Decl::FileScopeAsm:
-    if (D->hasAttr<SuppressAttr>())
+    if (D->hasAttr<SuppressAttr>()) { // what the '__unsafe' is for
+      S.noteSafeCUnsafeRegionUsed(cast<FileScopeAsmDecl>(D)->getAsmLoc());
       return;
+    }
     S.Diag(cast<FileScopeAsmDecl>(D)->getAsmLoc(),
            diag::err_safe_c_file_scope_asm);
     return;

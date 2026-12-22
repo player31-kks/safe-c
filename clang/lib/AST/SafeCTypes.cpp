@@ -384,6 +384,28 @@ bool holdsUnchecked(const ASTContext &Ctx, QualType T) {
   return holdsUncheckedAt(Ctx, T, 0);
 }
 
+bool readIsNullChecked(const ASTContext &Ctx, const Expr *E) {
+  if (!E->getType()->isPointerType() ||
+      E->getType()->isUnsafeIndexablePointerType())
+    return false;
+  const ValueDecl *D = nullptr;
+  const Expr *Place = E->IgnoreParens();
+  while (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Place))
+    Place = ASE->getBase()->IgnoreParenImpCasts();
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Place))
+    D = DRE->getDecl();
+  else if (const auto *ME = dyn_cast<MemberExpr>(Place))
+    D = ME->getMemberDecl();
+  const auto *VD = dyn_cast_or_null<VarDecl>(D);
+  if (VD && VD->hasLocalStorage() && VD->getType()->isPointerType())
+    return false;
+  // Unannotated means non-null in Safe C code (not in a library's).
+  if (auto N = E->getType()->getNullability())
+    return *N == NullabilityKind::NonNull;
+  return D ? !Ctx.getSourceManager().isInSystemHeader(D->getLocation())
+           : isa<ArraySubscriptExpr>(E->IgnoreParens());
+}
+
 bool sharedGlobal(const VarDecl *VD) {
   // An 'extern' declaration counts too: a library variable declared by hand
   // ('extern int opterr;') was caught only at link time, and never by

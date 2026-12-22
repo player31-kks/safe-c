@@ -3182,26 +3182,8 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
     // check here would let the optimizer delete that test. Following the
     // pointer is still checked.
     if (CGF.getLangOpts().SafeC && !CGF.getLangOpts().CPlusPlus &&
-        E->getType()->isPointerType() && !CGF.inSafeCUnsafe()) {
-      auto N = E->getType()->getNullability();
-      const ValueDecl *D = nullptr;
-      const Expr *Place = E->IgnoreParens();
-      while (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Place))
-        Place = ASE->getBase()->IgnoreParenImpCasts();
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(Place))
-        D = DRE->getDecl();
-      else if (const auto *ME = dyn_cast<MemberExpr>(Place))
-        D = ME->getMemberDecl();
-      const auto *VD = dyn_cast_or_null<VarDecl>(D);
-      const bool Scalar = VD && VD->hasLocalStorage() &&
-                          VD->getType()->isPointerType();
-      // Unannotated means non-null in Safe C code (not in a library's).
-      const bool NonNull =
-          N ? *N == NullabilityKind::NonNull
-            : !D ? isa<ArraySubscriptExpr>(E->IgnoreParens())
-                 : !CGF.getContext().getSourceManager().isInSystemHeader(
-                       D->getLocation());
-      if (NonNull && !Scalar && !E->getType()->isUnsafeIndexablePointerType()) {
+        !CGF.inSafeCUnsafe()) {
+      if (safec::readIsNullChecked(CGF.getContext(), E)) {
         Value *V = Visit(E);
         if (V && V->getType()->isPointerTy()) {
           std::string Name;

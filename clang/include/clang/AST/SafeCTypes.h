@@ -32,6 +32,10 @@ llvm::StringRef pointerKind(QualType T);
 /// '_Atomic', guarded by a lock, a lock itself, one per thread, or const.
 bool sharedGlobal(const VarDecl *VD);
 
+/// Reading the pointer in the lvalue E traps if it is null: a non-null field,
+/// element or global may not have been set yet. Not in '__unsafe' code.
+bool readIsNullChecked(const ASTContext &Ctx, const Expr *E);
+
 /// T (or its element type) is a struct or union holding an '_Atomic' or a
 /// lock, at any depth: copying, assigning or clearing it whole touches those
 /// without the atomic operations or the lock.
