@@ -1173,5 +1173,11 @@ SCX(228, Bounds, IndexNotProven,
     "it has no run-time check to fall back on",
     "test the index against size() just before the access\n"
     "or loop over the container with a range-for over a std::span")
+SCX(229, Lifetimes, CaptureTargetNotVariable,
+    "'%0' may store the borrows it is given, so it must be given a variable "
+    "by name; through anything else the checker cannot tell which variable "
+    "holds them after the call",
+    "pass the variable itself, in an if and else when there are two\n"
+    "or fill a local variable and assign it afterwards")
 
 #undef SCX

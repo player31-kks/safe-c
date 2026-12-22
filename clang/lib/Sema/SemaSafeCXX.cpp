@@ -6137,8 +6137,34 @@ public:
       }
   }
 
+  // A parameter the callee may store borrows in must be given the caller's own
+  // variable: the lifetime checker adds what goes in to the origin the argument
+  // names, and 'c ? v : w', a cast or a comma names one of its own.
+  void checkCaptureTargets(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
+                           unsigned Shift) {
+    if (isInStd(FD))
+      return;
+    for (unsigned I = Shift; I < Args.size(); ++I) {
+      if (I - Shift >= FD->getNumParams())
+        return;
+      const ParmVarDecl *P = FD->getParamDecl(I - Shift);
+      QualType T = P->getType();
+      if (!T->isReferenceType() || !lifetimes::isCaptureByTarget(FD, P) ||
+          lifetimes::isSafeCXXPmrOnlyBorrow(T.getNonReferenceType()))
+        continue;
+      const Expr *A = lifetimes::ignoreStdReferenceCasts(Args[I]);
+      bool Named = isTrustedClass(T.getNonReferenceType()->getAsCXXRecordDecl())
+                       ? namesTrustedObject(A)
+                       : namesContainerVariable(A);
+      if (!Named)
+        refuse(S, Args[I]->getBeginLoc(), Rule::CaptureTargetNotVariable,
+               {nameOf(P)});
+    }
+  }
+
   void checkArgsRest(const FunctionDecl *FD, ArrayRef<const Expr *> Args,
                      unsigned Shift, SourceLocation Loc) {
+    checkCaptureTargets(FD, Args, Shift);
     checkViewContainerTargets(FD, Args, Shift);
     checkViewChannelArgs(FD, Args, Shift);
     checkViewChannelArgsToOwnCode(FD, Args, Shift);

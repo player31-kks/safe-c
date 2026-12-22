@@ -4472,3 +4472,20 @@ Refused:
 }
 int main() { return at(std::vector<int>(1, 7), 3); }
 ```
+
+## SCX0229: '…' may store the borrows it is given, so it must be given a variable by name
+
+```
+error: '…' may store the borrows it is given, so it must be given a variable by name; through anything else the checker cannot tell which variable holds them after the call [SCX0229]
+note: pass the variable itself, in an if and else when there are two
+note: or fill a local variable and assign it afterwards
+```
+
+**Rule 4, Lifetimes:** A borrow can't outlive its referent, and a returned borrow is tied to specific parameters in the function's signature.
+
+**Why:** through anything else the checker cannot tell which variable holds them after the call.
+
+**Fixes:**
+
+- pass the variable itself, in an if and else when there are two
+- fill a local variable and assign it afterwards
