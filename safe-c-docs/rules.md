@@ -23,8 +23,9 @@ declarations are taken as the library's contract.
   A function marked `__unsafe` whose body would pass the ownership checks gets a warning (`-Wunused-unsafe`): put only the lines that need
   it in an `__unsafe { }` block, so later edits to the function stay checked.
 - **Except:** a function whose `__unsafe` allows an attribute that needs it (`no_sanitize`, as in
-  `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the warning above does not apply
-  to it.
+  `_No_bounds_checks`, `no_thread_safety_analysis`, `constructor`, `section`, `assume_aligned` or `no_stack_protector`)
+  keeps its ownership checks, and the warning above does not apply to it. `target` needs `__unsafe` too, but it is for
+  vector code, which no ownership rule covers, so such a function's ownership is not checked.
 
 ## 0. What is in the language
 

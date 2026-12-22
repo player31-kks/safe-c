@@ -5049,6 +5049,8 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   // '__unsafe' functions: not checked, but each is run through the checks once
   // to see whether it needed them off.
   SmallVector<const FunctionDecl *, 32> UnsafeFunctions;
+  // Functions a library's header defines (<arm_acle.h>'s __crc32d): believed.
+  SmallVector<const FunctionDecl *, 32> Library;
   // Structs declared but defined nowhere in this file. One from a library
   // (glibc's 'struct _IO_FILE', which is FILE) holds the library's pointers;
   // one of the program's own may hold owners, defined in another file.
@@ -5093,8 +5095,12 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
 
   for (DeclGroupRef G : Groups)
     for (Decl *D : G) {
-      if (!R.mine(D))
+      if (!R.mine(D)) {
+        if (auto *FD = dyn_cast<FunctionDecl>(D);
+            FD && FD->isThisDeclarationADefinition())
+          Library.push_back(FD);
         continue;
+      }
       if (auto *FD = dyn_cast<FunctionDecl>(D)) {
         if (!FD->isImplicit())
           R.function(FD);
@@ -5135,7 +5141,9 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   Gen.Initialize(Ctx);
   // An '__unsafe' function's body is only tried, to see whether it needs its
   // '__unsafe'. One that ClangIR cannot lower does.
+  // A library function's body is not checked at all.
   Gen.allowMissingBodies(UnsafeFunctions);
+  Gen.allowMissingBodies(Library);
   for (DeclGroupRef G : Groups)
     Gen.HandleTopLevelDecl(G);
   for (VarDecl *VD : Tentative)

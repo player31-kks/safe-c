@@ -9,9 +9,11 @@ const char tag[4] __attribute__((__nonstring__)) = "abcd";
 
 __unsafe __attribute__((section(".init.text"))) void init(void) {}
 __unsafe __attribute__((__no_stack_protector__)) void early(void) {}
+__unsafe __attribute__((target("ssse3"))) void vector(void) {}
 __unsafe __attribute__((__assume_aligned__(8))) void *aligned(void *p) { return p; }
 
 __attribute__((section(".init_array"))) void bad_init(void) {} // expected-error {{'section' can switch off Safe C's checks; remove it, or keep it only in code marked '__unsafe'}}
+__attribute__((target("ssse3"))) void bad_vector(void) {} // expected-error {{'target' can switch off}}
 __attribute__((__no_stack_protector__)) void bad_early(void) {} // expected-error {{'__no_stack_protector__' can switch off}}
 __attribute__((__assume_aligned__(8))) void *bad_aligned(void *p) { return p; } // expected-error {{'__assume_aligned__' can switch off}}
 int not_a_string(void) { const char *__null_terminated s = tag; return *s; } // expected-error {{initializing 'const char *__single __terminated_by(0)'}}
