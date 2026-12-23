@@ -10516,16 +10516,25 @@ void clang::SafeCXXCheckStdLib(Sema &S) {
   NamespaceDecl *Std = S.getStdNamespace();
   if (!Std)
     return;
-  const NamespaceDecl *Written = nullptr;
-  for (const NamespaceDecl *N : Std->redecls())
-    if (!N->isImplicit() && N->getLocation().isValid() &&
-        SM.isInSystemHeader(N->getLocation())) {
-      Written = N;
-      break;
-    }
-  if (!Written || PP.isMacroDefined("_LIBCPP_VERSION"))
+  if (PP.isMacroDefined("_LIBCPP_VERSION"))
     return;
-  refuse(S, Written->getLocation(), Rule::StandardLibraryLibc);
+
+  for (const NamespaceDecl *N : Std->redecls()) {
+    if (N->isImplicit() || N->getLocation().isInvalid() ||
+        !SM.isInSystemHeader(N->getLocation()))
+      continue;
+
+    // A named module does not export macros from its global module
+    // fragment. Its producer checked these declarations with its own
+    // preprocessor before emitting the BMI. SafeCXX is a NotCompatible
+    // language option, so Clang rejects a BMI built without that check.
+    // Never exempt a local declaration just because we also imported std.
+    if (N->isFromASTFile() && N->getTopLevelOwningNamedModule())
+      continue;
+
+    refuse(S, N->getLocation(), Rule::StandardLibraryLibc);
+    return;
+  }
 }
 
 // -fsafe-cxx-check-effect-notes: names each standard library member this file
