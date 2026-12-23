@@ -1163,13 +1163,30 @@ public:
       return false;
     for (const FunctionDecl *D = Prev; D; D = D->getPreviousDecl()) {
       if (mine(D) || !pointerKind(D->getReturnType()).empty() ||
-          D->hasAttr<OwnershipAttr>() || D->hasAttr<RestrictAttr>())
+          D->hasAttr<OwnershipAttr>() || inPool(D->getReturnType()) ||
+          annotated(D, "safec_in_pool"))
+        return false;
+      // A plain 'malloc' only says the block is fresh; it does not say who
+      // frees it, so there is no contract here to contradict.
+      if (llvm::any_of(D->specific_attrs<RestrictAttr>(),
+                       [](const RestrictAttr *A) { return A->getDeallocator(); }))
         return false;
       for (const ParmVarDecl *P : D->parameters())
         if (!pointerKind(P->getType()).empty())
           return false;
     }
     return true;
+  }
+
+  /// The declaration that gives library function F its contract, if the
+  /// program or a types file added one.
+  const FunctionDecl *addedContract(const FunctionDecl *F) const {
+    if (F)
+      for (const FunctionDecl *D : F->redecls())
+        if (const FunctionDecl *Prev = D->getPreviousDecl();
+            Prev && addsContract(D, Prev))
+          return D;
+    return nullptr;
   }
 
   struct Local {

@@ -1179,6 +1179,24 @@ private:
   bool isStaticBase(std::optional<Value> B) {
     return !*B || (node(*B) && node(*B)->K == Node::Static);
   }
+  /// Reports freeing Arg with 'Name' (of the given family) when what made it
+  /// names other functions for that.
+  bool madeForAnother(Value Arg, StringRef Family, StringRef Name) {
+    Value A = Arg;
+    for (unsigned I = 0; I < 8; ++I)
+      if (auto C = A.getDefiningOp<cir::CastOp>(); C && C.getKind() == cir::CastKind::bitcast)
+        A = C.getSrc();
+    Val *AV = val(A);
+    const Node *N = AV && AV->K == Val::OwnerOf ? node(AV->Of) : node(A);
+    if (!N) // (a cast to 'void *' carries the owner's node)
+      N = node(Arg);
+    if (!N || N->K != Node::Own || !N->Made || llvm::is_contained(N->Made->Closers, Family))
+      return false;
+    fail(SafeCRule::WrongDeallocator, "this was made by '" + N->Made->Name + "', so '" +
+                                          N->Made->Closers[0] + "' must free it, not '" + Name +
+                                          "'");
+    return true;
+  }
   void takeOwner(Value V, const Twine &Why) {
     Val *X = val(V);
     if (!X)
@@ -2549,10 +2567,14 @@ void FunctionCheck::cast(cir::CastOp Op) {
       if (!C || !C.getCallee())
         return false;
       StringRef N = cName(*C.getCallee());
-      // A function of this program that takes the bytes.
+      // A function of this program that takes the bytes, or a library's whose
+      // types file says it does.
       const auto *Fn = dyn_cast_or_null<FunctionDecl>(
           Gen.getDeclForMangledName(*C.getCallee()));
-      if (ours(Fn) && !ownersIn(F)) {
+      const FunctionDecl *Added = R.addedContract(Fn);
+      if (Added)
+        Fn = Added;
+      if ((Added || ours(Fn)) && !ownersIn(F)) {
         unsigned I = 0;
         for (Value A : C.getArgOperands()) {
           if (A == Res && (I >= Fn->getNumParams() ||
@@ -2566,14 +2588,21 @@ void FunctionCheck::cast(cir::CastOp Op) {
       return N == "free" || (N == "realloc" && !ownersIn(F));
     });
   };
-  if (ToVoid && OnlyFreed() && libraryRecord(F)) {
-    const Node *N = node(Src);
-    if (Val *X = val(Src); (!N || !N->Made) && X && X->Of)
-      N = node(X->Of);
+  const Node *N = node(Src);
+  if (Val *X = val(Src); (!N || !N->Made) && X && X->Of)
+    N = node(X->Of);
+  // (The program may 'malloc' a library's struct, and then it frees it.)
+  const bool Malloced = N && N->K == Node::Own && N->Made &&
+                        llvm::is_contained(N->Made->Closers, "free");
+  if (ToVoid && !Malloced && OnlyFreed() && libraryRecord(F)) {
+    std::string Freer = "free";
+    for (mlir::Operation *U : Res.getUsers())
+      if (auto C = mlir::dyn_cast<cir::CallOp>(U); C && C.getCallee())
+        Freer = cName(*C.getCallee()).str();
     if (N && N->K == Node::Own && N->Made)
       return fail(SafeCRule::WrongDeallocator, "this was made by '" + N->Made->Name + "', so '" +
-                                                   N->Made->Closers[0] +
-                                                   "' must free it, not 'free'");
+                                                   N->Made->Closers[0] + "' must free it, not '" +
+                                                   Freer + "'");
     // Read as an instruction to call fclose until 2026-11-30 (FFmpeg demo).
     std::string What = "this";
     if (auto RT = mlir::dyn_cast<cir::RecordType>(F); RT && RT.getName())
@@ -3331,13 +3360,10 @@ void FunctionCheck::call(cir::CallOp Op) {
   // The program's redeclaration that gives a library function its contract
   // is the one the call is checked against.
   bool Contracted = false; // a types file's declaration, believed
-  if (Callee)
-    for (const FunctionDecl *D : Callee->redecls())
-      if (const FunctionDecl *Prev = D->getPreviousDecl(); Prev && R.addsContract(D, Prev)) {
-        Callee = D;
-        Contracted = true;
-        break;
-      }
+  if (const FunctionDecl *D = R.addedContract(Callee)) {
+    Callee = D;
+    Contracted = true;
+  }
   if (R.callNeedsUnsafe(Callee))
     return fail(SafeCRule::NoOwnershipRule,
                 "no ownership rule covers '" + Name + "', whose parameters or "
@@ -3531,21 +3557,8 @@ void FunctionCheck::call(cir::CallOp Op) {
       if (FreeArg >= Args.size())
         return fail(SafeCRule::NoOwnershipRule, "'" + Name + "' frees an argument it is not given");
       // What one library makes, another's free may not free.
-      {
-        Value A = Args[FreeArg];
-        for (unsigned I = 0; I < 8; ++I)
-          if (auto C = A.getDefiningOp<cir::CastOp>(); C && C.getKind() == cir::CastKind::bitcast)
-            A = C.getSrc();
-        Val *AV = val(A);
-        const Node *AN = AV && AV->K == Val::OwnerOf ? node(AV->Of) : node(A);
-        if (!AN)
-          AN = node(Args[FreeArg]);
-        if (AN && AN->K == Node::Own && AN->Made &&
-            !llvm::is_contained(AN->Made->Closers, FreeFamily))
-          return fail(SafeCRule::WrongDeallocator, "this was made by '" + AN->Made->Name +
-                                                       "', so '" + AN->Made->Closers[0] +
-                                                       "' must free it, not '" + Name + "'");
-      }
+      if (madeForAnother(Args[FreeArg], FreeFamily, Name))
+        return;
       // A struct is freed after what its fields own.
       if (Name == "free" && !Args.empty()) {
         Value A0 = Args[0];
@@ -3579,6 +3592,8 @@ void FunctionCheck::call(cir::CallOp Op) {
       return;
     }
     if (K == Lib::Reallocs) {
+      if (madeForAnother(Args[0], "free", Name))
+        return;
       takeOwner(Args[0], "passed to 'realloc' (which may free it)");
       return Failed() ? void() : NewOwner(false, false);
     }
@@ -3928,6 +3943,12 @@ void FunctionCheck::call(cir::CallOp Op) {
     QualType PT = ParamType(I);
     if (!PT->isPointerType() || !isOwned(PT))
       continue;
+    // A library's free function, whose body this compiler never sees: it
+    // frees only what its own allocator made. (One that no allocator names
+    // may keep the block instead, so its maker says nothing.)
+    if (Contracted && R.deallocs().contains(Callee->getCanonicalDecl()) &&
+        madeForAnother(Args[I], Name, Name))
+      return;
     takeOwner(Args[I], "passed to '" + Name + "'");
     if (Failed())
       return;
