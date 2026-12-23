@@ -1,11 +1,50 @@
 # scpp
 
-A C++23 driver for the Safe C++ fork. The development build targets Linux x86-64,
-including Ubuntu under WSL2. The scanner and compiler are built from this tree.
-The pinned Safe C 0.5.27 SDK provides libc++, compiler-rt and LLD. Keep the SDK,
-the checkout and the build tree together. The staged tools refer to all three.
+A C++23 driver for the Safe C++ fork on Windows x64 and Linux x86-64.
 
-## Build and test
+## Windows x64
+
+The native package needs Visual Studio C++ tools and a Windows SDK for
+the MSVC runtime and system libraries. Install the Desktop development with C++
+workload. Use a regular PowerShell or cmd window to run scpp. Keep the entire
+package together and add its `bin` directory to PATH. Python, WSL, CMake and
+Ninja are unnecessary for users of the packaged CLI. Programs are Windows x64
+executables under `.scpp/build/windows-x64/`. The Linux cache stays separate.
+
+### Build the Windows package from source
+
+Use an x64 Visual Studio Developer PowerShell with CMake, Ninja, 64-bit
+CPython 3.10-3.14 with pip, curl.exe and tar.exe on PATH. Use short paths
+for both the checkout and the build directory. From the repository root:
+
+```powershell
+.\scpp\windows\build.ps1 -BuildRoot D:\scpp-build -Jobs 8 -WithPackages
+$env:Path = "D:\scpp-build\b\scpp\bin;$env:Path"
+scpp --help
+```
+
+The script verifies the SHA-256 of the Safe C 0.5.27 bootstrap archive.
+It builds the fork's Clang, P1689 scanner, LLD, clang-format and static
+libc++ in Release mode, stages the real libc++ standard module and packages
+the CLI with PyInstaller. Clang and its tools are private to the package.
+The resulting directory is `D:\scpp-build\b\scpp`. Copy that entire directory
+to relocate it. A compiler Release build does not change application optimization
+flags. The current Windows target uses the DLL CRT and fast libc++ hardening.
+
+For incremental checks, run `ninja -C D:\scpp-build\b -j8 check-scpp`.
+This stages the package, runs both upstream Windows smoke fixtures and tests
+module diagnostics, the bounds trap and the offline CLI. The full script
+also runs every Safe C++ lit test. Passing the staged SDK to lit enables
+the libc++ cases otherwise restricted to Darwin, using their original
+diagnostics and FileCheck patterns. Omit `-WithPackages` to skip the online
+GLM and Vulkan integration test. The executable that imports the Vulkan
+adapter needs the system Vulkan 1.1+ loader from a graphics driver.
+
+## Build and test on Linux
+
+The Linux development build also works on Ubuntu under WSL2. The pinned
+Safe C 0.5.27 SDK provides libc++, compiler-rt and LLD. Keep the SDK,
+checkout and build tree together on Linux.
 
 From the repository root, use Bash, a C++ build environment, CMake, Ninja,
 Python 3.10 or later, clang-format, curl and tar. Use a clean build directory.
@@ -62,7 +101,8 @@ Build products, package headers and per-project caches live under `.scpp/`.
 
 `add` supports two reviewed adapters with exact versions in `scpp.json`.
 The catalog pins SHA-256 checksums. It fetches headers from GitHub, and the
-Vulkan adapter also needs the host's `libvulkan.so.1` (Vulkan 1.1 or later).
+Vulkan adapter also needs the host's Vulkan 1.1+ loader
+(`libvulkan.so.1` on Linux or `vulkan-1.dll` on Windows).
 Add this as `tests/packages.cpp` to exercise both.
 
 ```cpp
@@ -92,7 +132,7 @@ and only load trusted build artifacts. No forced includes are needed.
 
 The lit test covers incompatible producers, mixed headers, a macro visibility
 check and two borrow errors. The integration test builds the actual libc++ BMI,
-compares 18 cases with their single-file equivalents, checks a contract mismatch
+compares 21 cases with their single-file equivalents, checks a contract mismatch
 and two relay cases, and requires an out-of-bounds vector access to trap.
 A live scalar write through its original variable is currently allowed.
 This suite does not establish full Rust equivalence.

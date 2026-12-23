@@ -1,5 +1,5 @@
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++20 -fsyntax-only -fsafe-cxx -Xclang -verify %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++20 -fsyntax-only -fsafe-cxx -Xclang -verify %s
 
 // Three common idioms Safe C++ refuses get an error that names a rewrite it
 // accepts. Each rewrite below compiles with no diagnostics.

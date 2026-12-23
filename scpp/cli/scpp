@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""scpp project commands for Linux x86-64."""
+"""scpp project commands for Linux and Windows x86-64."""
 
 import argparse
 import html
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
-from build import Build
+from build import TOOLS, Build
 from packages import CATALOG, add, save
 
 
@@ -50,9 +50,11 @@ def docs(project, graph):
     name = html.escape(project["name"])
     parts = [
         f'<!doctype html><meta charset="utf-8"><title>{name} modules</title>',
-        "<style>body{font:17px/1.6 system-ui;max-width:52rem;margin:4rem auto;"
-        "padding:0 2rem;color:#19354b}h2{border-top:1px solid #abc;padding-top:1rem}"
-        "pre{padding:1em;background:#edf4fa;overflow:auto}</style>",
+        (
+            "<style>body{font:17px/1.6 system-ui;max-width:52rem;margin:4rem auto;"
+            "padding:0 2rem;color:#19354b}h2{border-top:1px solid #abc;padding-top:1rem}"
+            "pre{padding:1em;background:#edf4fa;overflow:auto}</style>"
+        ),
         f"<h1>{name} modules</h1>",
     ]
     for module, path in sorted(graph.providers.items()):
@@ -61,8 +63,8 @@ def docs(project, graph):
         parts.append(f"<h2>{html.escape(module)}</h2>")
         deps = ", ".join(graph.requires[path]) or "None"
         parts.append(f"<p>Imports &middot; {html.escape(deps)}</p>")
-        parts.append(f"<pre>{html.escape(path.read_text())}</pre>")
-    out.write_text("\n".join(parts))
+        parts.append(f"<pre>{html.escape(path.read_text(encoding='utf-8'))}</pre>")
+    out.write_text("\n".join(parts), encoding="utf-8")
     print(out.resolve().as_uri())
 
 
@@ -87,7 +89,7 @@ def main():
         return new(args.name)
     if not Path("scpp.json").is_file():
         raise ValueError("run inside a project with scpp.json")
-    project = json.loads(Path("scpp.json").read_text())
+    project = json.loads(Path("scpp.json").read_text(encoding="utf-8"))
     if project.get("dependencies") is None or not isinstance(project["dependencies"], dict):
         raise ValueError("expected a dependencies object in scpp.json")
     if args.cmd == "add":
@@ -95,9 +97,9 @@ def main():
     src = sorted(Path("src").rglob("*.cppm")) + sorted(Path("src").rglob("*.cpp"))
     tests = sorted(Path("tests").rglob("*.cpp"))
     if args.cmd == "fmt":
-        formatter = shutil.which("clang-format") or Path(__file__).resolve().with_name(
-            "clang-format"
-        )
+        formatter = TOOLS.formatter if TOOLS.formatter.is_file() else shutil.which("clang-format")
+        if not formatter:
+            raise ValueError("clang-format is missing")
         subprocess.run([formatter, "-i", *src, *tests], check=True)
         return
     graph = Build(project["dependencies"], src, tests)
@@ -116,7 +118,7 @@ def main():
     else:
         binary = graph.build(Path("src/main.cpp"))
         if args.cmd == "run":
-            return subprocess.run([binary]).returncode
+            return subprocess.run([binary], check=False).returncode
         print(binary)
 
 

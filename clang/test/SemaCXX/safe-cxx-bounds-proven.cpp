@@ -11,7 +11,8 @@
 #define _LIBCPP_VERSION 210000
 namespace std {
 inline namespace __1 {
-using size_t = unsigned long;
+// Windows x64 uses LLP64. Model the target's actual size and index width.
+using size_t = __SIZE_TYPE__;
 template <class T> T &&move(T &t) noexcept;
 template <class T> void swap(T &a, T &b) noexcept;
 template <class T> struct __bounded_iter {

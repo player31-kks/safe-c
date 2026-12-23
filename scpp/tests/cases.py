@@ -52,6 +52,15 @@ CORE = {
     "scalar_write": (None, run("int a=1; const int& r=view(a); a=2; return r-2;")),
 }
 STL = {
+    "optional_value": (None, run("std::optional<int> o{42}; return o.value()-42;")),
+    "optional_escape": (
+        "SCX0215",
+        "const int& escape() { std::optional<int> o{42}; return o.value(); }\n",
+    ),
+    "optional_replace": (
+        "SCX0004",
+        run("std::optional<int> o{42}; auto& r=o.value(); o.emplace(1); return r;"),
+    ),
     "expected": (None, run("std::expected<int, int> x{42}; return x.value()-42;")),
     "span_live": (None, vec("auto s=slice(v); return s[0]-1;")),
     "copy_then_grow": (None, vec("int n=front_ref(v); grow(v); return n-1;")),

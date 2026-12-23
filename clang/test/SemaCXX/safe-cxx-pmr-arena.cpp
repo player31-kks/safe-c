@@ -3,8 +3,8 @@
 // release(), and from being swapped with a container on another resource.
 // One case per operation of the Lean model (safe-c-lean/SafeCxx/Pmr.lean),
 // accepted and refused.
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 
 #include <list>
 #include <map>

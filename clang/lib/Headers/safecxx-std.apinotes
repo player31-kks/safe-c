@@ -879,6 +879,9 @@ Namespaces:
         SafeCXXOwns: true
         Methods:
           - {Name: 'has_value', SafeCXXMember: allowed}
+          # libc++ 24 exposes optional::value with 'using __base::value'.
+          # The existing public read effect belongs on its declaration too.
+          - {Name: 'value', SafeCXXEffect: reads}
       - Name: in_place_t
         SafeCXXOwns: true
       - Name: in_place_index_t

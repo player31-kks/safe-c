@@ -2,8 +2,8 @@
 // each reads the characters and returns a bool, a size or a position, and
 // remove_suffix only shrinks the view, as remove_prefix does. copy is not
 // among them: it writes through a raw pointer.
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 
 #include <cstddef>
 #include <string>

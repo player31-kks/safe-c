@@ -73,6 +73,21 @@ llvm_config.use_default_substitutions()
 
 llvm_config.use_clang()
 
+# The Safe C++ driver tests need a real libc++. Keep the default Darwin
+# environment and allow an explicit Windows SDK without changing cc1 tests.
+safe_cxx_flags = ""
+scpp_sdk = lit_config.params.get("scpp_windows_sdk")
+if scpp_sdk and os.name == "nt":
+    headers = os.path.join(scpp_sdk, "include", "c++", "v1").replace("\\", "/")
+    if not os.path.isfile(os.path.join(headers, "__config_site")):
+        lit_config.fatal("Missing configured libc++ in " + headers)
+    config.available_features.add("scpp-windows-libcxx")
+    safe_cxx_flags = (
+        f'-nostdinc++ -isystem "{headers}" -D_CRT_STDIO_ISO_WIDE_SPECIFIERS=1 '
+        "-fms-runtime-lib=dll -Qunused-arguments"
+    )
+config.substitutions.append(("%{safe_cxx_libcxx}", safe_cxx_flags))
+
 config.substitutions.append(("%src_dir", config.clang_src_dir))
 
 config.substitutions.append(("%src_include_dir", config.clang_src_dir + "/include"))

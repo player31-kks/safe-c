@@ -4,8 +4,8 @@
 // literals gets plain C++'s verdict, no warning. The lifetime checker still
 // follows it and refuses a real dangling view. And one refusal written once
 // (a parameter pack) is printed once.
-// REQUIRES: system-darwin
-// RUN: %clang --driver-mode=g++ -fsafe-cxx -std=c++20 -stdlib=libc++ -fsyntax-only -Xclang -verify %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} --driver-mode=g++ -fsafe-cxx -std=c++20 -stdlib=libc++ -fsyntax-only -Xclang -verify %s
 #include <array>
 #include <string>
 #include <string_view>

@@ -1,9 +1,9 @@
 // The std streams count as owning (safecxx-std.apinotes) only because checked
 // code cannot point one at a stream buffer or stream it chose: each way to do
 // so is refused here.
-// REQUIRES: system-darwin
-// RUN: not %clang -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 %s 2>&1 | FileCheck %s
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -DOWNED_ONLY %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: not %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 %s 2>&1 | FileCheck %s
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -DOWNED_ONLY %s
 
 #include <fstream>
 #include <iostream>

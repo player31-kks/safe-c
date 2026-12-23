@@ -3,8 +3,8 @@
 // std class (using map::map), and a write through a same-type cast
 // (static_cast<T&>(w) = ...) are checked as s[i], std::map's own constructor
 // and w = ... are. Each case was accepted before, and fails under ASan.
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify %s
 
 #include <map>
 #include <memory>

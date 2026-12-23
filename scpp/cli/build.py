@@ -2,39 +2,42 @@
 
 import hashlib
 import json
-from pathlib import Path
 import re
 import subprocess
+import sys
+from pathlib import Path
 
 from packages import install
+from toolchain import EXE, WINDOWS, Toolchain
 
-BIN = Path(__file__).resolve().parent
-OUT = Path(".scpp/build")
-FLAGS = ["-std=c++23", "-Qunused-arguments"]
+BIN = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+TOOLS = Toolchain(BIN.parent)
+OUT = Path(".scpp/build/windows-x64" if WINDOWS else ".scpp/build")
 
 
 def capture(*cmd):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True).stdout
+    return subprocess.run(
+        cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", check=True
+    ).stdout
 
 
 def user_rule(path):
     # Read actual raw tokens. Comments and strings containing '#' are fine.
     lex = subprocess.run(
-        [BIN / "clang", "-cc1", "-std=c++23", "-dump-raw-tokens", path],
+        [TOOLS.clang, "-cc1", "-std=c++23", "-dump-raw-tokens", path],
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
-    if re.search(r"^hash\s", lex.stderr, re.M):
+    if re.search(r"^hash\s", lex.stderr, re.MULTILINE):
         raise ValueError(f"{path}: preprocessor directives are disabled, use import")
     data = capture(
-        BIN / "clang-scan-deps",
+        TOOLS.scanner,
         "-format=p1689",
         "--",
-        BIN / "clang++",
-        "-std=c++23",
-        "-fsafe-cxx",
-        "-stdlib=libc++",
+        *TOOLS.scan,
         "-c",
         path,
         "-o",
@@ -45,10 +48,10 @@ def user_rule(path):
 
 class Build:
     def __init__(self, dependencies, src, tests):
-        self.providers = {"std": BIN.parent / "share/modules/std.cppm"}
+        self.providers = {"std": TOOLS.std}
         self.requires = {self.providers["std"]: []}
-        self.includes = {}
-        self.link_flags = []
+        self.includes = {TOOLS.std: ["-Wno-reserved-module-identifier"]}
+        self.link_flags = list(TOOLS.link)
         self.implementations = []
         self.entries = [Path("src/main.cpp"), *tests]
         self.ready = set()
@@ -61,7 +64,7 @@ class Build:
             self.includes[path] = ["-isystem", headers]
             self.requires[path] = []
             if name == "vulkan":
-                self.link_flags.append("-l:libvulkan.so.1")
+                self.link_flags.append(TOOLS.vulkan)
         for path in src + tests:
             rule = user_rule(path)
             self.requires[path] = [d["logical-name"] for d in rule.get("requires", [])]
@@ -76,21 +79,20 @@ class Build:
             elif path not in self.entries:
                 # A .cpp module implementation has an implicit dependency on its interface.
                 if path.suffix != ".cpp" or not re.search(
-                    r"^\s*module\s+[\w.]+\s*;", path.read_text(), re.M
+                    r"^\s*module\s+[\w.]+\s*;", path.read_text(encoding="utf-8"), re.MULTILINE
                 ):
                     raise ValueError(f"{path}: expected a module declaration")
                 self.implementations.append(path)
-        self.driver = BIN / "safec++"
 
     def compile(self, target, inputs, args):
         # Include the entire command and all transitive BMI inputs. Do not
         # publish a completion marker for a failed or interrupted compilation.
         marker = target.with_suffix(target.suffix + ".key")
-        cmd = [self.driver, *FLAGS, *args, "-o", target]
+        cmd = [*TOOLS.cxx, *args, "-o", target]
         key = hashlib.sha256()
         for a in cmd:
             key.update(str(a).encode() + b"\0")
-        for f in [BIN / "clang", self.driver, *inputs]:
+        for f in dict.fromkeys([TOOLS.clang, TOOLS.cxx[0], TOOLS.notes, *inputs]):
             stat = f.stat()
             key.update(f"{f}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
         if target.is_file() and marker.is_file() and marker.read_text() == key.hexdigest():
@@ -126,10 +128,10 @@ class Build:
         for name, src in self.providers.items():
             if src.is_relative_to("src"):
                 deps = self.imports(src, (name,))
-                subprocess.run([self.driver, *FLAGS, *refs(deps), "-fsyntax-only", src], check=True)
+                subprocess.run([*TOOLS.cxx, *refs(deps), "-fsyntax-only", src], check=True)
         for path in self.implementations + self.entries:
             subprocess.run(
-                [self.driver, *FLAGS, *refs(self.imports(path)), "-fsyntax-only", path], check=True
+                [*TOOLS.cxx, *refs(self.imports(path)), "-fsyntax-only", path], check=True
             )
 
     def build(self, entry):
@@ -147,8 +149,9 @@ class Build:
             obj = pcm.with_suffix(".o")
             self.compile(obj, [pcm, *deps.values()], [*refs(deps), "-c", pcm])
             objects.append(obj)
-        exe = OUT / entry.with_suffix("")
-        self.compile(exe, objects, [*objects, *self.link_flags])
+        exe = OUT / entry.with_suffix(EXE)
+        libs = [flag for flag in self.link_flags if isinstance(flag, Path)]
+        self.compile(exe, [*objects, *libs], [*objects, *self.link_flags])
         return exe
 
 

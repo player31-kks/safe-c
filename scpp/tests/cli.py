@@ -1,23 +1,27 @@
 """CLI regression checks. With --packages, also exercise the pinned network inputs."""
 
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def main(scpp, packages):
     with tempfile.TemporaryDirectory(prefix="scpp-cli-") as temp:
-        root = Path(temp)
+        root = Path(temp) / "scpp \ud14c\uc2a4\ud2b8"
+        root.mkdir()
         project = root / "game"
 
         def run(*args, fails_with=None):
             p = subprocess.run(
                 [scpp, *args],
+                check=False,
                 cwd=project if project.exists() else root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=240,
             )
             if (not fails_with and p.returncode) or (
@@ -41,13 +45,18 @@ int main() {
 """)
 
         run("build")
+        if sys.platform == "win32":
+            exe = project / ".scpp/build/windows-x64/src/main.exe"
+            with exe.open("rb") as binary:
+                if binary.read(2) != b"MZ":
+                    raise RuntimeError("expected a native Windows executable")
         if "game | score 42" not in run("run"):
             raise RuntimeError("unexpected game output")
         run("test")
         run("check")
         run("fmt")
         run("doc")
-        if "starting_score" not in (project / ".scpp/doc/index.html").read_text():
+        if "starting_score" not in (project / ".scpp/doc/index.html").read_text(encoding="utf-8"):
             raise RuntimeError("missing public function in reference")
         # A changed interface must invalidate its previous consumers.
         app = project / "src/app.cppm"

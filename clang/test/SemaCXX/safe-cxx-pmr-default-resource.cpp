@@ -6,8 +6,8 @@
 // new_delete_resource() call, a polymorphic_allocator on its own, a
 // memory_resource subclass, allocate and set_default_resource. A container
 // on an arena is followed in safe-cxx-pmr-arena.cpp.
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 
 #include <map>
 #include <memory_resource>

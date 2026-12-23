@@ -1,6 +1,6 @@
-// REQUIRES: system-darwin
-// RUN: %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -verify %s
-// RUN: not %clang -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes %s 2>&1 | FileCheck %s --check-prefix=NOTES
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -verify %s
+// RUN: not %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -Xclang -fsafe-cxx-check-effect-notes %s 2>&1 | FileCheck %s --check-prefix=NOTES
 // NOTES: checked the effect notes of {{[0-9]+}} standard library members, 0 missing
 
 // Read-only lookups (count, contains, max_size, key_comp) and the plain

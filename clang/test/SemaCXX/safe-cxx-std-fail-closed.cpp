@@ -2,8 +2,8 @@
 // safecxx-std.apinotes and fails closed without them: a std member called by
 // name needs a SafeCXXEffect or SafeCXXMember note, and a std class holds a
 // borrow unless a SafeCXXOwns: true note says it owns its data.
-// REQUIRES: system-darwin
-// RUN: not %clang -std=c++23 -fsyntax-only -fsafe-cxx -isystem %S/Inputs/safe-cxx-fail-closed %s 2>&1 | FileCheck %s --implicit-check-not=error:
+// REQUIRES: system-darwin || scpp-windows-libcxx
+// RUN: not %clang %{safe_cxx_libcxx} -std=c++23 -fsyntax-only -fsafe-cxx -isystem %S/Inputs/safe-cxx-fail-closed %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 #include <expected>
 #include <string>
