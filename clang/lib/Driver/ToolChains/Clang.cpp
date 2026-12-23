@@ -7078,6 +7078,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
 
   Args.AddAllArgs(CmdArgs, options::OPT_R_Group);
 
+  // Safe C++: a 'show()' that hides a virtual 'show() const' instead of
+  // overriding it isn't unsafe, but is nearly always a mistake. Before the
+  // user's own -W flags, so -Wno-overloaded-virtual turns it off.
+  if (Args.hasFlagNoClaim(options::OPT_fsafe_cxx, options::OPT_fno_safe_cxx,
+                          false) &&
+      types::isCXX(InputType))
+    CmdArgs.push_back("-Woverloaded-virtual");
+
   for (const Arg *A :
        Args.filtered(options::OPT_W_Group, options::OPT__SLASH_wd)) {
     A->claim();
