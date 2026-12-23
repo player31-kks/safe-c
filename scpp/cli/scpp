@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""scpp project commands for Linux x86-64."""
+
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from build import Build
+from packages import CATALOG, add, save
+
+
+def new(name):
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", name):
+        raise ValueError("use a project name starting with a letter")
+    Path(name).mkdir()
+    os.chdir(name)
+    Path("src").mkdir()
+    Path("tests").mkdir()
+    save({"name": name, "dependencies": {}})
+    Path(".gitignore").write_text("/.scpp/\n")
+    Path("src/app.cppm").write_text("""export module app;
+
+/// Return the starting score.
+export int starting_score() { return 42; }
+""")
+    Path("src/main.cpp").write_text(f"""import std;
+import app;
+
+int main() {{
+  std::println("{name} | score {{}}", starting_score());
+  return 0;
+}}
+""")
+    Path("tests/score.cpp").write_text("""import app;
+
+int main() { return starting_score() == 42 ? 0 : 1; }
+""")
+    print(f"Created {name}. Run cd {name} && scpp run")
+
+
+def docs(project, graph):
+    out = Path(".scpp/doc/index.html")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    name = html.escape(project["name"])
+    parts = [
+        f'<!doctype html><meta charset="utf-8"><title>{name} modules</title>',
+        "<style>body{font:17px/1.6 system-ui;max-width:52rem;margin:4rem auto;"
+        "padding:0 2rem;color:#19354b}h2{border-top:1px solid #abc;padding-top:1rem}"
+        "pre{padding:1em;background:#edf4fa;overflow:auto}</style>",
+        f"<h1>{name} modules</h1>",
+    ]
+    for module, path in sorted(graph.providers.items()):
+        if not path.is_relative_to("src"):
+            continue
+        parts.append(f"<h2>{html.escape(module)}</h2>")
+        deps = ", ".join(graph.requires[path]) or "None"
+        parts.append(f"<p>Imports &middot; {html.escape(deps)}</p>")
+        parts.append(f"<pre>{html.escape(path.read_text())}</pre>")
+    out.write_text("\n".join(parts))
+    print(out.resolve().as_uri())
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build checked C++23 modules")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("new", help="create an application").add_argument("name")
+    sub.add_parser("add", help="install a pinned interop package").add_argument(
+        "package", choices=CATALOG
+    )
+    for cmd, purpose in [
+        ("build", "compile and link"),
+        ("run", "build and run"),
+        ("test", "build and run tests"),
+        ("check", "check modules and entry points"),
+        ("fmt", "apply clang-format"),
+        ("doc", "write a module reference"),
+    ]:
+        sub.add_parser(cmd, help=purpose)
+    args = parser.parse_args()
+    if args.cmd == "new":
+        return new(args.name)
+    if not Path("scpp.json").is_file():
+        raise ValueError("run inside a project with scpp.json")
+    project = json.loads(Path("scpp.json").read_text())
+    if project.get("dependencies") is None or not isinstance(project["dependencies"], dict):
+        raise ValueError("expected a dependencies object in scpp.json")
+    if args.cmd == "add":
+        return add(project, args.package)
+    src = sorted(Path("src").rglob("*.cppm")) + sorted(Path("src").rglob("*.cpp"))
+    tests = sorted(Path("tests").rglob("*.cpp"))
+    if args.cmd == "fmt":
+        formatter = shutil.which("clang-format") or Path(__file__).resolve().with_name(
+            "clang-format"
+        )
+        subprocess.run([formatter, "-i", *src, *tests], check=True)
+        return
+    graph = Build(project["dependencies"], src, tests)
+    if args.cmd == "doc":
+        return docs(project, graph)
+    if args.cmd == "check":
+        graph.check()
+        print("Check passed")
+    elif args.cmd == "test":
+        if not tests:
+            raise ValueError("no tests found under tests/")
+        for test in tests:
+            executable = graph.build(test)
+            subprocess.run([executable], check=True)
+            print("PASS", test)
+    else:
+        binary = graph.build(Path("src/main.cpp"))
+        if args.cmd == "run":
+            return subprocess.run([binary]).returncode
+        print(binary)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"scpp: {exc.cmd[0]} exited with {exc.returncode}")
+    except (OSError, ValueError, KeyError) as exc:
+        sys.exit(f"scpp: {exc}")

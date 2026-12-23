@@ -337,3 +337,20 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo-tests)
 endif()
 
 add_subdirectory(Analysis/LifetimeSafety)
+
+# Opt-in integration suite against the hardened libc++ from the Linux release.
+if(SCPP_SAFE_C_SDK AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(SCPP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../scpp")
+  add_custom_target(scpp-stage
+    COMMAND "${Python3_EXECUTABLE}" "${SCPP_SOURCE}/stage.py"
+            "${LLVM_BINARY_DIR}" "${SCPP_SAFE_C_SDK}"
+    DEPENDS clang clang-resource-headers clang-scan-deps
+    VERBATIM)
+  add_custom_target(check-scpp
+    COMMAND "${Python3_EXECUTABLE}" "${SCPP_SOURCE}/tests/regression.py"
+            "${LLVM_BINARY_DIR}/scpp"
+    COMMAND "${Python3_EXECUTABLE}" "${SCPP_SOURCE}/tests/cli.py"
+            "${LLVM_BINARY_DIR}/scpp/bin/scpp"
+    DEPENDS scpp-stage
+    USES_TERMINAL VERBATIM)
+endif()
