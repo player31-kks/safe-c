@@ -4166,6 +4166,24 @@ def DiagnoseIf : InheritableAttr {
   let Documentation = [DiagnoseIfDocs];
 }
 
+def SafeCPreKeyArgument : StringArgument<"Key"> {
+  let Fake = 1;
+}
+
+// Safe C's _Pre(cond) (safe-c-docs/rules.md): every caller proves the condition
+// at compile time. Not inherited: it is read from the first declaration, and a
+// redeclaration must repeat it or have none. Key is the condition in a
+// canonical form, for the link-time check.
+def SafeCPre : Attr {
+  let Spellings = [GNU<"safec_pre">];
+  let Subjects = SubjectList<[Function], ErrorDiag>;
+  let Args = [ExprArgument<"Cond">, SafeCPreKeyArgument];
+  let ParseArgsInFunctionScope = 1;
+  let ParseArgumentsAsUnevaluated = 1;
+  let PragmaAttributeSupport = 0;
+  let Documentation = [InternalOnly];
+}
+
 def NoSpecializations : InheritableAttr {
   let Spellings = [Clang<"no_specializations", /*AllowInC*/0>];
   let Args = [StringArgument<"Message", 1>];

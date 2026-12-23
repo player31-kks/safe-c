@@ -32,7 +32,7 @@ int after_test(int *__counted_by(4) p, unsigned i) __bounds_proven {
   if (i >= 4)
     return 0;
   SET(i);
-  return p[i]; // expected-error {{cannot prove 'i < 4'}} expected-note {{check it first}}
+  return p[i]; // expected-error {{cannot prove 'i < 4'}} expected-note {{have every caller prove it with '_Pre(i < 4)'}}
 }
 int in_loop(int *__counted_by(4) p) __bounds_proven {
   int s = 0;

@@ -30,7 +30,7 @@ __bounds_proven void count_assignment(struct counted *c, int *__counted_by(n) p,
 __bounds_proven int param_index(int i) {
   int a[10] = {0};
   return a[i]; // expected-error {{Safe C cannot prove '0 <= i && i < 10' for 'a[i]' ('a' holds 10 elements)}} \
-                  expected-note {{'i' is a parameter: check it first, for example: if (i < 0 || i >= 10) return -1; or have the caller pass '&a[i]' instead of 'a' and 'i'}}
+                  expected-note {{'i' is a parameter: have every caller prove it with '_Pre(0 <= i && i < 10)' after the parameter list, or check it here, for example: if (i < 0 || i >= 10) return -1;}}
 }
 
 __bounds_proven int upper_only(void) {
@@ -395,7 +395,7 @@ _Noreturn void assert_rtn(void);
 __bounds_proven int guard_assert_wrong(const int *__counted_by(n) a, size_t n, size_t i) {
   (__builtin_expect(!(i >= n), 0) ? assert_rtn() : (void)0);
   return a[i]; // expected-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
-                  expected-note {{check it first}}
+                  expected-note {{have every caller prove it with '_Pre(i < n)'}}
 }
 
 typedef __PTRDIFF_TYPE__ ptrdiff_t;

@@ -16,6 +16,7 @@
 #include "SafeCState.h"
 #include "SemaSafeCXX.h"
 #include "TreeTransform.h"
+#include "SemaSafeCBounds.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -619,6 +620,27 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove a terminator lies within the pointer's bounds; "
      "finding one would be a search at run time"},
     {"bounds-note-check", std::nullopt, "check it first, for example: %0"},
+    // _Pre (SemaSafeCBounds.cpp).
+    {"pre-unproven", SafeCRule::NotProven,
+     "Safe C cannot prove '%0', which %1 requires of every caller"},
+    {"pre-note", std::nullopt, "the '_Pre' is here"},
+    {"pre-cond", SafeCRule::NotProven,
+     "'%0' cannot be in a '_Pre': it compares integer parameters and "
+     "constants, added or subtracted, joined by '&&'"},
+    {"pre-shape", SafeCRule::NotProven,
+     "each comparison in a '_Pre' may relate at most two parameters, each used "
+     "once, and constants (as in 'off + 4 <= n')"},
+    {"pre-main", SafeCRule::NotProven,
+     "'main' cannot have a '_Pre': the system calls it without proving the condition"},
+    {"pre-redecl", SafeCRule::NotProven,
+     "this '_Pre' differs from the first declaration of %0, which callers have "
+     "already used; write the same '_Pre' there, or leave it out here"},
+    {"pre-pointer", SafeCRule::NotProven,
+     "%0 has a '_Pre', which a call through a pointer would not prove; call it "
+     "directly"},
+    {"bounds-note-param-pre", std::nullopt,
+     "'%0' is a parameter: have every caller prove it with '_Pre(%2)' after "
+     "the parameter list, or check it here, for example: %1"},
     {"bounds-note-param", std::nullopt,
      "'%0' is a parameter: check it first, for example: %1 or have the "
      "caller pass '&%2[%0]' instead of '%2' and '%0'"},
@@ -1903,6 +1925,10 @@ public:
          F->hasAttr<ReleaseCapabilityAttr>() ||
          F->hasAttr<TryAcquireCapabilityAttr>()))
       S.SafeCDiag(E->getExprLoc(), "fn-library-pointer") << F;
+    // Nor is a precondition: a call through the pointer would not prove it.
+    if (F && !DirectCallees.contains(E) &&
+        F->getFirstDecl()->hasAttr<SafeCPreAttr>())
+      S.SafeCDiag(E->getExprLoc(), "pre-pointer") << F;
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
         !S.getSourceManager().isInSystemHeader(F->getLocation()))
       return true;
@@ -3223,6 +3249,8 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
+  if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && S.getLangOpts().SafeC)
+    checkSafeCPreRedecl(S, FD);
   // 'alloc_size' is checked against the body it is written on; a declaration
   // after the definition that adds or changes it would give callers bounds
   // the body never promised (blind round 7).

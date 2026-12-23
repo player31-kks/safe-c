@@ -4415,7 +4415,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     BoundsAC.getCFGBuildOptions().AddEHEdges = true;
     BoundsAC.getCFGBuildOptions().EveryElementInTryThrows = true;
     checkSafeCStaticBounds(S, D, BoundsAC);
-  } else if (S.getLangOpts().SafeC && safec::boundsProven(D)) {
+  } else if (S.getLangOpts().SafeC &&
+             (safec::boundsProven(D) || safeCCallsPre(D))) {
     if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
         P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
       checkSafeCStaticBounds(S, D, AC);

@@ -18,7 +18,7 @@ typedef __SIZE_TYPE__ size_t;
 
 int unmarked(const int *__counted_by(n) a, size_t n, size_t i) {
   return a[i]; // proven-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
-                  proven-note {{check it first}}
+                  proven-note {{have every caller prove it with '_Pre(i < n)'}}
 }
 
 int checked(const int *__counted_by(n) a, size_t n, size_t i) {
@@ -33,7 +33,7 @@ __bounds_unproven int opted_out(const int *__counted_by(n) a, size_t n, size_t i
 
 __bounds_proven int marked(const int *__counted_by(n) a, size_t n, size_t i) {
   return a[i]; // proven-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
-                  proven-note {{check it first}} \
+                  proven-note {{have every caller prove it with '_Pre(i < n)'}} \
                   runtime-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
-                  runtime-note {{check it first}}
+                  runtime-note {{have every caller prove it with '_Pre(i < n)'}}
 }

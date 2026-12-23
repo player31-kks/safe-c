@@ -13,6 +13,7 @@
 #include "DynamicCountPointerAssignmentAnalysis.h"
 #include "TreeTransform.h"
 #include "SemaSafeCXX.h"
+#include "SemaSafeCBounds.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -9690,6 +9691,7 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_PatchableFunctionEntry:
     // Its shape and its calls: SemaSafeCCallback.cpp.
     case ParsedAttr::AT_Callback:
+    case ParsedAttr::AT_SafeCPre:
       break;
     default:
       // (Type attributes are checked where types are built.)
@@ -9951,6 +9953,13 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
   case ParsedAttr::AT_ExcludeFromExplicitInstantiation:
     handleExcludeFromExplicitInstantiationAttr(S, D, AL);
     break;
+  case ParsedAttr::AT_SafeCPre: {
+    Expr *Cond = AL.getArgAsExpr(0);
+    std::string Key;
+    if (Cond && checkSafeCPre(S, cast<FunctionDecl>(D), Cond, Key))
+      D->addAttr(::new (S.Context) SafeCPreAttr(S.Context, AL, Cond, Key));
+    break;
+  }
   case ParsedAttr::AT_DiagnoseIf:
     handleDiagnoseIfAttr(S, D, AL);
     break;

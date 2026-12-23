@@ -53,6 +53,7 @@
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
    @annotation `__unsafe _No_bounds_checks` | Safe C | on a function: compiled without run-time bounds, null and integer checks, for an audited hot loop; say in a comment why every access is in bounds | `get_unchecked` | `__unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }`
    @annotation `__bounds_proven` | Safe C | on a function: no run-time bounds checks in its body; each access must be proven in bounds when it is compiled, and one that is not is an error that shows the check to write | indexing the optimizer has proven in bounds, as a requirement | `__bounds_proven static int total(const int *__counted_by(n) a, size_t n) { int s = 0; for (size_t i = 0; i < n; i++) s += a[i]; return s; }`
+   @annotation `_Pre(cond)` | Safe C | after a function's parameter list: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares integer parameters and constants, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
    @annotation `__bounds_unproven` | Safe C | on a function: run-time bounds checks in its body even under `-fsafe-c-bounds=proven` (which makes every other function `__bounds_proven`), for code not yet worth proving | the default: indexing checked at run time | `__bounds_unproven static int at(const int *__counted_by(n) a, size_t n, size_t i) { return a[i]; }`
    Everything else needs nothing: an unannotated pointer is non-null and points to
    exactly one element, like Rust's `&T`. */
@@ -277,6 +278,15 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #else
 #define __bounds_unproven
 #define __bounds_proven
+#endif
+
+/* _Pre(cond) after a function's parameter list: every caller must prove cond
+   when it is compiled, and the body can rely on it, so neither checks at run
+   time. cond compares integer parameters and constants, joined by '&&'. */
+#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
+#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
+#else
+#define _Pre(...)
 #endif
 
 
