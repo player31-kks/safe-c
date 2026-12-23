@@ -359,7 +359,10 @@ jobs:
             { echo 'clang-scan-deps rejected -fsafe-c'; exit 1; }
           grep -q "index.c" deps.txt || { cat deps.txt; echo 'clang-scan-deps gave no dependencies'; exit 1; }
 
+      # On a tag the package goes to the release page below, so a timeout in GitHub's artifact service must not throw away
+      # a build that takes hours.
       - uses: actions/upload-artifact@v4
+        continue-on-error: ${{ startsWith(github.ref, 'refs/tags/safe-c-v') }}
         with:
           name: safe-c-${{ matrix.name }}
           path: safe-c-${{ matrix.name }}.tar.gz
