@@ -1589,7 +1589,6 @@ static bool isSwiftAsyncCallee(const CallExpr *CE) {
 /// non-void.  Fun stuff :).
 void CodeGenFunction::EmitReturnStmt(const ReturnStmt &S) {
   ApplyAtomGroup Grp(getDebugInfo());
-  setSafeCPassedOn(S.getRetValue());
   if (requiresReturnValueCheck()) {
     llvm::Constant *SLoc = EmitCheckSourceLocation(S.getBeginLoc());
     auto *SLocPtr =
