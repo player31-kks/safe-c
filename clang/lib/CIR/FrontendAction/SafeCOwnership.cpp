@@ -1761,12 +1761,18 @@ private:
                           ? nullptr
                           : dyn_cast_or_null<FunctionDecl>(
                                 Gen.getDeclForMangledName(It->second));
-      if (!ours(F) || libraryContract(It->second) != Lib::None)
+      if (!R.definedHere(F) &&
+          (!ours(F) || libraryContract(It->second) != Lib::None))
         return fail(SafeCRule::FunctionType,
                     "only a function of this program may be passed, by name or from "
                     "a parameter; write a small function that calls this one");
       Got = F->getType()->getAs<FunctionProtoType>();
     }
+    // A function that never returns may be passed where one that returns is
+    // expected. Clang gives 'abort' the first type however it is declared.
+    if (Got && Got->getNoReturnAttr() && !Formal->getNoReturnAttr())
+      Got = llvm::cast<FunctionProtoType>(R.Ctx.adjustFunctionType(
+          Got, Got->getExtInfo().withNoReturn(false)));
     if (!Got || !R.Ctx.hasSameType(QualType(Got, 0), QualType(Formal, 0)))
       return fail(SafeCRule::FunctionType, "this function's type differs from the parameter's");
     auto Has = R.marks(Got);

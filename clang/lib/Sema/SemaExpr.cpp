@@ -9964,6 +9964,7 @@ Sema::BuildCompoundLiteralExpr(SourceLocation LParenLoc, TypeSourceInfo *TInfo,
   if (Result.isInvalid())
     return ExprError();
   LiteralExpr = Result.get();
+  checkNullInInitList(LiteralExpr, LParenLoc);
 
   // We treat the compound literal as being at file scope if it's not in a
   // function or method body, or within the function's prototype scope. This

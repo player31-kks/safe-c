@@ -172,7 +172,7 @@ long (*single)(int) = impl;
 //- 21-const-pointer-table | accepted | off on
 struct attr { const char *_Static name; int mode; };
 static const struct attr a1 = { "foo", 1 };
-static const struct attr *const arr[] = { &a1, 0 };
+static const struct attr *_Nullable const arr[] = { &a1, 0 };
 int f(void) { return arr[0] != 0; }
 //- 21-unsafe-global-pointer | accepted | off on
 struct item { int x; };
@@ -258,3 +258,28 @@ int main(int argc, char *_Nullable *_Nonnull argv) { struct big b[2] = {0}; stru
 struct big { unsigned long a[24]; };
 __attribute__((noinline)) int use(const struct big *_Nullable p) { return p != 0; }
 int main(int argc, char *_Nullable *_Nonnull argv) { struct big b[2] = {0}; struct big *p = b; p -= argc; return use(p); }
+//- 31-null-in-table | refused | off on
+#include <stddef.h>
+static const char *const t[] = {"a", "b", NULL};
+int main(void) { int n = 0; for (int i = 0; t[i]; i++) n++; return n != 2; }
+//- 31-null-in-nullable-table | runs | off on
+#include <stddef.h>
+static const char *_Nullable const t[] = {"a", "b", NULL};
+int main(void) { int n = 0; for (int i = 0; t[i]; i++) n++; return n != 2; }
+//- 32-own-abort | accepted | off on
+void abort(void) { while (1) { } }
+__attribute__((used)) static void *const sym = (void *)&abort;
+void reg(void (*cb)(void));
+void caller(void) { reg(abort); }
+//- 32-bad-library-abort | refused | on
+#include <stdlib.h>
+void reg(void (*cb)(void));
+void caller(void) { reg(abort); }
+//- 32-own-noreturn-callback | accepted | off on
+__attribute__((noreturn)) void die(void) { while (1) { } }
+void reg(void (*cb)(void));
+void caller(void) { reg(die); }
+//- 32-bad-returning-as-noreturn | refused | off on
+void back(void) { }
+void reg(__attribute__((noreturn)) void (*cb)(void));
+void caller(void) { reg(back); }

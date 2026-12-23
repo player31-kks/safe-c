@@ -15468,6 +15468,104 @@ static bool unannotatedStaticPointerIsNonnull(Sema &S, const VarDecl *VD) {
   return !S.getSourceManager().isInSystemHeader(VD->getLocation());
 }
 
+/// Whether \p E holds only zeros ('{0}', '{0, 0, {0, 0}}'), the usual way to
+/// zero a whole struct or array before filling it in.
+static bool isZeroList(const InitListExpr *E) {
+  if (const InitListExpr *Syntactic = E->getSyntacticForm())
+    E = Syntactic;
+  return E->getNumInits() && llvm::all_of(E->inits(), [](const Expr *Init) {
+           Init = Init->IgnoreParenImpCasts();
+           if (const auto *Inner = dyn_cast<InitListExpr>(Init))
+             return isZeroList(Inner);
+           const auto *Number = dyn_cast<IntegerLiteral>(Init);
+           return Number && Number->getValue() == 0;
+         });
+}
+
+/// Report null written into a list where the element or field is a nonnull
+/// pointer: reading it stops the program. A place left out is reported only in
+/// an array of const pointers, since code may fill in any other one later.
+void Sema::checkNullInInitList(const Expr *Init, SourceLocation DeclLoc) {
+  if (!getLangOpts().SafeC || getLangOpts().CPlusPlus ||
+      !getLangOpts().NullabilitySafety)
+    return;
+  const auto *List = dyn_cast<InitListExpr>(Init->IgnoreParens());
+  if (!List)
+    return;
+  if (const InitListExpr *Semantic = List->getSemanticForm())
+    List = Semantic;
+
+  auto IsNonnull = [&](QualType T, SourceLocation Loc) {
+    if (!T->isPointerType())
+      return false;
+    if (auto K = T->getNullability(); K && *K != NullabilityKind::Unspecified)
+      return *K == NullabilityKind::NonNull;
+    return getLangOpts().getNullabilityDefault() == NullabilityKind::NonNull &&
+           !getSourceManager().isInSystemHeader(Loc);
+  };
+  auto IsNull = [&](const Expr *E) {
+    return !isa<ImplicitValueInitExpr>(E) &&
+           E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull);
+  };
+
+  if (const ArrayType *AT = Context.getAsArrayType(List->getType())) {
+    QualType Elem = AT->getElementType();
+    if (!IsNonnull(Elem, DeclLoc)) {
+      for (const Expr *E : List->inits())
+        if (E)
+          checkNullInInitList(E, DeclLoc);
+      return;
+    }
+    const bool Const = Elem.isConstQualified();
+    if (isZeroList(List) && !Const)
+      return;
+    auto Report = [&](SourceLocation Loc, bool LeftOut) {
+      Diag(Loc, diag::warn_nullability_safety_null_element) << LeftOut;
+      Diag(Loc, diag::note_nullable_null_element_fix);
+    };
+    bool LeftOut = false;
+    for (const Expr *E : List->inits()) {
+      if (!E || isa<ImplicitValueInitExpr>(E))
+        LeftOut = true;
+      else if (IsNull(E))
+        return Report(E->getExprLoc(), /*LeftOut=*/false);
+    }
+    if (const auto *CAT = dyn_cast<ConstantArrayType>(AT))
+      LeftOut |= CAT->getSize().ugt(List->getNumInits());
+    if (LeftOut && Const)
+      Report(List->getEndLoc(), /*LeftOut=*/true);
+    return;
+  }
+
+  const RecordDecl *RD = List->getType()->getAsRecordDecl();
+  if (!RD || isZeroList(List))
+    return;
+  auto Check = [&](const FieldDecl *FD, const Expr *E) {
+    if (!E)
+      return;
+    if (!IsNonnull(FD->getType(), FD->getLocation()))
+      return checkNullInInitList(E, FD->getLocation());
+    if (IsNull(E)) {
+      Diag(E->getExprLoc(), diag::warn_nullability_safety_field_init) << FD;
+      Diag(E->getExprLoc(), diag::note_nullable_field_init_fix);
+    }
+  };
+  if (RD->isUnion()) {
+    if (const FieldDecl *FD = List->getInitializedFieldInUnion();
+        FD && List->getNumInits())
+      Check(FD, List->getInit(0));
+    return;
+  }
+  unsigned I = 0;
+  for (const FieldDecl *FD : RD->fields()) {
+    if (FD->isUnnamedBitField()) // has no entry in the list
+      continue;
+    if (I >= List->getNumInits())
+      break;
+    Check(FD, List->getInit(I++));
+  }
+}
+
 /// Safe C: whether \p E hands its caller a new owner: a call whose result
 /// is '_Owned' (by its declaration, a types file or the C library table), or
 /// '_Take(...)'. Casts between pointer types keep it ('(char *)malloc(n)').
@@ -15821,6 +15919,7 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
           }
         }
       }
+      checkNullInInitList(Init, VDecl->getLocation());
     }
 
     IsParenListInit = !InitSeq.steps().empty() &&

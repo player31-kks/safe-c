@@ -13680,6 +13680,13 @@ def warn_nullability_safety_dereference : Warning<
 def warn_nullability_safety_null_init : Warning<
   "initializing a variable of nonnull type %0 with null">,
   InGroup<NullabilitySafetyAssignment>;
+def warn_nullability_safety_null_element : Warning<
+  "%select{null in|elements left out of this list are null, in}0 an array of "
+  "nonnull pointers">,
+  InGroup<NullabilitySafetyAssignment>;
+def note_nullable_null_element_fix : Note<
+  "mark the elements '_Nullable' (for example 'const char *_Nullable names[]') "
+  "if a null ends the array or marks an empty entry">;
 def warn_nullability_safety_call : Warning<
   "calling nullable function pointer %0">,
   InGroup<NullabilitySafetyDereference>;

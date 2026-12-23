@@ -4819,6 +4819,7 @@ public:
   /// initialization rather than copy initialization.
   void AddInitializerToDecl(Decl *dcl, Expr *init, bool DirectInit);
   void ActOnUninitializedDecl(Decl *dcl);
+  void checkNullInInitList(const Expr *Init, SourceLocation DeclLoc);
 
   /// ActOnInitializerError - Given that there was an error parsing an
   /// initializer for the given declaration, try to at least re-establish

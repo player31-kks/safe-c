@@ -356,6 +356,12 @@ public:
            !SM.getFilename(SM.getExpansionLoc(D->getLocation()))
                 .starts_with(ResourceDir);
   }
+  /// Is F's body in this file, outside the system headers? The file's own
+  /// 'abort' is then a function like any other, though a library has one too.
+  bool definedHere(const FunctionDecl *F) const {
+    const FunctionDecl *Def = F ? F->getDefinition() : nullptr;
+    return Def && mine(Def);
+  }
   bool hasOwners(QualType T) const {
     T = Ctx.getBaseElementType(T).getCanonicalType();
     if (T->isPointerType() || T->isBlockPointerType())
@@ -671,7 +677,7 @@ public:
         if (Called.contains(E))
           return true;
         const auto *F = dyn_cast<FunctionDecl>(E->getDecl());
-        if (F && (!R.mine(F) || F->getBuiltinID()))
+        if (F && !R.definedHere(F) && (!R.mine(F) || F->getBuiltinID()))
           R.error(E->getExprLoc(), SafeCRule::UncheckedCall,
                   "a library's prototype says nothing of what it "
                   "frees; write a small function that calls it");
