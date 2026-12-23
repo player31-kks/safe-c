@@ -219,3 +219,42 @@ __unsafe __asm__(".text\n.globl _from_asm\n.globl from_asm\n_from_asm:\nfrom_asm
 //+
 __unsafe int from_asm(void);
 int main(void) { return from_asm(); }
+//- 30-err-ptr | runs | off on
+struct big { unsigned long a[24]; };
+__unsafe __attribute__((noinline)) struct big *_Static make(long e) { return __unsafe_forge_single(struct big *, e); }
+__attribute__((noinline)) int is_err(const void *_Nullable p) { return (unsigned long)p >= (unsigned long)-4095L; }
+__attribute__((noinline)) int big_is_err(const struct big *_Nullable p) { return is_err(p); }
+__attribute__((noinline)) struct big *_Static pass_on(long e) { struct big *p = make(e); return p; }
+int main(void) {
+  struct big *p = make(-17), *q = pass_on(-1), *r = make(-4095);
+  return !(is_err(p) && big_is_err(p) && is_err(q) && big_is_err(q) && big_is_err(r));
+}
+//- 30-err-ptr-O0 | runs | off on | -O0
+struct big { unsigned long a[24]; };
+__unsafe struct big *_Static make(long e) { return __unsafe_forge_single(struct big *, e); }
+__unsafe char *_Static text(long e) { return __unsafe_forge_single(char *, e); }
+int is_err(const void *_Nullable p) { return (unsigned long)p >= (unsigned long)-4095L; }
+int big_is_err(const struct big *_Nullable p) { return is_err(p); }
+int main(void) { struct big *p = make(-17); char *s = text(-1); return !(is_err(p) && big_is_err(p) && is_err(s)); }
+//- 30-bad-err-ptr-read | traps | off on | -O0
+struct big { unsigned long a[24]; };
+__unsafe __attribute__((noinline)) struct big *_Static make(long e) { return __unsafe_forge_single(struct big *, e); }
+int main(void) { struct big *p = make(-17); return (int)p->a[3]; }
+//- 30-err-ptr-stored | traps | off on
+struct big { unsigned long a[24]; };
+struct holder { struct big *_Static _Nullable b; };
+__unsafe __attribute__((noinline)) struct big *_Static make(long e) { return __unsafe_forge_single(struct big *, e); }
+__attribute__((noinline)) void keep(struct holder *h, long e) { struct big *p = make(e); h->b = p; }
+int main(void) { struct holder h = {0}; keep(&h, -17); return h.b == 0; }
+//- 30-bad-past-end | traps | off on
+struct big { unsigned long a[24]; };
+__attribute__((noinline)) int use(const struct big *_Nullable p) { return p != 0; }
+int main(int argc, char *_Nullable *_Nonnull argv) { struct big b[2] = {0}; struct big *p = b; p += argc + 1; return use(p); }
+//- 30-bad-past-end-as-void | traps | off on
+struct big { unsigned long a[24]; };
+__attribute__((noinline)) int use(const void *_Nullable p) { return p != 0; }
+int main(int argc, char *_Nullable *_Nonnull argv) { struct big b[2] = {0}; struct big *p = b; p += argc + 1; return use(p); }
+//- 30-bad-before-start | traps | off on
+struct big { unsigned long a[24]; };
+__attribute__((noinline)) int use(const struct big *_Nullable p) { return p != 0; }
+int main(int argc, char *_Nullable *_Nonnull argv) { struct big b[2] = {0}; struct big *p = b; p -= argc; return use(p); }
