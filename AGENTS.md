@@ -32,6 +32,15 @@ A change is judged by the gates below.
 
 A language change (a new annotation, a rule that accepts more code) starts as an issue and waits for a maintainer. An agent never decides one.
 
+Every annotation and rule has to pass four tests:
+
+| Test | Meaning |
+|---|---|
+| Consistent | It means the same thing on a field, parameter, result, local and global, in C and C++. |
+| Composable | Annotations combine, and the result means exactly both. A pair never needs its own annotation. |
+| Not redundant | There is one way to say each fact. |
+| Clear | One sentence explains it, it serves one of the 11 rules in [memory-safety.md](safe-c-docs/memory-safety.md), and it has no hidden exceptions. |
+
 ## Where the code is
 
 | Path | What |
