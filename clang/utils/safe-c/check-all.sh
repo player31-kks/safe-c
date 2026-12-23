@@ -31,6 +31,8 @@ GATES=(
   # 200 random programs on fixed seeds (fuzz.sh fails on a hole, and when nearly nothing compiles: the
   # generator rotted unnoticed once, when the language changed and no gate ran it).
   "fuzz|FUZZ_OUT=\$(mktemp -d) bash clang/utils/safe-c/fuzz/fuzz.sh 1000 200 gate"
+  # Random integer casts, sums and guards in __bounds_proven functions, run on boundary values.
+  "intfuzz|bun clang/utils/safe-c/fuzz/int.ts $B/bin/clang 1 20000"
   "cve|bash clang/utils/safe-c/cve/run.sh"
   "ports|bash safe-c-notes/ports/test-ports.sh"
   "types|bash safe-c-types/check.sh"

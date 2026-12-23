@@ -397,3 +397,17 @@ __bounds_proven int guard_assert_wrong(const int *__counted_by(n) a, size_t n, s
   return a[i]; // expected-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
                   expected-note {{check it first}}
 }
+
+typedef __PTRDIFF_TYPE__ ptrdiff_t;
+// A size_t above PTRDIFF_MAX becomes a negative ptrdiff_t.
+__bounds_proven int wide_cast(const int *__counted_by(4) p, size_t x) {
+  ptrdiff_t s = (ptrdiff_t)x;
+  if (s >= 4)
+    return -1;
+  return p[s]; // expected-error {{cannot prove 's >= 0'}} expected-note 0+ {{}}
+}
+__bounds_proven int wide_cast_below(const int *__counted_by(4) p, size_t x, size_t y) {
+  if (x > y || (ptrdiff_t)x >= 4)
+    return -1;
+  return p[x]; // expected-error {{cannot prove 'x < 4'}} expected-note 0+ {{}}
+}

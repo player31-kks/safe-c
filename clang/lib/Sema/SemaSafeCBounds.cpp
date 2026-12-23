@@ -2127,20 +2127,26 @@ private:
              (!Ty->isSignedIntegerOrEnumerationType() ||
               (L && !mulOv(*L, T.S, M) && !addOv(M, T.C, M)));
     }
-    if (T.C <= 0 && !Vars[T.V].Ty.isNull() &&
-        typeMax(Vars[T.V].Ty) <= typeMax(Ty) &&
-        isUnsignedOrSame(Vars[T.V].Ty, Ty))
+    // A signed type's own minimum is too wide for facts too: only a value
+    // that is not below its variable, or that has a lower bound, is above it.
+    if (Ty->isSignedIntegerOrEnumerationType() && T.C < 0 && !St->lb(T.V))
+      return false;
+    if (T.C <= 0 && !Vars[T.V].Ty.isNull() && maxFits(Vars[T.V].Ty, Ty))
       return true;
     if (St->ub(T.V))
       return true;
+    llvm::SmallVector<VarId, 16> Above;
     for (auto &[K, C] : St->D) {
       if (State::fst(K) != T.V || State::snd(K) == Zero)
         continue;
       VarId Y = State::snd(K);
       int64_t R;
-      if (!addOv(C, T.C, R) && R <= 0 && !Vars[Y].Ty.isNull() &&
-          Ctx.getIntWidth(Vars[Y].Ty) <= Ctx.getIntWidth(Ty))
-        return true;
+      if (!Vars[Y].Ty.isNull() && maxFits(Vars[Y].Ty, Ty)) {
+        if (!addOv(C, T.C, R) && R <= 0)
+          return true;
+        if (Above.size() < 16)
+          Above.push_back(Y);
+      }
       // At most a bounded variable plus a constant: within what facts hold,
       // far inside the type (as for a bounded T.V above).
       int64_t M;
@@ -2148,7 +2154,20 @@ private:
         if (auto U = St->ub(Y); U && !addOv(*U, R, M))
           return true;
     }
-    return false;
+    // 'off + 4' after 'n - off >= 8': at most n, through the difference.
+    return llvm::any_of(
+        Above, [&](VarId Y) { return proveLE(T, Term::var(Y), 0); });
+  }
+  /// To holds From's largest value. (size_t's does not fit ptrdiff_t, though
+  /// the two are equally wide.)
+  bool maxFits(QualType From, QualType To) const {
+    if (!From->isIntegralOrEnumerationType() || From->isBooleanType())
+      return false;
+    unsigned WF = Ctx.getIntWidth(From), WT = Ctx.getIntWidth(To);
+    return !From->isSignedIntegerOrEnumerationType() &&
+                   To->isSignedIntegerOrEnumerationType()
+               ? WF < WT
+               : WF <= WT;
   }
   /// Converting T, a value of type From, to To keeps it: To holds all of
   /// From, or From is signed and T is not negative.
@@ -2163,9 +2182,6 @@ private:
     if (!SF)
       return WT > WF;
     return WT >= WF && proveLE(Term::cst(0), T, 0);
-  }
-  bool isUnsignedOrSame(QualType A, QualType B) const {
-    return Ctx.getIntWidth(A) <= Ctx.getIntWidth(B);
   }
   bool exactArith(QualType Ty) const {
     // Signed overflow traps in Safe C; narrower types are computed in int and

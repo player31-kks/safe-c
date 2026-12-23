@@ -372,3 +372,10 @@ __bounds_proven int skip_newlines(const char *s) {
     s++;
   return *s;
 }
+
+// 'off + 7' cannot wrap: it is at most n, through 'n - off'.
+__bounds_proven int sum_below_length(const int *__counted_by(n) p, size_t n, size_t off) {
+  if (off > n || n - off < 8)
+    return -1;
+  return p[off + 7];
+}
