@@ -25,6 +25,7 @@ lists only `propext`, `Classical.choice` and `Quot.sound`.
   (`own_sound`: no UB, so no use after free, double free or dangling stack
   access) and one counterexample per ownership rule. See `OWNERSHIP.md`.
 - `SafeC/Out.lean`, `SafeC/OutSound.lean`, `SafeC/OutHoles.lean`: out arguments and view arrays. See `OUTARGS.md`.
+- `SafeC/Family.lean`: who frees a block (`_Owned_by(f)`): a block moves only to a field, parameter or result that names its own allocator's free function, with a soundness theorem over branches, loops and calls, and a counterexample for each of the five checks.
 - `SafeC/Thread.lean`, `SafeC/ThreadSound.lean`, `SafeC/ThreadHoles.lean`: threads (spawn moves an owner, sent types own what they point to, guarded data under its lock, globals by kind: guarded, `_Atomic`, `_Thread_local`, `const`), with an interleaving soundness theorem over every schedule. See `THREADS.md`.
 - `SafeC/Pool.lean`, `SafeC/PoolSound.lean`, `SafeC/PoolHoles.lean`: typed pools (regions, a proposal with no checker yet). Pool pointers form cycles and alias freely, and helpers take several mutable pointers into one pool. `pool_sound`: an accepted program never touches a dead or reset pool. One counterexample per rule H1-H5. See `POOLS.md`.
 

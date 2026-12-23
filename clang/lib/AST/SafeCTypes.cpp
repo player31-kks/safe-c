@@ -75,7 +75,7 @@ const Expr *peelBounds(const Expr *E) {
 /// What a pointer type promises a caller, beyond its C type: the ownership
 /// kind, and its bounds (with the parameters a count names, by position).
 std::string promise(QualType T) {
-  std::string Out = pointerKind(T).str();
+  std::string Out = pointerMark(T);
   if (const auto *CAT = T->getAs<CountAttributedType>()) {
     Out += "|count" + std::to_string(int(CAT->getKind())) + ":";
     struct Printer : RecursiveASTVisitor<Printer> {
@@ -473,6 +473,40 @@ llvm::StringRef pointerKind(QualType T) {
   }
 }
 
+llvm::StringRef ownedBy(QualType T) {
+  if (T.isNull())
+    return "";
+  while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
+    T = AT->getElementType();
+  // (The mark's own sugar, walked as pointerKind walks it.)
+  for (const Type *Cur = T.getTypePtr();;) {
+    if (const auto *AT = dyn_cast<AttributedType>(Cur)) {
+      if (const auto *A = dyn_cast_or_null<AnnotateTypeAttr>(AT->getAttr());
+          A && A->getAnnotation().starts_with("safec_")) {
+        if (A->getAnnotation() != "safec_owned" || A->args_size() != 1)
+          return "";
+        const auto *S =
+            dyn_cast<StringLiteral>((*A->args_begin())->IgnoreParenImpCasts());
+        // '_Owned_by(free)' is '_Owned'.
+        return S && S->getString() != "free" ? S->getString() : "";
+      }
+      Cur = AT->getModifiedType().getTypePtr();
+      continue;
+    }
+    QualType Next = Cur->getLocallyUnqualifiedSingleStepDesugaredType();
+    if (Next.getTypePtr() == Cur)
+      return "";
+    Cur = Next.getTypePtr();
+  }
+}
+
+std::string pointerMark(QualType T) {
+  std::string Out = pointerKind(T).str();
+  if (llvm::StringRef By = ownedBy(T); !By.empty())
+    Out += "(" + By.str() + ")";
+  return Out;
+}
+
 const VarDecl *rootVar(const Expr *E) {
   while (true) {
     E = peel(E);
@@ -501,6 +535,7 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   for (; FA != A->field_end() && FB != B->field_end(); ++FA, ++FB)
     if (FA->getName() != FB->getName() ||
         FA->getType().getAsString(PP) != FB->getType().getAsString(PP) ||
+        pointerMark(FA->getType()) != pointerMark(FB->getType()) ||
         FA->isBitField() != FB->isBitField() ||
         (FA->isBitField() &&
          FA->getBitWidthValue() != FB->getBitWidthValue()))

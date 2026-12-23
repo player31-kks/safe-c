@@ -17,6 +17,7 @@ int scan(const char *__ended_by(end) p, const char *end);
 size_t my_strlen(const char *__null_terminated s);
 void json_delete(struct json *_Owned item);
 struct node { int v; struct node *_Owned _Nullable next; };
+void key_free(void *_Owned _Nullable p); struct session { unsigned char *_Owned_by(key_free) _Nullable key; };
 struct node *_Owned _Nullable pop(struct node *n) { return _Take(n->next); }
 struct op { const char *_Static name; int code; };
 size_t count_spaces(const char *s _Noescape);

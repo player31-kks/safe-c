@@ -548,7 +548,7 @@ public:
                                    T->isFunctionPointerType()
                              : hasOwners(T))
         return false;
-      Out.push_back(pointerKind(T).str());
+      Out.push_back(safec::pointerMark(T));
       return true;
     };
     for (QualType T : P->getParamTypes())
@@ -1141,14 +1141,14 @@ public:
     if (const FunctionDecl *Prev = FD->getPreviousDecl(); Prev && addsContract(FD, Prev))
       return;
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
-      if (pointerKind(Prev->getReturnType()) != pointerKind(R))
+      if (safec::pointerMark(Prev->getReturnType()) != safec::pointerMark(R))
         Bad(FD->getLocation(), SafeCRule::FunctionType,
             "an earlier declaration marks the result differently");
     if (const FunctionDecl *Prev = FD->getPreviousDecl())
       for (unsigned I = 0; I < FD->getNumParams() && I < Prev->getNumParams();
            ++I)
-        if (pointerKind(FD->getParamDecl(I)->getType()) !=
-            pointerKind(Prev->getParamDecl(I)->getType()))
+        if (safec::pointerMark(FD->getParamDecl(I)->getType()) !=
+            safec::pointerMark(Prev->getParamDecl(I)->getType()))
           Bad(FD->getParamDecl(I)->getLocation(), SafeCRule::FunctionType,
               "an earlier declaration marks this parameter differently");
   }
@@ -1176,6 +1176,15 @@ public:
           return false;
     }
     return true;
+  }
+
+  /// T points to a struct a library's header defines or names.
+  bool isLibraryRecord(QualType T) const {
+    if (T.isNull())
+      return false;
+    T = Ctx.getBaseElementType(T);
+    const RecordDecl *RD = T->isPointerType() ? T->getPointeeType()->getAsRecordDecl() : nullptr;
+    return RD && !mine(RD);
   }
 
   /// The declaration that gives library function F its contract, if the

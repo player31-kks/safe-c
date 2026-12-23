@@ -34,6 +34,7 @@
    @annotation `__null_terminated` | Apple | a string ending in 0 (string literals and libc strings are already) | `&CStr` | `size_t my_strlen(const char *__null_terminated s);`
    @annotation `_Owned` | Safe C | on a parameter: the function takes ownership (frees it, or keeps it to free later); the caller may not use it afterwards | taking a `Box<T>` by value (a move) | `void json_delete(struct json *_Owned item);`
    @annotation `T *_Owned` (field, local, result) | Safe C | this pointer is responsible for freeing its target; it is moved, never copied. A local initialized from a call that returns an owner (`char *c = malloc(n);`, a function declared `T *_Owned`, a types file's maker) or from `_Take(...)` is one without writing it, as `let b = Box::new(..)` is in Rust; from another variable, a mixed `?:` or a later assignment it is written | `Box<T>` | `struct node { int v; struct node *_Owned _Nullable next; };`
+   @annotation `T *_Owned_by(f)` | Safe C | an owner that `f` frees instead of `free`, for memory from a library's own allocator. On a field, a parameter or a result; a local gets it from what it is given. A block may move only to a place that names the same function | `Box<T, A>`: the allocator is part of the type | `void key_free(void *_Owned _Nullable p); struct session { unsigned char *_Owned_by(key_free) _Nullable key; };`
    @annotation `_Take(place)` | Safe C | moves an owned pointer out of a field or global, leaving null | `Option::take` | `struct node *_Owned _Nullable pop(struct node *n) { return _Take(n->next); }`
    @annotation `T *_Static` | Safe C | points only at string literals, globals or functions | `&'static T` | `struct op { const char *_Static name; int code; };`
    @annotation `_Noescape` | Safe C (Clang's `noescape`) | on a parameter: the function does not keep the pointer | a plain `&T` parameter, which cannot outlive the call | `size_t count_spaces(const char *s _Noescape);`
@@ -292,8 +293,12 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
    On a parameter, owned means the function takes ownership. */
 #if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
 #define _Owned [[clang::annotate_type("safec_owned")]]
+/* An owner that 'f' frees, not 'free'. On a field, a parameter or a result:
+   struct session { unsigned char *_Owned_by(sodium_free) _Nullable key; }; */
+#define _Owned_by(f) [[clang::annotate_type("safec_owned", #f)]]
 #else /* plain clang: [[]] after _Nullable would not parse */
 #define _Owned
+#define _Owned_by(f)
 #endif
 /* On a field or result: points only at static data (string literals,
    globals, functions), like Rust's &'static. */
@@ -392,6 +397,7 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #else
 #define _Noescape
 #define _Owned
+#define _Owned_by(f)
 #define _Static
 #define _Unchecked
 #define _Empties

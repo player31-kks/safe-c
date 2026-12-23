@@ -27,6 +27,12 @@ namespace safec {
 /// The mark written on a pointer, without its "safec_": "owned", "static",
 /// "unchecked"... Empty if there is none.
 llvm::StringRef pointerKind(QualType T);
+/// The function that frees what an owner of type T points to, when that is not
+/// 'free': "f" for '_Owned_by(f)', empty for a plain '_Owned'.
+llvm::StringRef ownedBy(QualType T);
+/// pointerKind, and for '_Owned_by(f)' the function too: two types promise the
+/// same only if these are equal.
+std::string pointerMark(QualType T);
 
 /// A variable any thread can change, with nothing to order the changes: a
 /// data race waiting to happen, as Rust's 'static mut' is. Not one that is
